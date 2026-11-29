@@ -320,7 +320,7 @@ first-party plugin, and `[scopes.*]` stays kernel config passed through
 
 ## 5. Manifest
 
-`plugin.json` is canonical; `manifest.yaml` with the same keys is accepted.
+`plugin.toml` is canonical and the only manifest format — one config language across Palette.
 
 ```json
 {
@@ -505,7 +505,7 @@ milestone 1.
 | Action outcome | `activate` is fire-and-forget (`Sources/PaletteRuntime/ExternalProvider.swift:100`, `ProviderRegistry.swift:283`) | `invoke` request/response plus `action` notifications |
 | Permissions and consent | No manifest field, no gate (`Sources/PaletteRuntime/Manifest.swift:35`) | Manifest field, store, prompt, enforcement |
 | Two triggers per capability, capability mapping | One `trigger` string per provider (`Manifest.swift:38`), validated as a bare word (`Manifest.swift:173`) | Capability-scoped triggers and a trigger → capability table |
-| JSON manifest | TOML only (`Manifest.swift:138`, `:155`) | Parse `plugin.json`/`manifest.yaml`; keep TOML as a shim |
+| Manifest schema | TOML only, no version/permissions fields (`Manifest.swift:138`, `:155`) | Versioned `plugin.toml` schema with capabilities, triggers and permissions |
 | Socket, CLI, MCP | One executable target (`Package.swift:7`); no socket code in `Sources` | New client target plus a listener in the kernel |
 | Trigger collision policy | Lexicographically smaller provider id wins (`ProviderRegistry.swift:139`) | Explicit preference, then priority, then id |
 | Plugin directory | `~/.config/palette/providers` (`Sources/PaletteCore/Config.swift:669`) | `plugins/` added beside it; `providers/` keeps working until the TOML shim is deleted |
