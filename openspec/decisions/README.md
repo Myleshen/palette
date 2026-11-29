@@ -41,6 +41,8 @@ needs an ADR; a routine implementation detail does not. See
 | [0008](0008-adhoc-signing.md) | Ship ad-hoc signed without notarisation or hardened runtime | accepted |
 | [0009](0009-strict-ssrf-url-policy.md) | Strict SSRF policy for every automatic fetch and redirect | accepted |
 | [0010](0010-archive-after-verification.md) | Archive an OpenSpec change only after merged-tree verification | accepted |
+| [0011](0011-plugin-transport-jsonrpc.md) | Plugins speak JSON-RPC 2.0 over stdio | proposed |
+| [0012](0012-capabilities-over-tools.md) | Model capabilities, not one prefix per tool | proposed |
 
 ## Other maps
 

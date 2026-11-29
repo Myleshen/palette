@@ -1007,6 +1007,18 @@ A user provider with the same `id` as a bundled one overrides it. Provider
 manifests are discovered from `~/.config/palette/providers`; Palette reloads
 them automatically when a manifest changes, and `⌘R` forces a full reload.
 
+**Plugins.** The provider lane above is planned to become a plugin platform: a
+plugin declares generic capabilities (passwords, code host, clipboard, app
+index, files, snippets, capture, theme) and speaks newline-delimited JSON-RPC
+2.0, so a password manager or code-host integration is a directory you install
+instead of a patch to this repo, and the same API lets any CLI or TUI ask
+Palette to search or run an action. That platform is a proposal, not the shipped
+build; the target design, wire protocol and six-milestone migration plan are in
+[ARCHITECTURE-PLUGINS.md](ARCHITECTURE-PLUGINS.md), with the decisions recorded
+in [ADR 0011](openspec/decisions/0011-plugin-transport-jsonrpc.md) and
+[ADR 0012](openspec/decisions/0012-capabilities-over-tools.md). Third-party
+providers will live in their own repositories on that API.
+
 ## Development
 
 ```sh

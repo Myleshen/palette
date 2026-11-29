@@ -16,6 +16,11 @@ this design avoids is implementing core features by shelling out to a pile of
 `list`/`act` scripts. Core behavior is native; the external lane exists for
 everything the user wants to add.
 
+The target provider/plugin design — generic capabilities, JSON-RPC plugins, the
+`palette` CLI and MCP client — is a proposal and lives in
+[ARCHITECTURE-PLUGINS.md](ARCHITECTURE-PLUGINS.md). This file describes the
+shipped tree.
+
 Non-goals for v1: App Store distribution, sandboxing, a plugin UI protocol,
 sync, window management, theme marketplaces.
 
