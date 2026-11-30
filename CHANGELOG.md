@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.20.2 — 2026-11-30
+
+### Fixed
+
+- **Provider filter applies to the always-on rows.** Applications, Pinned and
+  Web Search are now hidden when they do not match the filter, instead of
+  always appearing at the top of the providers table.
+
 ## 2.20.1 — 2026-11-28
 
 ### Removed
