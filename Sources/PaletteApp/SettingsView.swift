@@ -3948,17 +3948,19 @@ struct SettingsView: View {
 
     private var tableProviderIDs: [String] {
         let query = providerFilter.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = allProviderIDs.filter { id in
+        let matches: (String) -> Bool = { id in
             guard !query.isEmpty else { return true }
             return providerName(id).localizedCaseInsensitiveContains(query)
                 || id.localizedCaseInsensitiveContains(query)
                 || (providerTrigger(id)?.localizedCaseInsensitiveContains(query) ?? false)
                 || (providerGroup(id)?.localizedCaseInsensitiveContains(query) ?? false)
         }
+        // "apps" is not in allProviderIDs, so pinned rows are matched by the
+        // same rule rather than by membership in the filtered list.
         let pinned = pinnedProviderIDs.filter { id in
-            providers.contains { $0.id == id }
+            matches(id) && providers.contains { $0.id == id }
         }
-        return pinned + matches.filter { !pinned.contains($0) }
+        return pinned + allProviderIDs.filter { matches($0) && !pinned.contains($0) }
     }
 
     private var providerHeader: some View {
