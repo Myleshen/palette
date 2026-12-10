@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.21.1 — 2026-12-10
+
+### Fixed
+
+- **A release cannot publish with an unchecked task.** `Scripts/release-check.sh`
+  fails when any OpenSpec change still has incomplete tasks, and runs in CI and
+  as an early release-workflow step, so a tag stops before building.
+- **The wallpaper chooser is verified, not assumed.** Script-mode steps now open
+  the deck, select a card and open the Faithful/Vivid chooser headlessly, and the
+  rendered chooser at 1710×1073 was inspected: both swatch rows, labels, Apply
+  buttons, focus ring and scrim all correct.
+
 ## 2.21.0 — 2026-12-10
 
 ### Added

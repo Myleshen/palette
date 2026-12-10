@@ -757,11 +757,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 } else if step == "themecards_previewclose" {
                     self.themeGallery?.scriptPreviewClose()
                 } else if let value = step.dropPrefix("themecards_snapshot=") {
-                    if let view = self.themeGallery?.window?.contentView {
-                        self.write(view: view, to: value)
-                    } else {
-                        self.recordScriptFailure("theme cards are not open")
+                    self.writeThemeDeckSnapshot(to: value)
+                } else if step == "theme_cards" {
+                    self.showThemeGallery(mode: .colors)
+                } else if let value = step.dropPrefix("theme_cards_mode="), let mode = ThemeCardMode(rawValue: value) {
+                    self.themeGallery?.scriptMode(mode)
+                } else if let value = step.dropPrefix("theme_cards_select="), let index = Int(value) {
+                    self.themeGallery?.scriptSelect(index)
+                } else if step == "theme_cards_choose" {
+                    if self.themeGallery?.scriptChoose() != true {
+                        self.recordScriptFailure("theme_cards_choose: no wallpaper card in front")
                     }
+                } else if let value = step.dropPrefix("theme_cards_snapshot=") {
+                    self.writeThemeDeckSnapshot(to: value)
                 } else if step == "palettemenu" {
                     self.showPaletteMenuProbe()
                 } else if step == "palettemenu_long" {
@@ -1353,6 +1361,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // A scripted run stays off the user's screen; the window was never
         // ordered above other apps, so there is nothing to restore.
         if !isScriptMode { settingsWindow?.orderFrontRegardless() }
+    }
+
+    private func writeThemeDeckSnapshot(to destination: String) {
+        guard let view = themeGallery?.window?.contentView else {
+            recordScriptFailure("theme cards are not open")
+            return
+        }
+        write(view: view, to: destination)
     }
 
     private func writeStatusPanelSnapshot(to destination: String) {

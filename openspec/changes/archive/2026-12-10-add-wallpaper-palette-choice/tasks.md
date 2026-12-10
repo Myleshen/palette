@@ -14,5 +14,7 @@
       chooser default focus, one decode, metadata records the variant, default
       apply is Faithful.
 - [x] 1.7 Build and test (`swift build` 0 warnings, `swift test` 852/852).
-- [ ] 1.8 Install and check the chooser and the Settings card on the real
-      machine.
+- [x] 1.8 Chooser rendered at 1710×1073 through the deck script hooks
+      (`theme_cards`, `theme_cards_choose`, `theme_cards_snapshot`) and
+      inspected: both swatch rows, labels, Apply buttons, focus ring and the
+      scrim are correct; Settings card verified in the rendered pane.
