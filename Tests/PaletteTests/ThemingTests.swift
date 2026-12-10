@@ -26,7 +26,7 @@ final class ThemingTests: XCTestCase {
     }
 
     private var phaseOneIDs: [String] {
-        ["kitty", "ghostty", "zellij", "nvim", "fish", "starship"]
+        ["kitty", "ghostty", "zellij", "nvim", "fish", "zsh", "starship"]
     }
 
     // MARK: - Config
@@ -163,6 +163,10 @@ final class ThemingTests: XCTestCase {
                 XCTAssertTrue(output.contains("vim.g.colors_name = \"palette\""))
             case .fish:
                 XCTAssertTrue(output.contains("fish_color_command \(String(palette.ansi[4].dropFirst()))"))
+            case .zsh:
+                XCTAssertTrue(output.contains("export CLICOLOR=1"))
+                XCTAssertTrue(output.contains("export LSCOLORS="))
+                XCTAssertTrue(output.contains("export LS_COLORS="))
             case .bat:
                 XCTAssertTrue(output.contains("<key>background</key>"))
                 XCTAssertTrue(output.contains("<string>\(palette.background)</string>"))
@@ -253,7 +257,7 @@ final class ThemingTests: XCTestCase {
             [
                 "fish.fish", "ghostty.conf", "kitty.conf", "nvim.lua", "palette.json",
                 "palette.terminal-sexy.json", "palette.yaml",
-                "previous", "starship-palette.fish", "starship-theme.toml", "zellij.kdl",
+                "previous", "starship-palette.fish", "starship-theme.toml", "zellij.kdl", "zsh.zsh",
             ]
         )
     }

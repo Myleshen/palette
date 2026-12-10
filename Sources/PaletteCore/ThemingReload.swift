@@ -38,6 +38,11 @@ public enum ThemingReload {
             return Status(state: .action, message: "Restart Ghostty")
         case .zellij:
             return Status(state: .action, message: "New zellij session")
+        case .zsh:
+            return Status(
+                state: .action,
+                message: "Open a new shell (or `source ~/.config/palette/theme/zsh.zsh`)"
+            )
         case .nvim:
             return Status(
                 state: .action,

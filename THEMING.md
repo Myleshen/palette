@@ -239,7 +239,7 @@ wallpaper_directory = "~/dot-files/wallpapers"
 extraction = "pywal"                 # wallpaper palettes use pywal's pipeline
 saturation = 0.0                     # pywal --saturate: -1.0...1.0
 contrast = 0.0                       # pywal --contrast: 0 off, 1.5...4.5 useful
-targets = ["kitty", "ghostty", "zellij", "nvim", "fish", "starship"]
+targets = ["kitty", "ghostty", "zellij", "nvim", "fish", "zsh", "starship"]
 ```
 
 Wallpaper palettes are extracted with pywal's pipeline: the image is quantized
@@ -255,7 +255,7 @@ launch, and a theme that no longer exists falls back to Default Dark with a
 visible notice.
 
 Generated files go under `~/.config/palette/theme/`: `kitty.conf`,
-`ghostty.conf`, `zellij.kdl`, `nvim.lua`, `fish.fish`, `bat.tmTheme`,
+`ghostty.conf`, `zellij.kdl`, `nvim.lua`, `fish.fish`, `zsh.zsh`, `bat.tmTheme`,
 `gitconfig-delta`, `btop.theme`, `yazi.toml`, plus `palette.json` (the machine-
 readable palette: source, theme id, appearance, background, foreground, accent,
 ANSI 0–15) for your own scripts. Starship adds `starship-theme.toml` and
@@ -273,6 +273,7 @@ declaration). `palette.json` carries the same fields as JSON.
 | zellij | the palette block and `theme "palette"` in `~/.config/zellij/config.kdl` | new zellij session |
 | Neovim | `dofile(...)` in `init.lua` (or `source` in `init.vim`) | `:source` that file, or restart Neovide/Neovim (Neovide keeps the old colours until its nvim restarts) |
 | fish | `source` of the palette snippet in `~/.config/fish/config.fish` | new shell, or `source` the file |
+| zsh | one `source <absolute path>` line in `~/.zshrc` (created if missing); `zsh.zsh` sets only `CLICOLOR`, `LSCOLORS` and `LS_COLORS` | new shell, or `source` the file |
 | Starship | never edits `starship.toml`: writes a remapped copy plus a fish snippet that exports `STARSHIP_CONFIG` | new shell |
 | bat | `--theme=palette` in `~/.config/bat/config` and a symlink at `~/.config/bat/themes/palette.tmTheme` | next `bat` run |
 | delta | `[include] path` in `~/.gitconfig` (or `~/.config/git/config`) | next git/delta command |
@@ -284,6 +285,10 @@ appending a second `[mgr]` block would be invalid TOML. Copy the generated file
 over your theme, or merge the values you want, then restart yazi. VS Code and
 Zed are listed but disabled, with the reason shown; Neovide is covered by the
 Neovim palette.
+
+zsh gets colours only: the marked block in `~/.zshrc` is a single `source` line,
+and `zsh.zsh` sets `CLICOLOR`, `LSCOLORS` (BSD `ls`) and `LS_COLORS` (GNU
+`ls`). It never sets a prompt, aliases, options, bindings or `PATH`.
 
 ### Marker blocks, backup and Revert
 

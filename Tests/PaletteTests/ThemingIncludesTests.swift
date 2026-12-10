@@ -60,7 +60,7 @@ final class ThemingIncludesTests: XCTestCase {
         XCTAssertTrue(zellij.contains("theme \"palette\""))
         XCTAssertTrue(zellij.contains("theme_dark \"palette\""))
         XCTAssertTrue(zellij.contains("theme_light \"palette\""))
-        XCTAssertTrue(zellij.contains("default_shell \"fish\""))
+        XCTAssertFalse(zellij.contains("default_shell"))
 
         XCTAssertNil(install(includes, .nvim).error)
         let lua = try read(home + "/.config/nvim/init.lua")
@@ -113,6 +113,9 @@ final class ThemingIncludesTests: XCTestCase {
         XCTAssertNil(install(includes, .fish).error)
         XCTAssertTrue(try read(home + "/.config/fish/config.fish").contains("source \(theme)/fish.fish"))
 
+        XCTAssertNil(install(includes, .zsh).error)
+        XCTAssertTrue(try read(home + "/.zshrc").contains("source \(theme)/zsh.zsh"))
+
         XCTAssertNil(install(includes, .delta).error)
         XCTAssertTrue(try read(home + "/.config/git/config").contains("path = \(theme)/gitconfig-delta"))
     }
@@ -130,6 +133,40 @@ final class ThemingIncludesTests: XCTestCase {
         let updated = try read(path)
         XCTAssertEqual(updated, "font-size = 13\n# >>> palette theme >>>\nconfig-file = \(home)/config/theme/ghostty.conf\n# <<< palette theme <<<\n")
         XCTAssertEqual(updated.components(separatedBy: "# >>> palette theme >>>").count, 2)
+    }
+
+    // MARK: - zsh
+
+    func testZshRevertDeletesAZshrcPaletteCreated() throws {
+        let home = makeHome()
+        let includes = includes(home)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: home + "/.zshrc"))
+        XCTAssertNil(install(includes, .zsh).error)
+        XCTAssertEqual(
+            try read(home + "/.zshrc"),
+            "# >>> palette theme >>>\nsource \(home)/config/theme/zsh.zsh\n# <<< palette theme <<<\n"
+        )
+        XCTAssertTrue(includes.status(for: .zsh).installed)
+
+        let outcomes = includes.revert()
+        XCTAssertEqual(outcomes.first { $0.target == .zsh }?.action, .removed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: home + "/.zshrc"))
+    }
+
+    func testZshRevertLeavesTheUsersZshrcAsItWas() throws {
+        let home = makeHome()
+        let original = "# user zshrc\nsetopt autocd\n"
+        try write(original, to: home + "/.zshrc")
+        let includes = includes(home)
+
+        XCTAssertNil(install(includes, .zsh).error)
+        let installed = try read(home + "/.zshrc")
+        XCTAssertTrue(installed.hasPrefix(original))
+        XCTAssertEqual(installed.components(separatedBy: "# >>> palette theme >>>").count, 2)
+
+        _ = includes.revert()
+        XCTAssertEqual(try read(home + "/.zshrc"), original)
     }
 
     // MARK: - Idempotence
@@ -431,6 +468,7 @@ final class ThemingIncludesTests: XCTestCase {
         XCTAssertEqual(includes.plan(for: .ghostty)?.path, home + "/.config/ghostty/config")
         XCTAssertEqual(includes.plan(for: .zellij)?.path, home + "/.config/zellij/config.kdl")
         XCTAssertEqual(includes.plan(for: .fish)?.path, home + "/.config/fish/config.fish")
+        XCTAssertEqual(includes.plan(for: .zsh)?.path, home + "/.zshrc")
         XCTAssertEqual(includes.plan(for: .starship)?.path, home + "/.config/starship.toml")
         XCTAssertEqual(includes.plan(for: .bat)?.path, home + "/.config/bat/config")
         XCTAssertEqual(includes.plan(for: .btop)?.path, home + "/.config/btop/btop.conf")
