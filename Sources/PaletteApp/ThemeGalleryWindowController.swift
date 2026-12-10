@@ -926,6 +926,23 @@ final class ThemeGalleryWindowController: NSWindowController {
     func scriptPreview() { openPreview() }
     func scriptPreviewClose() { closePreview() }
 
+    /// Script hook: `theme_cards_select=<index>` focuses the nth card in the
+    /// current filtered list.
+    func scriptSelect(_ index: Int) {
+        let start = DispatchTime.now()
+        model.deck.selected = min(max(0, index), max(0, model.deck.count - 1))
+        finishMove(start)
+    }
+
+    /// Script hook: `theme_cards_choose` is Return on a wallpaper card — it
+    /// opens the chooser and never applies. Returns whether the chooser opened.
+    @discardableResult
+    func scriptChoose() -> Bool {
+        guard model.deck.count > 0, model.deck.current.isWallpaper else { return false }
+        applyCurrent()
+        return model.choosingCard != nil
+    }
+
     /// Script hook: `themecards_deal=0.5` freezes the open animation halfway so
     /// a snapshot can show the hand mid-deal.
     func scriptDeal(_ progress: Double) {

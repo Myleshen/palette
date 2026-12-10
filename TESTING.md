@@ -86,6 +86,10 @@ Theme cards have their own steps: `themecards` opens the Colors deck,
 card, `themecards_apply` applies it without Return, `themecards_preview` and
 `themecards_previewclose` open and collapse the full-screen preview, and
 `themecards_snapshot=<path>` / `themecardsclose` capture and close it.
+`theme_cards` / `theme_cards_mode=colors|wallpapers` / `theme_cards_select=<index>`
+/ `theme_cards_choose` / `theme_cards_snapshot=<path>` are the sparse versions
+used to render the wallpaper chooser: `select` focuses the nth filtered card and
+`choose` is Return (opens the Faithful/Vivid chooser without applying).
 `Scripts/theme-cards-snapshot.sh` uses those steps to render
 `Tests/Snapshots/theme-cards-fan.png`, `theme-cards-preview.png`,
 `theme-cards-wallpapers.png` and `theme-cards-wallpaper-preview.png` headlessly,
