@@ -288,15 +288,19 @@ public final class ThemingEngine: ObservableObject {
         return await finish(palette: palette, metadata: metadata, config: value, transparency: transparency)
     }
 
-    public func applyWallpaper(_ config: ThemingConfig) async -> ApplyResult {
+    public func applyWallpaper(
+        _ config: ThemingConfig,
+        variant: WallpaperVariant = .faithful
+    ) async -> ApplyResult {
         busy = true
         defer { busy = false }
         var value = config.normalized()
         value.source = .wallpaper
+        let knobs = variant.resolve(saturation: value.saturation, contrast: value.contrast)
         guard let palette = await extractWallpaperPalette(
             appearance: value.darkMode,
-            saturation: value.saturation,
-            contrast: value.contrast
+            saturation: knobs.saturation,
+            contrast: knobs.contrast
         ) else {
             let message = Self.missingWallpaperMessage(
                 path: wallpaperURLs.first.map { includes.shortPath($0.path) }
@@ -316,7 +320,8 @@ public final class ThemingEngine: ObservableObject {
             theme: "Wallpaper",
             appearance: palette.appearance,
             targets: value.targets,
-            transparentBackgrounds: transparency.isTransparent
+            transparentBackgrounds: transparency.isTransparent,
+            wallpaperVariant: variant
         )
         // Pywal parity: the picture owns Palette's colours even when nothing is
         // generated for other apps. Only the files are gated on the switch.
@@ -336,15 +341,36 @@ public final class ThemingEngine: ObservableObject {
 
     /// Extracts without writing, so the Settings pane can show the swatches
     /// before the user commits.
-    public func previewWallpaper(config: ThemingConfig) async -> PalettePalette? {
+    public func previewWallpaper(
+        config: ThemingConfig,
+        variant: WallpaperVariant = .faithful
+    ) async -> PalettePalette? {
         let value = config.normalized()
+        let knobs = variant.resolve(saturation: value.saturation, contrast: value.contrast)
         let palette = await extractWallpaperPalette(
+            appearance: value.darkMode,
+            saturation: knobs.saturation,
+            contrast: knobs.contrast
+        )
+        previewPalette = palette
+        return palette
+    }
+
+    /// Every variant of the current picture, decoded once. The Settings card
+    /// and the deck chooser show them side by side; neither commits.
+    public func previewWallpaperVariants(
+        config: ThemingConfig
+    ) async -> [WallpaperVariant: PalettePalette] {
+        let value = config.normalized()
+        guard let url = wallpaperURLs.first else { return [:] }
+        let palettes = await Self.wallpaperPalettes(
+            from: url,
             appearance: value.darkMode,
             saturation: value.saturation,
             contrast: value.contrast
         )
-        previewPalette = palette
-        return palette
+        if let faithful = palettes[.faithful] { previewPalette = faithful }
+        return palettes
     }
 
     public var wallpaperURLs: [URL] {
@@ -949,6 +975,36 @@ public final class ThemingEngine: ObservableObject {
     nonisolated static func readWallpaperPixels(_ url: URL) -> WallpaperPixels? {
         guard let image = NSImage(contentsOf: url) else { return nil }
         return WallpaperPalette.pixels(from: image)
+    }
+
+    /// Every variant of one picture from a single decode, for the chooser and
+    /// the Settings card. Same pipeline as `wallpaperPalette`, only the knobs
+    /// differ. `readPixels` is injected so a test can prove where the read runs.
+    nonisolated static func wallpaperPalettes(
+        from url: URL,
+        appearance: String,
+        saturation: Double,
+        contrast: Double,
+        variants: [WallpaperVariant] = WallpaperVariant.allCases,
+        readPixels: @escaping @Sendable (URL) -> WallpaperPixels? = { ThemingEngine.readWallpaperPixels($0) }
+    ) async -> [WallpaperVariant: PalettePalette] {
+        await Task.detached(priority: .userInitiated) {
+            guard let pixels = readPixels(url) else { return [:] }
+            let resolved = appearance == "auto"
+                ? WallpaperPalette.suggestedAppearance(pixels: pixels)
+                : appearance
+            var palettes: [WallpaperVariant: PalettePalette] = [:]
+            for variant in variants {
+                let knobs = variant.resolve(saturation: saturation, contrast: contrast)
+                palettes[variant] = WallpaperPalette.extract(
+                    pixels: pixels,
+                    appearance: resolved,
+                    saturation: knobs.saturation,
+                    contrast: knobs.contrast
+                )
+            }
+            return palettes
+        }.value
     }
 
     // MARK: - Restart prompt

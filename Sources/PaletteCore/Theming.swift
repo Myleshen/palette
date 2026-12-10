@@ -712,6 +712,44 @@ extension Theme {
 
 // MARK: - Wallpaper extraction
 
+/// The two palettes a picture can produce, offered at apply time. No mode is
+/// stored: every apply picks again, and internal callers (follow, launch
+/// re-derive, repair) take Faithful.
+public enum WallpaperVariant: String, Sendable, Equatable, Hashable, CaseIterable {
+    /// pywal-accurate: exactly the configured `saturation` and `contrast`.
+    case faithful
+    case vivid
+
+    public var title: String {
+        switch self {
+        case .faithful: return "Faithful"
+        case .vivid: return "Vivid"
+        }
+    }
+
+    /// Vivid's saturation floor. A smoked-black picture otherwise stays a grey
+    /// wash.
+    public static let vividSaturation = 0.4
+    /// Vivid's contrast target, used only when the user set no contrast.
+    public static let vividContrast = 4.5
+
+    /// The pywal `--saturate`/`--contrast` knobs this variant feeds the
+    /// extraction pipeline. It sits inside that pipeline, before the UI-role
+    /// readability pass, so background and foreground keep their floors.
+    /// Vivid raises saturation to at least 0.4 and supplies a 4.5 contrast
+    /// target only when `contrast` is 0; an explicit value always wins.
+    public func resolve(
+        saturation: Double,
+        contrast: Double
+    ) -> (saturation: Double, contrast: Double) {
+        guard self == .vivid else { return (saturation, contrast) }
+        return (
+            max(saturation, Self.vividSaturation),
+            contrast == 0 ? Self.vividContrast : contrast
+        )
+    }
+}
+
 public struct WallpaperPixels: Sendable, Equatable {
     public var width: Int
     public var height: Int
@@ -1213,6 +1251,9 @@ public struct PaletteMetadata: Sendable, Equatable {
     /// The nvim file drops Normal's background so a translucent terminal or
     /// Neovide shows through.
     public var transparentBackgrounds: Bool
+    /// Which apply-time variant produced a wallpaper palette. Diagnostics
+    /// only: nothing reads it back to choose a later apply.
+    public var wallpaperVariant: WallpaperVariant?
 
     public init(
         source: String,
@@ -1221,7 +1262,8 @@ public struct PaletteMetadata: Sendable, Equatable {
         themeID: String = "",
         generatedAt: Date = Date(),
         targets: [String] = [],
-        transparentBackgrounds: Bool = false
+        transparentBackgrounds: Bool = false,
+        wallpaperVariant: WallpaperVariant? = nil
     ) {
         self.source = source
         self.theme = theme
@@ -1230,6 +1272,7 @@ public struct PaletteMetadata: Sendable, Equatable {
         self.generatedAt = generatedAt
         self.targets = targets
         self.transparentBackgrounds = transparentBackgrounds
+        self.wallpaperVariant = wallpaperVariant
     }
 
     public var header: String { header(comment: "#") }
@@ -1500,7 +1543,7 @@ public enum ThemingRenderer {
 
     public static func paletteJSON(palette: PalettePalette, metadata: PaletteMetadata) -> String {
         let formatter = ISO8601DateFormatter()
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "source": metadata.source,
             "theme": metadata.theme,
             "theme_id": metadata.themeID,
@@ -1512,6 +1555,9 @@ public enum ThemingRenderer {
             "accent": palette.cursor,
             "ansi": palette.ansi,
         ]
+        if let variant = metadata.wallpaperVariant {
+            payload["wallpaper_variant"] = variant.rawValue
+        }
         let data = (try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]))
             ?? Data("{}".utf8)
         return String(decoding: data, as: UTF8.self) + "\n"

@@ -305,6 +305,11 @@ struct SettingsView: View {
     @State private var cheatsheetFolders: [String]
     @State private var cheatsheetExtensions: String
     @State private var wallpaperPreviewImage: NSImage?
+    /// Both variants of the desktop picture, decoded once when the card
+    /// appears; each Apply re-extracts on the real file.
+    @State private var wallpaperVariants: [WallpaperVariant: PalettePalette] = [:]
+    @State private var wallpaperApplyMessage: String?
+    @State private var wallpaperApplyFailed = false
     @State private var copiedInclude: String?
     @State private var copiedAdvice: String?
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
@@ -2235,6 +2240,8 @@ struct SettingsView: View {
                                 .textFieldStyle(.roundedBorder)
                                 .frame(maxWidth: 380)
                         }
+                        .disabled(!sourceControls.wallpaperEnabled)
+                        .opacity(sourceControls.wallpaperEnabled ? 1 : 0.45)
                         if wallpaperFolderMissing {
                             Text("Folder not found")
                                 .font(.caption)
@@ -2267,34 +2274,46 @@ struct SettingsView: View {
                                     .font(.caption)
                                     .foregroundStyle(muted)
                                     .lineLimit(2)
-                                Button("Extract palette") {
-                                    Task { @MainActor in
-                                        await theming.previewWallpaper(config: config.theming)
+                                ForEach(WallpaperVariant.allCases, id: \.self) { variant in
+                                    HStack(spacing: 6) {
+                                        Text(variant.title)
+                                            .font(.caption)
+                                            .foregroundStyle(muted)
+                                            .frame(width: 46, alignment: .leading)
+                                        wallpaperSwatches(wallpaperVariants[variant])
+                                        Button("Apply \(variant.title)") {
+                                            applyWallpaperVariant(variant)
+                                        }
+                                        .controlSize(.small)
+                                        .disabled(theming.busy || theming.wallpaperURLs.isEmpty)
+                                        .help(
+                                            variant == .faithful
+                                                ? "Set this picture and apply its pywal-accurate palette"
+                                                : "Set this picture and apply a saturated, higher-contrast palette"
+                                        )
                                     }
                                 }
-                                .disabled(theming.busy)
-                                if let palette = theming.previewPalette {
-                                    HStack(spacing: 3) {
-                                        ForEach(Array(palette.ansi.enumerated()), id: \.offset) { _, hex in
-                                            RoundedRectangle(cornerRadius: 2, style: .continuous)
-                                                .fill(theme.color(hex))
-                                                .frame(width: 14, height: 18)
-                                        }
-                                    }
-                                    Text("\(palette.background) on \(palette.foreground)")
-                                        .font(.caption.monospaced())
-                                        .foregroundStyle(muted)
+                                if let message = wallpaperApplyMessage {
+                                    Text(message)
+                                        .font(.caption)
+                                        .foregroundStyle(wallpaperApplyFailed ? danger : muted)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
                         }
                         .task {
                             wallpaperPreviewImage = theming.wallpaperURLs.first.flatMap(NSImage.init(contentsOf:))
+                            wallpaperVariants = await theming.previewWallpaperVariants(
+                                config: config.theming
+                            )
                         }
                         toggleRow(
                             "Follow wallpaper changes",
                             isOn: $config.theming.followWallpaper,
                             help: "Checks the desktop image every five seconds while Palette is running. Only wallpaper-sourced palettes auto-apply."
                         )
+                        .disabled(!sourceControls.wallpaperEnabled)
+                        .opacity(sourceControls.wallpaperEnabled ? 1 : 0.45)
                         pickerRow("Appearance") {
                             Picker("Appearance", selection: $config.theming.darkMode) {
                                 Text("Auto").tag("auto")
@@ -2305,6 +2324,8 @@ struct SettingsView: View {
                             .pickerStyle(.segmented)
                             .frame(maxWidth: 260)
                         }
+                        .disabled(!sourceControls.wallpaperEnabled)
+                        .opacity(sourceControls.wallpaperEnabled ? 1 : 0.45)
                         if let reason = sourceControls.wallpaperDisabledReason {
                             Text(reason)
                                 .font(.caption)
@@ -2312,8 +2333,6 @@ struct SettingsView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    .disabled(!sourceControls.wallpaperEnabled)
-                    .opacity(sourceControls.wallpaperEnabled ? 1 : 0.45)
 
                     pickerRow(
                         "Terminal transparency",
@@ -2608,6 +2627,37 @@ struct SettingsView: View {
         Task { @MainActor in
             _ = await theming.apply(themingConfig, fallbackThemeName: fallback)
         }
+    }
+
+    /// The wallpaper card's two Apply buttons. Same parity as a deck card: the
+    /// picture owns the palette, so the source flips to wallpaper, and the
+    /// chosen variant feeds the extractor. The picture is already on the
+    /// desktop; this extracts from it and writes the targets.
+    private func applyWallpaperVariant(_ variant: WallpaperVariant) {
+        var next = config
+        next.theming = WallpaperCardPolicy.wallpaperConfig(from: config.theming)
+        config = next
+        wallpaperApplyMessage = "Extracting the \(variant.title.lowercased()) palette…"
+        wallpaperApplyFailed = false
+        Task { @MainActor in
+            let result = await theming.applyWallpaper(next.theming, variant: variant)
+            wallpaperApplyMessage = result.error ?? result.status
+            wallpaperApplyFailed = result.error != nil
+        }
+    }
+
+    private func wallpaperSwatches(_ palette: PalettePalette?) -> some View {
+        HStack(spacing: 2) {
+            ForEach(0..<16, id: \.self) { index in
+                let hex = palette.flatMap { $0.ansi.indices.contains(index) ? $0.ansi[index] : nil }
+                    ?? theme.palette.elevated
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(theme.color(hex))
+                    .frame(width: 12, height: 18)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(palette == nil ? "Palette loading" : "Sixteen colour palette")
     }
 
     private func revertTheming() {
