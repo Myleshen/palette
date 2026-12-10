@@ -109,6 +109,8 @@ public struct ThemingIncludes: Sendable {
             return lua
         case .fish:
             return Plan(target: target, path: homeDir + "/.config/fish/config.fish", format: .hash)
+        case .zsh:
+            return Plan(target: target, path: homeDir + "/.zshrc", format: .hash)
         case .starship:
             return Plan(target: target, path: homeDir + "/.config/starship.toml", format: .hash)
         case .bat:
@@ -422,10 +424,6 @@ public struct ThemingIncludes: Sendable {
             }
             return stripHeader(raw)
                 + "\ntheme \"palette\"\ntheme_dark \"palette\"\ntheme_light \"palette\""
-                // Panes inherit the server's shell; a GUI-launched panel can
-                // start zellij with zsh, which never loads the fish palette or
-                // STARSHIP_CONFIG. Fish is the shell this setup themes.
-                + "\ndefault_shell \"fish\""
         case .nvim:
             let path = themeFile(.nvim).path
             return plan.format == .vim
@@ -435,6 +433,9 @@ public struct ThemingIncludes: Sendable {
             // One block line: either the palette snippet, or the wrapper that
             // also exports STARSHIP_CONFIG for the themed copy.
             return fishBody()
+        case .zsh:
+            // One block line; ~/.zshrc is created when the user has none.
+            return "source \(themeFile(.zsh).path)"
         case .starship:
             // Never inlined: the engine writes the colour-remapped copy and fish
             // exports STARSHIP_CONFIG. A second `[palettes.palette]` table would

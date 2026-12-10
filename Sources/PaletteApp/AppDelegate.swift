@@ -3426,7 +3426,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         didRepairStaleTheming = true
         let config = configuration.theming
         guard config.enabled else { return }
-        let reasons = ThemingStaleness.reasons(themeID: config.theme, themeDir: paths.themeDir)
+        let reasons = ThemingStaleness.reasons(
+            themeID: config.theme,
+            themeDir: paths.themeDir,
+            home: paths.home
+        )
         let name = config.theme.isEmpty ? themeManager.currentThemeID : config.theme
         if !reasons.isEmpty {
             Log.shared.info(

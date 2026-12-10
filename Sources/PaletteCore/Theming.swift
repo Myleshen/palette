@@ -299,6 +299,7 @@ public enum ThemingTarget: String, CaseIterable, Sendable, Equatable, Identifiab
     case zellij
     case nvim
     case fish
+    case zsh
     case starship
     case bat
     case delta
@@ -309,7 +310,7 @@ public enum ThemingTarget: String, CaseIterable, Sendable, Equatable, Identifiab
 
     public var id: String { rawValue }
 
-    public static let phaseOne: [ThemingTarget] = [.kitty, .ghostty, .zellij, .nvim, .fish, .starship]
+    public static let phaseOne: [ThemingTarget] = [.kitty, .ghostty, .zellij, .nvim, .fish, .zsh, .starship]
 
     /// Manual targets: Palette writes and links a theme file, but the app's own
     /// config is never edited. The user points the app at the file once.
@@ -322,6 +323,7 @@ public enum ThemingTarget: String, CaseIterable, Sendable, Equatable, Identifiab
         case .zellij: return "zellij"
         case .nvim: return "Neovim"
         case .fish: return "fish"
+        case .zsh: return "zsh"
         case .starship: return "Starship"
         case .bat: return "bat"
         case .delta: return "delta"
@@ -339,6 +341,7 @@ public enum ThemingTarget: String, CaseIterable, Sendable, Equatable, Identifiab
         case .zellij: return "zellij.kdl"
         case .nvim: return "nvim.lua"
         case .fish: return "fish.fish"
+        case .zsh: return "zsh.zsh"
         case .starship: return StarshipTheme.fileName
         case .bat: return "bat.tmTheme"
         case .delta: return "gitconfig-delta"
@@ -351,7 +354,7 @@ public enum ThemingTarget: String, CaseIterable, Sendable, Equatable, Identifiab
 
     public var isImplemented: Bool {
         switch self {
-        case .kitty, .ghostty, .zellij, .nvim, .fish, .starship, .bat, .delta, .btop, .yazi:
+        case .kitty, .ghostty, .zellij, .nvim, .fish, .zsh, .starship, .bat, .delta, .btop, .yazi:
             return true
         case .vscode, .zed:
             return false
@@ -386,6 +389,8 @@ public enum ThemingTarget: String, CaseIterable, Sendable, Equatable, Identifiab
             return "dofile(vim.fn.expand(\"~/.config/palette/theme/nvim.lua\")) — also covers Neovide"
         case .fish:
             return "source ~/.config/palette/theme/fish.fish"
+        case .zsh:
+            return "source ~/.config/palette/theme/zsh.zsh"
         case .starship:
             // Palette writes a colour-remapped copy and points Starship at it
             // through STARSHIP_CONFIG, so the user's starship.toml is never
@@ -1315,6 +1320,7 @@ public enum ThemingRenderer {
                 transparent: metadata.transparentBackgrounds
             )
         case .fish: return fish(palette, header: header)
+        case .zsh: return zsh(palette, header: header)
         case .bat: return bat(palette, header: header)
         case .delta: return delta(palette, header: header)
         case .btop: return btop(palette, header: header)
@@ -2206,6 +2212,18 @@ public enum ThemingRenderer {
         out.append("set -g fish_color_autosuggestion \(fishColor(palette.muted))")
         return out.joined(separator: "\n") + "\n"
     }
+
+    /// zsh gets colours only: no prompt, aliases, options, bindings or PATH.
+    /// BSD `ls` reads CLICOLOR and LSCOLORS; GNU `ls` reads LS_COLORS.
+    private static func zsh(_ palette: PalettePalette, header: String) -> String {
+        // BSD LSCOLORS (11 pairs): blue dirs, cyan links, magenta sockets/setuid,
+        // yellow pipes/devices, red executables, green setgid/writable.
+        var out = [header, ""]
+        out.append("export CLICOLOR=1")
+        out.append("export LSCOLORS=\"exgxfxdxbxdxdxfxcxdxcx\"")
+        out.append("export LS_COLORS=\"di=01;34:ln=01;36:so=01;35:pi=01;33:ex=01;31\"")
+        return out.joined(separator: "\n") + "\n"
+    }
 }
 
 // MARK: - Staleness
@@ -2216,6 +2234,7 @@ public enum ThemingStaleness {
     public static func reasons(
         themeID: String,
         themeDir: URL,
+        home: String? = nil,
         fileManager: FileManager = .default
     ) -> [String] {
         var reasons: [String] = []
@@ -2237,7 +2256,25 @@ public enum ThemingStaleness {
                   text.first(where: { !$0.isWhitespace }) == "#" else { continue }
             reasons.append("\(target.fileName) still starts with #")
         }
+        // 2.20.2 wrote a shell into zellij's managed block. Only a leftover
+        // inside Palette's block needs repair; a user's own line is untouched.
+        if let home {
+            let zellij = URL(fileURLWithPath: home + "/.config/zellij/config.kdl")
+            if let text = try? String(contentsOf: zellij, encoding: .utf8),
+               let block = managedBlock(in: text, start: "// >>> palette theme >>>", end: "// <<< palette theme <<<"),
+               block.contains("default_shell") {
+                reasons.append("zellij config still sets default_shell")
+            }
+        }
         return reasons
+    }
+
+    private static func managedBlock(in text: String, start: String, end: String) -> Substring? {
+        guard let begin = text.range(of: start),
+              let finish = text.range(of: end, range: begin.upperBound..<text.endIndex) else {
+            return nil
+        }
+        return text[begin.lowerBound..<finish.upperBound]
     }
 }
 
