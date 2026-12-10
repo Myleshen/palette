@@ -46,6 +46,10 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      # A tag must not publish work the trackers still call unfinished.
+      - name: Release check
+        run: Scripts/release-check.sh
+
       - name: Swift version
         id: swift
         run: echo "version=$(swift --version 2>&1 | head -1 | tr ' ' '-')" >> "$GITHUB_OUTPUT"
