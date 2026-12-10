@@ -69,6 +69,14 @@ final class ThemeGalleryModel: ObservableObject {
     /// True while the header's source control is applying; the control is
     /// disabled and a second press is ignored.
     @Published var switchingSource = false
+    /// The wallpaper card waiting for the user to pick a variant. Nil means no
+    /// chooser; a fresh value always starts on Faithful.
+    @Published var choosingCard: ThemeCard?
+    @Published var choice = WallpaperChoice()
+    /// Both variants per wallpaper card, and the current desktop picture's
+    /// pair. `palettes` stays Faithful so the card dots never change.
+    @Published var vividPalettes: [String: ThemeCardPalette] = [:]
+    @Published var wallpaperPalettes: [WallpaperVariant: ThemeCardPalette] = [:]
 
     init(deck: ThemeCardDeck = ThemeCardDeck()) {
         self.deck = deck
@@ -105,6 +113,18 @@ final class ThemeGalleryModel: ObservableObject {
         previewThemes[card.cacheKey] ?? fallback
     }
 
+    /// The chooser's two palettes for one wallpaper card. The desktop card
+    /// carries its own pair; a file card's Vivid palette is extracted from the
+    /// same thumbnail its dots use.
+    func variantPalettes(for card: ThemeCard) -> [WallpaperVariant: ThemeCardPalette] {
+        guard card.isWallpaper else { return [:] }
+        if case .wallpaper = card.kind { return wallpaperPalettes }
+        var pair: [WallpaperVariant: ThemeCardPalette] = [:]
+        if let faithful = palettes[card.cacheKey] { pair[.faithful] = faithful }
+        if let vivid = vividPalettes[card.cacheKey] { pair[.vivid] = vivid }
+        return pair
+    }
+
     func showAll() {
         deck.query = ""
         deck.favouritesOnly = false
@@ -122,8 +142,8 @@ final class ThemeGalleryWindowController: NSWindowController {
     private let themesDirectory: URL
     private var wallpaperDirectory: URL?
     private let favourites: ThemeCardFavourites
-    private let applyTarget: (ThemeCardTarget) async -> ThemeGalleryApplyOutcome
-    private let loadWallpaper: () async -> (NSImage?, ThemeCardPalette?)
+    private let applyTarget: (ThemeCardTarget, WallpaperVariant) async -> ThemeGalleryApplyOutcome
+    private let loadWallpaper: () async -> (NSImage?, [WallpaperVariant: ThemeCardPalette])
     /// The deck's source control: flips `[theming] source` and applies the
     /// matching palette without closing.
     private let switchSource: (ThemingSource) async -> ThemeGalleryApplyOutcome
@@ -156,8 +176,8 @@ final class ThemeGalleryWindowController: NSWindowController {
         themesDirectory: URL,
         wallpaperDirectory: URL?,
         favourites: ThemeCardFavourites = ThemeCardFavourites(),
-        apply: @escaping (ThemeCardTarget) async -> ThemeGalleryApplyOutcome,
-        wallpaper: @escaping () async -> (NSImage?, ThemeCardPalette?),
+        apply: @escaping (ThemeCardTarget, WallpaperVariant) async -> ThemeGalleryApplyOutcome,
+        wallpaper: @escaping () async -> (NSImage?, [WallpaperVariant: ThemeCardPalette]),
         paletteSource: @escaping @MainActor () -> ThemingSource,
         setSource: @escaping (ThemingSource) async -> ThemeGalleryApplyOutcome
     ) {
@@ -199,6 +219,8 @@ final class ThemeGalleryWindowController: NSWindowController {
             toggleFavourite: { [weak self] in self?.toggleFavourite() },
             showAll: { [weak self] in self?.showAll() },
             setSource: { [weak self] source in self?.setPaletteSource(source) },
+            chooseVariant: { [weak self] variant in self?.applyChoice(variant) },
+            cancelChoice: { [weak self] in self?.cancelChoice() },
             close: { [weak self] in self?.hide() }
         )
         let hosting = NSHostingView(rootView: view)
@@ -396,6 +418,8 @@ final class ThemeGalleryWindowController: NSWindowController {
         model.status = nil
         model.statusFailed = false
         model.applying = false
+        model.choosingCard = nil
+        model.choice = WallpaperChoice()
         model.wallpaperUnavailable = false
         model.paletteSource = paletteSource()
         updateAppearance()
@@ -428,6 +452,7 @@ final class ThemeGalleryWindowController: NSWindowController {
 
     func hide() {
         model.previewing = false
+        model.choosingCard = nil
         removeClickMonitors()
         guard let window else { return }
         guard !model.closing else { return }
@@ -642,7 +667,8 @@ final class ThemeGalleryWindowController: NSWindowController {
     }
 
     /// The card's own dots. The picture is decoded small off-main, then only
-    /// the 64×64 sample and k-means cross to the background.
+    /// the 64×64 sample and k-means cross to the background. The same sample
+    /// yields the Vivid palette the chooser offers.
     private func loadWallpaperPalette(for url: URL) {
         let key = ThemeCard.wallpaperFile(url).cacheKey
         guard model.palettes[key] == nil, !loadingWallpaperPalettes.contains(key) else { return }
@@ -656,11 +682,23 @@ final class ThemeGalleryWindowController: NSWindowController {
             self.loadingWallpaperPalettes.remove(key)
             guard let image = small?.image,
                   let pixels = WallpaperPalette.pixels(from: image) else { return }
-            let palette = await Task.detached(priority: .utility) {
-                WallpaperPalette.extract(pixels: pixels, appearance: appearance)
+            let vivid = WallpaperVariant.vivid.resolve(saturation: 0, contrast: 0)
+            let extracted = await Task.detached(priority: .utility) {
+                (
+                    WallpaperPalette.extract(pixels: pixels, appearance: appearance),
+                    WallpaperPalette.extract(
+                        pixels: pixels,
+                        appearance: appearance,
+                        saturation: vivid.saturation,
+                        contrast: vivid.contrast
+                    )
+                )
             }.value
-            guard let palette else { return }
-            self.model.palettes[key] = ThemeCardPalette(palette: palette)
+            guard let faithful = extracted.0 else { return }
+            self.model.palettes[key] = ThemeCardPalette(palette: faithful)
+            if let vividPalette = extracted.1 {
+                self.model.vividPalettes[key] = ThemeCardPalette(palette: vividPalette)
+            }
         }
     }
 
@@ -669,12 +707,13 @@ final class ThemeGalleryWindowController: NSWindowController {
         wallpaperLoading = true
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let (image, palette) = await self.loadWallpaper()
+            let (image, palettes) = await self.loadWallpaper()
             self.wallpaperLoading = false
-            self.wallpaperLoaded = image != nil || palette != nil
+            self.wallpaperLoaded = image != nil || !palettes.isEmpty
             self.model.wallpaperImage = image
-            if let palette {
-                self.model.palettes[ThemeCard.wallpaper.cacheKey] = palette
+            self.model.wallpaperPalettes = palettes
+            if let faithful = palettes[.faithful] {
+                self.model.palettes[ThemeCard.wallpaper.cacheKey] = faithful
             } else if image == nil {
                 // The configured desktop picture can point at a deleted file;
                 // say so instead of showing "Loading palette…" forever.
@@ -740,10 +779,30 @@ final class ThemeGalleryWindowController: NSWindowController {
             return
         }
         guard !model.showApplyRefusal() else { return }
-        apply(model.deck.current)
+        let card = model.deck.current
+        // A picture has two palettes to choose from. The chooser always starts
+        // on Faithful, for every card and every open: nothing is remembered.
+        guard card.isWallpaper else {
+            apply(card, variant: .faithful)
+            return
+        }
+        model.choosingCard = card
+        model.choice = WallpaperChoice()
+        model.status = nil
+        model.statusFailed = false
     }
 
-    private func apply(_ card: ThemeCard) {
+    private func cancelChoice() {
+        model.choosingCard = nil
+    }
+
+    private func applyChoice(_ variant: WallpaperVariant) {
+        guard let card = model.choosingCard else { return }
+        model.choosingCard = nil
+        apply(card, variant: variant)
+    }
+
+    private func apply(_ card: ThemeCard, variant: WallpaperVariant) {
         guard !model.applying else { return }
         if let reason = ThemingSourceGuard.blockedReason(
             source: paletteSource(),
@@ -761,7 +820,7 @@ final class ThemeGalleryWindowController: NSWindowController {
         model.status = "Applying…"
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let outcome = await self.applyTarget(target)
+            let outcome = await self.applyTarget(target, variant)
             if !outcome.failed, case .wallpaperFile(let path) = target {
                 self.model.deck.currentDesktopPath = path
             }
@@ -913,6 +972,11 @@ final class ThemeGalleryWindowController: NSWindowController {
     }
 
     private func handleKey(_ event: NSEvent) -> Bool {
+        // The chooser owns the keyboard while it is open: Escape returns to
+        // the cards, Return applies the focused palette.
+        if model.choosingCard != nil {
+            return handleChoiceKey(event)
+        }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
 
         if flags.contains(.command) {
@@ -951,6 +1015,27 @@ final class ThemeGalleryWindowController: NSWindowController {
         ) else { return false }
         perform(command)
         return true
+    }
+
+    /// Chooser keys: Escape cancels, Return applies what is focused, Tab and
+    /// the arrows move between the two palettes.
+    private func handleChoiceKey(_ event: NSEvent) -> Bool {
+        switch event.keyCode {
+        case 53: // esc
+            cancelChoice()
+            return true
+        case 36, 76: // return, keypad enter
+            applyChoice(model.choice.focused)
+            return true
+        case 48, 124: // tab, right
+            model.choice.move(by: 1)
+            return true
+        case 123: // left
+            model.choice.move(by: -1)
+            return true
+        default:
+            return false
+        }
     }
 
     private func perform(_ command: ThemeCardCommand) {
@@ -1016,6 +1101,8 @@ private struct ThemeGalleryView: View {
     var toggleFavourite: () -> Void
     var showAll: () -> Void
     var setSource: (ThemingSource) -> Void
+    var chooseVariant: (WallpaperVariant) -> Void
+    var cancelChoice: () -> Void
     var close: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1050,9 +1137,13 @@ private struct ThemeGalleryView: View {
             .padding(.horizontal, metrics.sideInset)
             .padding(.vertical, 16)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .accessibilityHidden(model.previewing)
+            .accessibilityHidden(model.previewing || model.choosingCard != nil)
 
             previewLayer
+
+            if let card = model.choosingCard {
+                chooserLayer(card)
+            }
         }
         // Pin the root to the deck's exact frame: no child's ideal width may
         // push the fan off-centre, and the panel is always the full width.
@@ -1583,7 +1674,156 @@ private struct ThemeGalleryView: View {
         .scaleEffect(motion.scale, anchor: UnitPoint(x: 0.5, y: 0.72))
         .opacity(motion.opacity)
         .allowsHitTesting(model.previewing)
-        .accessibilityHidden(!model.previewing)
+        .accessibilityHidden(!model.previewing || model.choosingCard != nil)
+    }
+
+    // MARK: - Wallpaper palette chooser
+
+    /// Two palettes for the picture in front. Keyboard owns it (Faithful
+    /// focused first, arrows/Tab switch, Return applies, Escape returns); the
+    /// buttons do the same for the mouse.
+    private func chooserLayer(_ card: ThemeCard) -> some View {
+        let palettes = model.variantPalettes(for: card)
+        let foreground = ThemeDeckInk.label(theme.color(theme.palette.fg))
+        let muted = ThemeDeckInk.label(theme.color(theme.palette.fgMuted))
+        return ZStack {
+            // Absorb clicks aimed at the cards underneath.
+            Color.black.opacity(0.72)
+                .contentShape(Rectangle())
+
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("CHOOSE A PALETTE")
+                        .font(.system(size: 10, weight: .semibold))
+                        .tracking(1.4)
+                        .foregroundStyle(muted)
+                    Text(card.displayName)
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(foreground)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Text("Same picture, same pipeline. Faithful is pywal-accurate; Vivid lifts saturation and contrast. Esc returns without applying.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                HStack(alignment: .top, spacing: 14) {
+                    ForEach(WallpaperVariant.allCases, id: \.self) { variant in
+                        chooserColumn(
+                            variant,
+                            palette: palettes[variant],
+                            focused: model.choice.focused == variant,
+                            foreground: foreground,
+                            muted: muted
+                        )
+                    }
+                }
+
+                Text("← → or Tab switches · ↩ applies · esc returns")
+                    .font(.system(size: 10))
+                    .foregroundStyle(muted)
+                    .accessibilityHidden(true)
+            }
+            .padding(22)
+            .frame(maxWidth: 760)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(theme.color(theme.palette.bg))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(theme.color(theme.palette.border), lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.45), radius: 30, y: 16)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Choose a palette for \(card.displayName)")
+    }
+
+    private func chooserColumn(
+        _ variant: WallpaperVariant,
+        palette: ThemeCardPalette?,
+        focused: Bool,
+        foreground: Color,
+        muted: Color
+    ) -> some View {
+        let accent = theme.color(theme.palette.accent)
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
+                Text(variant.title.uppercased())
+                    .font(.system(size: 10, weight: .semibold))
+                    .tracking(0.9)
+                    .foregroundStyle(foreground)
+                Spacer(minLength: 4)
+                Text("FOCUSED")
+                    .font(.system(size: 9, weight: .semibold))
+                    .tracking(0.6)
+                    .foregroundStyle(muted)
+                    .opacity(focused ? 1 : 0)
+            }
+            .accessibilityHidden(true)
+
+            // Two rows of eight, ANSI order, so the two variants line up.
+            VStack(spacing: 4) {
+                ForEach(0..<2, id: \.self) { row in
+                    HStack(spacing: 4) {
+                        ForEach(0..<8, id: \.self) { column in
+                            let index = row * 8 + column
+                            let hex = palette?.ansi.indices.contains(index) == true
+                                ? palette?.ansi[index]
+                                : nil
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .fill(color(hex, fallback: theme.palette.elevated))
+                                .frame(height: 22)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                        .strokeBorder(foreground.opacity(0.14), lineWidth: 1)
+                                )
+                        }
+                    }
+                }
+            }
+            .accessibilityHidden(true)
+
+            Text(palette.map { "\($0.background) on \($0.foreground)" } ?? "Extracting…")
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(muted)
+                .lineLimit(1)
+
+            Button { chooseVariant(variant) } label: {
+                Text("Apply \(variant.title)")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(theme.color(theme.palette.bg))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 26)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous).fill(accent)
+                    )
+            }
+            .buttonStyle(.plain)
+            .help("Set the picture and apply the \(variant.title.lowercased()) palette")
+            .accessibilityLabel("Apply \(variant.title)")
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(theme.color(theme.palette.surface))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(
+                    focused ? accent.opacity(0.9) : foreground.opacity(0.16),
+                    lineWidth: focused ? 2 : 1
+                )
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .onTapGesture { model.choice.focus(variant) }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(variant.title) palette")
+        .accessibilityValue(focused ? "Focused" : "Not focused")
     }
 
     private func previewCard(_ card: ThemeCard) -> some View {

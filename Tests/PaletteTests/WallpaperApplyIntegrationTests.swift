@@ -150,4 +150,39 @@ final class WallpaperApplyIntegrationTests: XCTestCase {
         XCTAssertEqual(occurrences(of: includes.startMarker(.hash), in: ".config/kitty/kitty.conf"), 1)
         XCTAssertEqual(occurrences(of: includes.endMarker(.hash), in: ".config/kitty/kitty.conf"), 1)
     }
+
+    /// The variant is written for diagnostics only, and the default (follow,
+    /// launch re-derive, repair) is Faithful.
+    func testWallpaperApplyRecordsTheVariantWithoutChangingTheDefault() async throws {
+        guard FileManager.default.fileExists(atPath: bundledThemes.path) else {
+            throw XCTSkip("bundled themes are missing")
+        }
+        let engine = makeEngine()
+        let config = ThemingConfig(
+            enabled: true,
+            source: .wallpaper,
+            targets: [ThemingTarget.kitty.rawValue],
+            darkMode: "dark"
+        )
+
+        let faithful = await engine.applyWallpaper(config)
+        XCTAssertNil(faithful.error, faithful.error ?? "")
+        XCTAssertEqual(try paletteJSON()["wallpaper_variant"] as? String, "faithful")
+        let faithfulPalette = try paletteJSON()
+
+        let vivid = await engine.applyWallpaper(config, variant: .vivid)
+        XCTAssertNil(vivid.error, vivid.error ?? "")
+        let vividJSON = try paletteJSON()
+        XCTAssertEqual(vividJSON["wallpaper_variant"] as? String, "vivid")
+        XCTAssertNotEqual(
+            vividJSON["ansi"] as? [String], faithfulPalette["ansi"] as? [String],
+            "vivid runs a different transform"
+        )
+        XCTAssertNotEqual(vividJSON["background"] as? String, faithfulPalette["background"] as? String)
+
+        // A later default apply is Faithful again: the recorded variant never
+        // steers the next one.
+        _ = await engine.applyWallpaper(config)
+        XCTAssertEqual(try paletteJSON()["wallpaper_variant"] as? String, "faithful")
+    }
 }

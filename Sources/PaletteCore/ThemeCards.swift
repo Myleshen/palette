@@ -141,6 +141,29 @@ public enum WallpaperCardPolicy {
     }
 }
 
+/// The deck's apply-time choice between a picture's two palettes. No memory: a
+/// fresh value always starts on Faithful, so every card and every open begins
+/// there.
+public struct WallpaperChoice: Equatable, Sendable {
+    public private(set) var focused: WallpaperVariant
+
+    public init() {
+        focused = .faithful
+    }
+
+    public mutating func focus(_ variant: WallpaperVariant) {
+        focused = variant
+    }
+
+    /// Left/right or Tab: wraps around the variants in declaration order.
+    public mutating func move(by delta: Int) {
+        let all = WallpaperVariant.allCases
+        let index = all.firstIndex(of: focused) ?? 0
+        let offset = delta % all.count
+        focused = all[(index + offset + all.count) % all.count]
+    }
+}
+
 /// The deck's two shows: theme cards and wallpaper cards. A hotkey picks one;
 /// filters and the favourites view then stay inside it.
 public enum ThemeCardMode: String, Equatable, Sendable, CaseIterable {
