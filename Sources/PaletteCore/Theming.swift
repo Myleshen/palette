@@ -1318,7 +1318,7 @@ public enum ThemingRenderer {
 
     /// Text for an ANSI-coloured chip or diff emphasis. The softer #111 wins
     /// when it clears 4.5:1; otherwise pure black/white always can.
-    private static func readableChipText(on background: String) -> String {
+    static func readableChipText(on background: String) -> String {
         let color = RGBA(hex: background) ?? RGBA(red: 0, green: 0, blue: 0)
         let soft = PalettePalette.bestText(on: color)
         if soft.contrast(with: color) >= 4.5 {
@@ -1332,7 +1332,7 @@ public enum ThemingRenderer {
     /// Text colour that still clears `minimum` after the value is rounded to
     /// the 8-bit hex that actually lands in the file. `readable` checks the
     /// unrounded colour, which can lose a hair in the last iteration.
-    private static func readableHex(_ color: String, on background: String, minimum: Double) -> String {
+    static func readableHex(_ color: String, on background: String, minimum: Double) -> String {
         let bg = RGBA(hex: background) ?? RGBA(red: 0, green: 0, blue: 0)
         let chosen = PalettePalette.hex(
             PalettePalette.readable(RGBA(hex: color) ?? bg, on: bg, minimum: minimum)
@@ -1344,207 +1344,86 @@ public enum ThemingRenderer {
     }
 
     /// nil for targets that are not configured yet, so phase two cannot
-    /// silently write a half-guessed format.
+    /// silently write a half-guessed format. Built-in modules only: the app
+    /// path passes a templates directory and gets validation errors back.
     public static func contents(
         for target: ThemingTarget,
         palette: PalettePalette,
         metadata: PaletteMetadata
     ) -> String? {
+        try? contents(
+            for: target,
+            palette: palette,
+            metadata: metadata,
+            templatesDirectory: nil
+        )
+    }
+
+    public static func contents(
+        for target: ThemingTarget,
+        palette: PalettePalette,
+        metadata: PaletteMetadata,
+        templatesDirectory: URL?
+    ) throws -> String? {
         guard target.isImplemented else { return nil }
-        let header = metadata.header
+        return try ThemingTemplates.render(
+            for: target,
+            palette: palette,
+            metadata: metadata,
+            directory: templatesDirectory
+        )
+    }
+
+    /// Every placeholder a built-in template can use. Derived values are
+    /// computed once here so a user template and the built-in cannot disagree
+    /// about contrast-corrected chips or zellij's UI roles.
+    static func templateValues(
+        for target: ThemingTarget,
+        palette: PalettePalette,
+        metadata: PaletteMetadata
+    ) -> [String: String] {
+        var values: [String: String] = [
+            "background": palette.background,
+            "foreground": palette.foreground,
+            "cursor": palette.cursor,
+            "cursor_text": palette.cursorText,
+            "selection_background": palette.selectionBackground,
+            "selection_foreground": palette.selectionForeground,
+            "surface": palette.surface,
+            "elevated": palette.elevated,
+            "border": palette.border,
+            "muted": palette.muted,
+            "accent": palette.cursor,
+            "appearance": palette.appearance,
+            "theme_name": metadata.theme,
+            "theme_id": metadata.themeID,
+            "generated_at": ISO8601DateFormatter().string(from: metadata.generatedAt),
+        ]
+        for (index, color) in palette.ansi.enumerated() {
+            values["ansi\(index)"] = color
+            values["chip_text_ansi\(index)"] = readableChipText(on: color)
+        }
+        values["chip_text_muted"] = readableChipText(on: palette.muted)
+
+        if target == .fish {
+            // fish reads a leading # as a comment, so colour directives take
+            // the value without it.
+            for (key, value) in values where value.hasPrefix("#") {
+                values[key] = String(value.dropFirst())
+            }
+        }
+
         switch target {
-        case .kitty: return kitty(palette, header: header)
-        case .ghostty: return ghostty(palette, header: header)
-        case .zellij: return zellij(palette, header: metadata.header(comment: "//"))
         case .nvim:
-            return nvim(
-                palette,
-                header: metadata.header(comment: "--"),
-                transparent: metadata.transparentBackgrounds
-            )
-        case .fish: return fish(palette, header: header)
-        case .zsh: return zsh(palette, header: header)
-        case .bat: return bat(palette, header: header)
-        case .delta: return delta(palette, header: header)
-        case .btop: return btop(palette, header: header)
-        case .yazi: return yazi(palette, header: header)
-        case .starship, .vscode, .zed:
-            return nil
+            values["nvim_highlights"] = nvimHighlightLines(transparent: metadata.transparentBackgrounds)
+                .joined(separator: "\n")
+            values["nvim_links"] = nvimLinkLines.joined(separator: "\n")
+        case .zellij:
+            values["zellij_roles"] = zellijRoleLines(palette).joined(separator: "\n")
+        default:
+            break
         }
-    }
-
-    private static func bat(_ palette: PalettePalette, header: String) -> String {
-        // tmTheme is XML, so the house header becomes an XML comment.
-        let xmlHeader = header
-            .split(separator: "\n", omittingEmptySubsequences: false)
-            .map { line -> String in
-                let text = line.hasPrefix("# ") ? String(line.dropFirst(2)) : String(line)
-                return "<!-- \(text) -->"
-            }
-            .joined(separator: "\n")
-        // The XML declaration must come first; comments may only follow it.
-        var out = ["<?xml version=\"1.0\" encoding=\"UTF-8\"?>", xmlHeader]
-        out.append("<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">")
-        out.append("<plist version=\"1.0\">")
-        out.append("<dict>")
-        out.append("  <key>name</key>")
-        out.append("  <string>Palette</string>")
-        out.append("  <key>colors</key>")
-        out.append("  <dict>")
-        for (key, value) in [
-            ("background", palette.background),
-            ("foreground", palette.foreground),
-            ("cursor", palette.cursor),
-            ("selectionBackground", palette.selectionBackground),
-            ("selectionForeground", palette.selectionForeground),
-        ] {
-            out.append("    <key>\(key)</key>")
-            out.append("    <string>\(value)</string>")
-        }
-        out.append("  </dict>")
-        out.append("  <key>settings</key>")
-        out.append("  <array>")
-        let rules: [(String, String?, String?)] = [
-            ("Comment", palette.muted, nil),
-            ("String", palette.ansi[2], nil),
-            ("Number", palette.ansi[3], nil),
-            ("Built-in constant", palette.ansi[5], nil),
-            ("Function", palette.ansi[4], nil),
-            ("Keyword", palette.ansi[5], nil),
-            ("Type", palette.ansi[6], nil),
-            ("Variable", palette.ansi[1], nil),
-        ]
-        for (name, foreground, background) in rules {
-            out.append("    <dict>")
-            out.append("      <key>name</key>")
-            out.append("      <string>\(name)</string>")
-            out.append("      <key>settings</key>")
-            out.append("      <dict>")
-            if let foreground {
-                out.append("        <key>foreground</key>")
-                out.append("        <string>\(foreground)</string>")
-            }
-            if let background {
-                out.append("        <key>background</key>")
-                out.append("        <string>\(background)</string>")
-            }
-            out.append("      </dict>")
-            out.append("    </dict>")
-        }
-        out.append("  </array>")
-        out.append("</dict>")
-        out.append("</plist>")
-        return out.joined(separator: "\n") + "\n"
-    }
-
-    private static func delta(_ palette: PalettePalette, header: String) -> String {
-        var out = [header, "", "[delta]"]
-        out.append("    minus-style = syntax \"\(palette.background)\"")
-        out.append("    minus-emph-style = normal \"\(readableChipText(on: palette.ansi[1]))\" \"\(palette.ansi[1])\"")
-        out.append("    plus-style = syntax \"\(palette.background)\"")
-        out.append("    plus-emph-style = normal \"\(readableChipText(on: palette.ansi[2]))\" \"\(palette.ansi[2])\"")
-        out.append("    line-numbers-minus-style = \"\(palette.ansi[1])\"")
-        out.append("    line-numbers-plus-style = \"\(palette.ansi[2])\"")
-        out.append("    line-numbers-zero-style = \"\(palette.muted)\"")
-        out.append("    file-style = \"\(palette.ansi[4])\" bold")
-        out.append("    file-decoration-style = \"\(palette.ansi[4])\" ul")
-        out.append("    hunk-header-style = file line-number syntax")
-        out.append("    hunk-header-decoration-style = \"\(palette.border)\" box")
-        out.append("    commit-decoration-style = \"\(palette.ansi[3])\" bold box ul")
-        out.append("    commit-style = \"\(palette.ansi[5])\" bold")
-        out.append("    minus-empty-line-marker-style = \"\(palette.muted)\"")
-        out.append("    plus-empty-line-marker-style = \"\(palette.muted)\"")
-        return out.joined(separator: "\n") + "\n"
-    }
-
-    private static func btop(_ palette: PalettePalette, header: String) -> String {
-        var out = [header]
-        let entries: [(String, String)] = [
-            ("main_bg", palette.background),
-            ("main_fg", palette.foreground),
-            ("title", palette.foreground),
-            ("hi_fg", palette.cursor),
-            ("selected_bg", palette.selectionBackground),
-            ("selected_fg", palette.selectionForeground),
-            ("inactive_fg", palette.muted),
-            ("proc_misc", palette.ansi[6]),
-            ("cpu_box", palette.ansi[4]),
-            ("mem_box", palette.ansi[2]),
-            ("net_box", palette.ansi[5]),
-            ("proc_box", palette.ansi[1]),
-            ("div_line", palette.border),
-            ("temp_start", palette.ansi[2]),
-            ("temp_mid", palette.ansi[3]),
-            ("temp_end", palette.ansi[1]),
-            ("cpu_start", palette.ansi[2]),
-            ("cpu_mid", palette.ansi[3]),
-            ("cpu_end", palette.ansi[1]),
-            ("free_start", palette.ansi[4]),
-            ("free_mid", palette.ansi[6]),
-            ("free_end", palette.ansi[2]),
-            ("cached_start", palette.ansi[5]),
-            ("cached_mid", palette.ansi[4]),
-            ("cached_end", palette.ansi[6]),
-            ("available_start", palette.ansi[4]),
-            ("available_mid", palette.ansi[6]),
-            ("available_end", palette.ansi[2]),
-            ("used_start", palette.ansi[1]),
-            ("used_mid", palette.ansi[3]),
-            ("used_end", palette.ansi[1]),
-            // btop 1.4 uses *_start/_mid/_end gradients; a bare
-            // download/upload key is silently ignored.
-            ("download_start", palette.ansi[4]),
-            ("download_mid", palette.ansi[6]),
-            ("download_end", palette.ansi[2]),
-            ("upload_start", palette.ansi[5]),
-            ("upload_mid", palette.ansi[4]),
-            ("upload_end", palette.ansi[1]),
-            ("graph_text", palette.muted),
-            ("meter_bg", palette.border),
-        ]
-        for (key, value) in entries {
-            out.append("theme[\(key)]=\"\(value)\"")
-        }
-        return out.joined(separator: "\n") + "\n"
-    }
-
-    private static func yazi(_ palette: PalettePalette, header: String) -> String {
-        // yazi 26 schema: `[mgr]` (not `[manager]`), hover lives in
-        // `[indicator]`, modes in `[mode]`, and filetype mime globs need `**/`.
-        /// A chip background that cannot clear 4.5:1 with the softer #111
-        /// foreground takes pure black/white instead; the background keeps its
-        /// meaning either way.
-        let normal = (fg: readableChipText(on: palette.ansi[4]), bg: palette.ansi[4])
-        let select = (fg: readableChipText(on: palette.ansi[3]), bg: palette.ansi[3])
-        let unset = (fg: readableChipText(on: palette.muted), bg: palette.muted)
-        var out = [header, ""]
-        out.append("[mgr]")
-        out.append("cwd = { fg = \"\(palette.ansi[4])\" }")
-        out.append("find_keyword = { fg = \"\(palette.ansi[3])\", bold = true }")
-        out.append("border_style = { fg = \"\(palette.border)\" }")
-        out.append("")
-        out.append("[indicator]")
-        out.append("current = { fg = \"\(palette.selectionForeground)\", bg = \"\(palette.selectionBackground)\" }")
-        out.append("")
-        out.append("[mode]")
-        out.append("normal_main = { fg = \"\(normal.fg)\", bg = \"\(normal.bg)\", bold = true }")
-        out.append("select_main = { fg = \"\(select.fg)\", bg = \"\(select.bg)\", bold = true }")
-        out.append("unset_main = { fg = \"\(unset.fg)\", bg = \"\(unset.bg)\", bold = true }")
-        out.append("")
-        out.append("[status]")
-        out.append("progress_label = { fg = \"\(palette.foreground)\" }")
-        out.append("")
-        out.append("[which]")
-        out.append("cand = { fg = \"\(palette.ansi[6])\" }")
-        out.append("desc = { fg = \"\(palette.muted)\" }")
-        out.append("")
-        out.append("[filetype]")
-        out.append("rules = [")
-        out.append("  { mime = \"**/image/*\", fg = \"\(palette.ansi[5])\" },")
-        out.append("  { mime = \"**/{audio,video}/*\", fg = \"\(palette.ansi[1])\" },")
-        out.append("  { mime = \"**/application/{zip,rar,7z*,tar,gzip,xz,zstd}\", fg = \"\(palette.ansi[3])\" },")
-        out.append("]")
-        return out.joined(separator: "\n") + "\n"
+        return values
     }
 
     public static func paletteJSON(palette: PalettePalette, metadata: PaletteMetadata) -> String {
@@ -1647,72 +1526,6 @@ public enum ThemingRenderer {
             .replacingOccurrences(of: "\"", with: "\\\"")
             .replacingOccurrences(of: "\n", with: "\\n")
         return "\"\(escaped)\""
-    }
-
-    private static func kitty(_ palette: PalettePalette, header: String) -> String {
-        var out = [header, ""]
-        out.append("background            \(palette.background)")
-        out.append("foreground            \(palette.foreground)")
-        out.append("cursor                \(palette.cursor)")
-        out.append("cursor_text_color     \(palette.cursorText)")
-        out.append("selection_background  \(palette.selectionBackground)")
-        out.append("selection_foreground  \(palette.selectionForeground)")
-        for (index, color) in palette.ansi.enumerated() {
-            out.append("color\(index)              \(color)")
-        }
-        return out.joined(separator: "\n") + "\n"
-    }
-
-    private static func ghostty(_ palette: PalettePalette, header: String) -> String {
-        var out = [header, ""]
-        out.append("background = \(palette.background)")
-        out.append("foreground = \(palette.foreground)")
-        out.append("cursor-color = \(palette.cursor)")
-        out.append("cursor-text = \(palette.cursorText)")
-        out.append("selection-background = \(palette.selectionBackground)")
-        out.append("selection-foreground = \(palette.selectionForeground)")
-        for (index, color) in palette.ansi.enumerated() {
-            out.append("palette = \(index)=\(color)")
-        }
-        return out.joined(separator: "\n") + "\n"
-    }
-
-    private static func zellij(_ palette: PalettePalette, header: String) -> String {
-        let names = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"]
-        var out = [header, "", "themes {", "    palette {"]
-        out.append("        fg \"\(palette.foreground)\"")
-        out.append("        bg \"\(palette.background)\"")
-        for (index, name) in names.enumerated() {
-            out.append("        \(name) \"\(palette.ansi[index])\"")
-        }
-        out.append("        orange \"\(palette.ansi[3])\"")
-        out.append("        gray \"\(palette.muted)\"")
-
-        // Zellij derives none of its UI roles from fg/bg; without them the tab
-        // bar, status bar and frames fall back to grey defaults.
-        let emphasis = Array(palette.ansi[1...4])
-        func role(_ name: String, base: String, background: String, minimum: Double) {
-            out.append("        \(name) {")
-            out.append("            base \"\(readableHex(base, on: background, minimum: minimum))\"")
-            out.append("            background \"\(background)\"")
-            for (index, color) in emphasis.enumerated() {
-                out.append("            emphasis_\(index) \"\(readableHex(color, on: background, minimum: 4.5))\"")
-            }
-            out.append("        }")
-        }
-        role("text_unselected", base: palette.foreground, background: palette.background, minimum: 4.5)
-        role("text_selected", base: palette.cursorText, background: palette.cursor, minimum: 4.5)
-        role("ribbon_unselected", base: palette.muted, background: palette.surface, minimum: 4.5)
-        role("ribbon_selected", base: palette.cursorText, background: palette.cursor, minimum: 4.5)
-        role("frame_unselected", base: palette.muted, background: palette.background, minimum: 3)
-        role("frame_selected", base: palette.cursor, background: palette.background, minimum: 3)
-        role("frame_highlight", base: palette.cursorText, background: palette.cursor, minimum: 3)
-        role("exit_code_success", base: palette.background, background: palette.ansi[2], minimum: 4.5)
-        role("exit_code_error", base: palette.background, background: palette.ansi[1], minimum: 4.5)
-
-        out.append("    }")
-        out.append("}")
-        return out.joined(separator: "\n") + "\n"
     }
 
     /// Fallbacks for common groups Palette does not paint: linking them to a
@@ -2061,25 +1874,11 @@ public enum ThemingRenderer {
         return groups
     }
 
-    private static func nvim(_ palette: PalettePalette, header: String, transparent: Bool) -> String {
-        let search = (fg: readableChipText(on: palette.ansi[3]), bg: palette.ansi[3])
-        var out = [header, ""]
-        out.append("local p = {")
-        out.append("  bg = \"\(palette.background)\", fg = \"\(palette.foreground)\",")
-        out.append("  surface = \"\(palette.surface)\", elevated = \"\(palette.elevated)\",")
-        out.append("  border = \"\(palette.border)\", muted = \"\(palette.muted)\",")
-        out.append("  cursor = \"\(palette.cursor)\", cursorText = \"\(palette.cursorText)\",")
-        out.append("  selection = \"\(palette.selectionBackground)\", selectionFg = \"\(palette.selectionForeground)\",")
-        out.append("  searchFg = \"\(search.fg)\", searchBg = \"\(search.bg)\",")
-        out.append("  red = \"\(palette.ansi[1])\", green = \"\(palette.ansi[2])\",")
-        out.append("  yellow = \"\(palette.ansi[3])\", blue = \"\(palette.ansi[4])\",")
-        out.append("  magenta = \"\(palette.ansi[5])\", cyan = \"\(palette.ansi[6])\",")
-        let ansiList = (0..<16).map { "\"\(palette.ansi[$0])\"" }.joined(separator: ", ")
-        out.append("  ansi = { \(ansiList) },")
-        out.append("}")
-        out.append("")
-        out.append("local groups = {")
-        for highlight in nvimHighlights(transparent: transparent) {
+    /// The generated nvim table rows, as template content. Keeping them out of
+    /// the template makes the user copy readable while a group added here still
+    /// reaches every apply.
+    static func nvimHighlightLines(transparent: Bool) -> [String] {
+        nvimHighlights(transparent: transparent).map { highlight in
             // Lua identifiers stay bare; `@` captures and dotted names need
             // the bracketed form.
             let key = highlight.group.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" }
@@ -2089,187 +1888,44 @@ public enum ThemingRenderer {
             if let fg = highlight.fg { parts.append("fg = p.\(fg)") }
             if let bg = highlight.bg { parts.append("bg = p.\(bg)") }
             if let attrs = highlight.attrs { parts.append(attrs) }
-            out.append("  \(key) = { \(parts.joined(separator: ", ")) },")
+            return "  \(key) = { \(parts.joined(separator: ", ")) },"
         }
-        out.append("}")
-        out.append("")
-        out.append("-- Groups Palette does not paint would keep the colorscheme it")
-        out.append("-- replaced; point them at painted groups instead.")
-        out.append("local links = {")
-        for (from, to) in nvimLinks {
-            out.append("  { \"\(from)\", \"\(to)\" },")
+    }
+
+    static var nvimLinkLines: [String] {
+        nvimLinks.map { "  { \"\($0)\", \"\($1)\" }," }
+    }
+
+    /// zellij derives none of its UI roles from fg/bg; each role's base and
+    /// emphasis are contrast-corrected against its own background.
+    static func zellijRoleLines(_ palette: PalettePalette) -> [String] {
+        zellijRoleBlocks(palette)
+    }
+
+    private static func zellijRoleBlocks(_ palette: PalettePalette) -> [String] {
+        let emphasis = Array(palette.ansi[1...4])
+        var out: [String] = []
+        func role(_ name: String, base: String, background: String, minimum: Double) {
+            out.append("        \(name) {")
+            out.append("            base \"\(readableHex(base, on: background, minimum: minimum))\"")
+            out.append("            background \"\(background)\"")
+            for (index, color) in emphasis.enumerated() {
+                out.append("            emphasis_\(index) \"\(readableHex(color, on: background, minimum: 4.5))\"")
+            }
+            out.append("        }")
         }
-        out.append("}")
-        out.append("")
-        out.append("-- Global so a reload swaps in the newest palette instead of leaving")
-        out.append("-- the previous file's autocmd painting old colours.")
-        out.append("_G.palette_theme_token = _G.palette_theme_token or 0")
-        out.append("")
-        out.append("-- The whole table on every pass: a pass is atomic, never a mixed state.")
-        out.append("_G.palette_theme_apply = function()")
-        out.append("  for group, colors in pairs(groups) do")
-        out.append("    vim.api.nvim_set_hl(0, group, colors)")
-        out.append("  end")
-        out.append("  for _, link in ipairs(links) do")
-        out.append("    vim.api.nvim_set_hl(0, link[1], { link = link[2] })")
-        out.append("  end")
-        out.append("  _G.palette_theme_snap()")
-        out.append("end")
-        out.append("")
-        out.append("")
-        out.append("-- Plugins define their own groups with the previous colorscheme's")
-        out.append("-- colours. Snap any group's fg/bg to the nearest palette colour so the")
-        out.append("-- editor stays one palette without naming every plugin here.")
-        out.append("local function palette_rgb(value)")
-        out.append("  return math.floor(value / 65536) % 256, math.floor(value / 256) % 256, value % 256")
-        out.append("end")
-        out.append("local function palette_nearest(value)")
-        out.append("  local r, g, b = palette_rgb(value)")
-        out.append("  local best, bestDistance = value, math.huge")
-        out.append("  for _, hex in ipairs(p.ansi) do")
-        out.append("    local candidate = tonumber(hex:sub(2), 16)")
-        out.append("    local pr, pg, pb = palette_rgb(candidate)")
-        out.append("    local distance = (r - pr) ^ 2 + (g - pg) ^ 2 + (b - pb) ^ 2")
-        out.append("    if distance < bestDistance then")
-        out.append("      bestDistance = distance")
-        out.append("      best = candidate")
-        out.append("    end")
-        out.append("  end")
-        out.append("  return best")
-        out.append("end")
-        out.append("_G.palette_theme_snap = function()")
-        out.append("  local allowed = {}")
-        out.append("  for _, hex in ipairs(p.ansi) do allowed[tonumber(hex:sub(2), 16)] = true end")
-        out.append("  for name, hl in pairs(vim.api.nvim_get_hl(0, {})) do")
-        out.append("    if not hl.link then")
-        out.append("      local update = {}")
-        out.append("      for _, key in ipairs({ \"fg\", \"bg\" }) do")
-        out.append("        local value = hl[key]")
-        out.append("        if type(value) == \"number\" and not allowed[value] then")
-        out.append("          update[key] = palette_nearest(value)")
-        out.append("        end")
-        out.append("      end")
-        out.append("      if next(update) then")
-        out.append("        update.fg = update.fg or hl.fg")
-        out.append("        update.bg = update.bg or hl.bg")
-        out.append("        vim.api.nvim_set_hl(0, name, update)")
-        out.append("      end")
-        out.append("    end")
-        out.append("  end")
-        out.append("end")
-        out.append("")
-        out.append("-- Apply now, then again next tick: plugins that paint from their own")
-        out.append("-- autocmd or vim.schedule() run after us and would otherwise win.")
-        out.append("-- A newer trigger bumps the token and cancels the pending pass, so a")
-        out.append("-- burst of events settles on exactly one extra apply.")
-        out.append("_G.palette_theme_run = function()")
-        out.append("  _G.palette_theme_apply()")
-        out.append("  _G.palette_theme_token = _G.palette_theme_token + 1")
-        out.append("  local token = _G.palette_theme_token")
-        out.append("  vim.defer_fn(function()")
-        out.append("    if token == _G.palette_theme_token then _G.palette_theme_apply() end")
-        out.append("  end, 120)")
-        out.append("end")
-        out.append("")
-        out.append("-- A reload re-runs this file for new colours; it must not register")
-        out.append("-- a second watcher or autocmd. It runs both passes like a trigger.")
-        out.append("local reloading = _G.palette_theme_reloading")
-        out.append("")
-        out.append("_G.palette_theme_run()")
-        out.append("vim.g.colors_name = \"palette\"")
-        out.append("")
-        out.append("if not reloading then")
-        out.append("  -- Lazy and plugin colorschemes load after init.lua, so re-apply.")
-        out.append("  vim.api.nvim_create_augroup(\"PaletteTheme\", { clear = true })")
-        out.append("  vim.api.nvim_create_autocmd({ \"VimEnter\", \"ColorScheme\", \"UIEnter\" }, {")
-        out.append("    group = \"PaletteTheme\",")
-        out.append("    callback = function() _G.palette_theme_run() end,")
-        out.append("  })")
-        out.append("")
-        out.append("  -- Palette rewrites this file on every theme or wallpaper change.")
-        out.append("  -- The writes are atomic (a new inode), so watch the directory.")
-        out.append("  if not _G.palette_theme_watching then")
-        out.append("    _G.palette_theme_watching = true")
-        out.append("    local uv = vim.uv or vim.loop")
-        out.append("    local source = debug.getinfo(1, \"S\").source")
-        out.append("    local file = vim.fn.fnamemodify(")
-        out.append("      source:sub(1, 1) == \"@\" and source:sub(2)")
-        out.append("        or vim.fn.expand(\"~/.config/palette/theme/nvim.lua\"),")
-        out.append("      \":p\")")
-        out.append("    local dir = vim.fn.fnamemodify(file, \":h\")")
-        out.append("    local base = vim.fn.fnamemodify(file, \":t\")")
-        out.append("    local timer, handle = uv.new_timer(), uv.new_fs_event()")
-        out.append("    local busy = false")
-        out.append("    local function reload()")
-        out.append("      if busy then return end")
-        out.append("      busy = true")
-        out.append("      _G.palette_theme_reloading = true")
-        out.append("      local ok, err = pcall(dofile, file)")
-        out.append("      _G.palette_theme_reloading = false")
-        out.append("      busy = false")
-        out.append("      if not ok then")
-        out.append("        vim.notify(\"Palette theme reload failed: \" .. tostring(err), vim.log.levels.WARN)")
-        out.append("      end")
-        out.append("    end")
-        out.append("    handle:start(dir, {}, function(err, name)")
-        out.append("      if err or name ~= base then return end")
-        out.append("      timer:stop()")
-        out.append("      timer:start(200, 0, vim.schedule_wrap(reload))")
-        out.append("    end)")
-        out.append("    vim.api.nvim_create_augroup(\"PaletteThemeWatch\", { clear = true })")
-        out.append("    vim.api.nvim_create_autocmd(\"VimLeavePre\", {")
-        out.append("      group = \"PaletteThemeWatch\",")
-        out.append("      once = true,")
-        out.append("      callback = function()")
-        out.append("        timer:stop()")
-        out.append("        timer:close()")
-        out.append("        handle:stop()")
-        out.append("        handle:close()")
-        out.append("      end,")
-        out.append("    })")
-        out.append("  end")
-        out.append("end")
-        return out.joined(separator: "\n") + "\n"
+        role("text_unselected", base: palette.foreground, background: palette.background, minimum: 4.5)
+        role("text_selected", base: palette.cursorText, background: palette.cursor, minimum: 4.5)
+        role("ribbon_unselected", base: palette.muted, background: palette.surface, minimum: 4.5)
+        role("ribbon_selected", base: palette.cursorText, background: palette.cursor, minimum: 4.5)
+        role("frame_unselected", base: palette.muted, background: palette.background, minimum: 3)
+        role("frame_selected", base: palette.cursor, background: palette.background, minimum: 3)
+        role("frame_highlight", base: palette.cursorText, background: palette.cursor, minimum: 3)
+        role("exit_code_success", base: palette.background, background: palette.ansi[2], minimum: 4.5)
+        role("exit_code_error", base: palette.background, background: palette.ansi[1], minimum: 4.5)
+        return out
     }
 
-    /// fish reads `#` at the start of a token as a comment, so a bare
-    /// `set -g fish_color_command #abc` silently sets nothing. Values are
-    /// written without the hash.
-    private static func fishColor(_ hex: String) -> String {
-        hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
-    }
-
-    private static func fish(_ palette: PalettePalette, header: String) -> String {
-        var out = [header, ""]
-        out.append("set -g fish_color_normal \(fishColor(palette.foreground))")
-        out.append("set -g fish_color_command \(fishColor(palette.ansi[4]))")
-        out.append("set -g fish_color_param \(fishColor(palette.ansi[6]))")
-        out.append("set -g fish_color_string \(fishColor(palette.ansi[2]))")
-        out.append("set -g fish_color_variable \(fishColor(palette.ansi[5]))")
-        out.append("set -g fish_color_error \(fishColor(palette.ansi[1]))")
-        out.append("set -g fish_color_comment \(fishColor(palette.muted))")
-        out.append("set -g fish_color_keyword \(fishColor(palette.ansi[5]))")
-        out.append("set -g fish_color_operator \(fishColor(palette.ansi[4]))")
-        out.append("set -g fish_color_escape \(fishColor(palette.ansi[6]))")
-        out.append("set -g fish_color_cwd \(fishColor(palette.ansi[4]))")
-        out.append("set -g fish_color_git \(fishColor(palette.ansi[2]))")
-        out.append("set -g fish_color_selection --background=\(fishColor(palette.selectionBackground))")
-        out.append("set -g fish_color_search_match --background=\(fishColor(palette.elevated))")
-        out.append("set -g fish_color_autosuggestion \(fishColor(palette.muted))")
-        return out.joined(separator: "\n") + "\n"
-    }
-
-    /// zsh gets colours only: no prompt, aliases, options, bindings or PATH.
-    /// BSD `ls` reads CLICOLOR and LSCOLORS; GNU `ls` reads LS_COLORS.
-    private static func zsh(_ palette: PalettePalette, header: String) -> String {
-        // BSD LSCOLORS (11 pairs): blue dirs, cyan links, magenta sockets/setuid,
-        // yellow pipes/devices, red executables, green setgid/writable.
-        var out = [header, ""]
-        out.append("export CLICOLOR=1")
-        out.append("export LSCOLORS=\"exgxfxdxbxdxdxfxcxdxcx\"")
-        out.append("export LS_COLORS=\"di=01;34:ln=01;36:so=01;35:pi=01;33:ex=01;31\"")
-        return out.joined(separator: "\n") + "\n"
-    }
 }
 
 // MARK: - Staleness
