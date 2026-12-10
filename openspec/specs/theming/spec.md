@@ -77,7 +77,7 @@ palette.
 
 Palette SHALL write generated files under `~/.config/palette/theme/`:
 `kitty.conf`, `ghostty.conf`, `zellij.kdl`, `nvim.lua`, `fish.fish`,
-`bat.tmTheme`, `gitconfig-delta`, `btop.theme`, `yazi.toml`,
+`zsh.zsh`, `bat.tmTheme`, `gitconfig-delta`, `btop.theme`, `yazi.toml`,
 `starship-theme.toml`, `starship-palette.fish` and `palette.json`. Every file
 SHALL open with a header naming source, theme, appearance and timestamp in that
 format's real comment syntax.
@@ -91,6 +91,11 @@ format's real comment syntax.
 
 - **WHEN** `bat.tmTheme` is written
 - **THEN** the XML declaration leads the file and the comment follows it
+
+#### Scenario: zsh colours
+
+- **WHEN** zsh is selected
+- **THEN** `zsh.zsh` is written under the theme directory with `#` comments
 
 #### Scenario: Machine-readable handoff
 
@@ -164,6 +169,11 @@ failed Revert SHALL be reported and SHALL be retryable.
 
 - **WHEN** the user added unrelated settings to kitty.conf and then chooses Revert
 - **THEN** the palette block is removed and those settings survive
+
+#### Scenario: Revert after zsh
+
+- **WHEN** the user reverts after zsh was applied
+- **THEN** the `~/.zshrc` block is removed, an existing file keeps the rest of its contents, and a file Palette created is deleted when nothing else remains
 
 #### Scenario: Revert twice
 
@@ -436,3 +446,216 @@ permission is denied rather than failing silently.
 
 - **WHEN** the System Events automation is denied
 - **THEN** the palette still applies and a notice names the permission
+
+### Requirement: Theming writes presentation directives only
+
+Cross-app theming SHALL change only presentation: colour files, theme
+selections and include blocks. It SHALL NOT set a shell, prompt, aliases,
+options, bindings or `PATH` in any application config.
+
+#### Scenario: zellij keeps the user's shell
+
+- **WHEN** a palette is applied with zellij selected
+- **THEN** the managed zellij block sets the palette table and `theme`, `theme_dark` and `theme_light` names, and contains no `default_shell` line
+
+#### Scenario: Old zellij block is repaired
+
+- **WHEN** launch finds `default_shell` inside Palette's zellij managed block
+- **THEN** the palette is re-applied and the block is rewritten without that line
+
+### Requirement: zsh colour target
+
+Palette SHALL support a zsh target that writes `zsh.zsh` under the theme
+directory with colour variables only: `CLICOLOR`, `LSCOLORS` and `LS_COLORS`.
+It SHALL install one managed block in `~/.zshrc` containing a single
+`source <absolute path>` line, and SHALL create `~/.zshrc` when it does not
+exist.
+
+#### Scenario: First apply creates the file
+
+- **WHEN** `~/.zshrc` does not exist and zsh is applied
+- **THEN** Palette creates the file with one marked block whose only body line sources the generated file
+
+#### Scenario: zsh file is colours only
+
+- **WHEN** `zsh.zsh` is generated
+- **THEN** it sets `CLICOLOR`, `LSCOLORS` and `LS_COLORS` and sets no `PROMPT`, `RPROMPT`, `STARSHIP_CONFIG`, alias, option, binding or `PATH`
+
+### Requirement: Wallpaper palette variants
+
+A wallpaper SHALL be extractable in two variants. **Faithful** SHALL use the
+configured `saturation` and `contrast` unchanged. **Vivid** SHALL use the same
+pipeline with `saturation` raised to at least 0.4 and `contrast` set to 4.5 when
+the user set none; an explicit saturation above the floor and an explicit
+contrast SHALL win. The variant SHALL NOT be stored in config and SHALL NOT be
+remembered per wallpaper.
+
+#### Scenario: Vivid on a smoked-black picture
+
+- **WHEN** the user applies a near-monochrome wallpaper with Vivid
+- **THEN** the ANSI slots come from that picture with more saturation and
+  contrast than Faithful, and the UI roles keep their readability floors
+
+#### Scenario: Explicit settings win
+
+- **WHEN** `saturation = 0.8` and `contrast = 6` are configured
+- **THEN** Vivid uses those values instead of its own floors
+
+#### Scenario: Explicit contrast stays
+
+- **WHEN** `contrast = 3` is configured and the user applies Vivid
+- **THEN** the palette uses `contrast = 3`, not 4.5
+
+#### Scenario: Faithful is unchanged
+
+- **WHEN** the user applies Faithful
+- **THEN** the palette is byte-identical to the output before variants existed
+
+### Requirement: Variant is recorded for diagnostics only
+
+`palette.json` SHALL record which variant produced the file. Nothing SHALL read
+that value back to choose a later apply, and the follow-wallpaper, launch
+re-derive and repair paths SHALL always use Faithful.
+
+#### Scenario: Recorded variant
+
+- **WHEN** a wallpaper is applied with Vivid
+- **THEN** `palette.json` records `wallpaper_variant = "vivid"`
+
+#### Scenario: Next apply is independent
+
+- **WHEN** Vivid was applied and a follow-wallpaper tick or launch repair runs
+- **THEN** the new palette is Faithful, regardless of the recorded value
+
+### Requirement: Settings offers both palettes
+
+The Settings wallpaper card SHALL show both palettes' sixteen colours with an
+"Apply Faithful" and an "Apply Vivid" action. Either action SHALL extract from
+the desktop picture with that variant, apply the palette to Palette and the
+selected targets, and record `source = "wallpaper"`. The two actions SHALL stay
+available while the source is Theme, and a failure SHALL be shown next to the
+card.
+
+#### Scenario: Apply Vivid from Settings
+
+- **WHEN** the user presses "Apply Vivid" on the wallpaper card
+- **THEN** the palette is extracted with Vivid, applied, `palette.json` records
+  Vivid and the source becomes wallpaper
+
+#### Scenario: Failure is inline
+
+- **WHEN** the desktop picture cannot be read
+- **THEN** the card shows the error instead of a success message
+
+#### Scenario: Source is Theme
+
+- **WHEN** `source = "theme"` and the wallpaper card is shown
+- **THEN** both Apply actions are still pressable and switch the source
+
+### Requirement: User templates
+
+Palette SHALL ship one placeholder template per generated artifact under
+`~/.config/palette/templates/`, with the location derived from `PalettePaths`.
+It SHALL seed missing files on the first Apply and when the Templates card
+opens, SHALL NOT overwrite an existing template, and SHALL fall back to the
+built-in content when a template is missing.
+
+#### Scenario: First apply seeds templates
+
+- **WHEN** the templates directory does not exist and a palette is applied
+- **THEN** every template is written with the built-in content
+
+#### Scenario: Existing template is kept
+
+- **WHEN** the user edited `kitty.conf` and an Apply runs
+- **THEN** the template file is left exactly as the user saved it
+
+#### Scenario: Deleted template falls back
+
+- **WHEN** a template file is absent at render time
+- **THEN** the generated file uses the built-in template content
+
+### Requirement: Template set
+
+The templates SHALL be `kitty.conf`, `ghostty.conf`, `zellij-theme.kdl`,
+`nvim.lua`, `fish.fish`, `zsh.zsh`, `bat.tmTheme`, `delta.gitconfig`,
+`btop.theme` and `yazi.toml`. `palette.json`, `palette.yaml`,
+`palette.terminal-sexy.json` and the Starship copy SHALL NOT be templated.
+
+#### Scenario: Data exports and Starship are untouched
+
+- **WHEN** templates are seeded or reset
+- **THEN** no `palette.*` export and no Starship file is created in the templates directory
+
+### Requirement: Placeholder substitution
+
+Templates SHALL use literal `{{token}}` placeholders for palette roles,
+`ansi0`…`ansi15`, metadata, derived chip text and the computed target blocks.
+A template MAY use any subset. Values SHALL keep the target's real format
+(`#rrggbb`, fish without the hash, KDL/TOML/Lua quoting in the template).
+
+#### Scenario: Colours stay live
+
+- **WHEN** the user adds a comment or a font line to `kitty.conf` and the palette changes
+- **THEN** the edit survives and the generated file carries the new colours
+
+### Requirement: Unknown tokens
+
+An unknown `{{token}}` SHALL fail rendering with a diagnostic naming the token
+and the template file, and SHALL write no generated file.
+
+#### Scenario: Unknown token
+
+- **WHEN** a template contains `{{bogus}}`
+- **THEN** rendering fails, the message names `bogus` and the template file, and no generated file is written
+
+### Requirement: Render, validate, write
+
+Palette SHALL read the user template or built-in, substitute placeholders,
+prepend the Palette-owned header and validate the target format before writing
+atomically. On validation failure Palette SHALL keep the previous generated
+file, SHALL NOT advance the Revert snapshot, and SHALL report the target and
+the error. Revert and backup semantics SHALL stay unchanged.
+
+#### Scenario: Invalid KDL is rejected
+
+- **WHEN** the user deletes a closing brace in `zellij-theme.kdl` and applies
+- **THEN** `zellij.kdl` keeps its previous bytes, the snapshot is unchanged, and the status names `zellij-theme.kdl` and the brace error
+
+#### Scenario: Header stays Palette-owned
+
+- **WHEN** a user template omits the header
+- **THEN** the generated file still opens with the source, theme, appearance and timestamp in the target's comment syntax
+
+### Requirement: Reset templates
+
+Settings → Theming SHALL show a Templates card near the Targets card with
+"Open templates folder" and "Reset all templates". Reset SHALL require
+confirmation, restore every template to the built-in content, and re-render
+immediately when theming is enabled. The card SHALL state that colours stay
+live and edits are kept until reset.
+
+#### Scenario: Reset restores built-ins
+
+- **WHEN** the user confirms Reset all templates
+- **THEN** every file under the templates directory equals the built-in content
+
+#### Scenario: Reset re-renders
+
+- **WHEN** theming is enabled and the user resets templates
+- **THEN** the generated files are rendered again without a second Apply
+
+#### Scenario: Search finds them
+
+- **WHEN** the user searches Settings for "templates", "customise" or "reset"
+- **THEN** the Templates card is offered as a result
+
+### Requirement: Built-in parity
+
+Rendering the built-in templates SHALL produce exactly the bytes of the
+renderer before templates were introduced, for every implemented target.
+
+#### Scenario: Golden files
+
+- **WHEN** the built-in templates are rendered for the pinned palette and metadata
+- **THEN** every generated file matches its pre-template golden fixture byte for byte
