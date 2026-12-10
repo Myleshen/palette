@@ -3426,7 +3426,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         didRepairStaleTheming = true
         let config = configuration.theming
         guard config.enabled else { return }
-        let reasons = ThemingStaleness.reasons(themeID: config.theme, themeDir: paths.themeDir)
+        let reasons = ThemingStaleness.reasons(
+            themeID: config.theme,
+            themeDir: paths.themeDir,
+            home: paths.home
+        )
         let name = config.theme.isEmpty ? themeManager.currentThemeID : config.theme
         if !reasons.isEmpty {
             Log.shared.info(
@@ -3493,20 +3497,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             wallpaperDirectory: WallpaperLibrary.directory(
                 path: configuration.theming.wallpaperDirectory
             ),
-            apply: { [weak self] target in
+            apply: { [weak self] target, variant in
                 guard let self else { return ThemeGalleryApplyOutcome(message: "", failed: true) }
-                return await self.applyGalleryTarget(target)
+                return await self.applyGalleryTarget(target, variant: variant)
             },
             wallpaper: { [weak self] in
-                guard let self else { return (nil, nil) }
+                guard let self else { return (nil, [:]) }
                 let urls = self.themingEngine.wallpaperURLs
                 let image = await Task.detached(priority: .userInitiated) {
                     urls.first.flatMap { NSImage(contentsOf: $0) }
                 }.value
-                let palette = await self.themingEngine.previewWallpaper(
+                let palettes = await self.themingEngine.previewWallpaperVariants(
                     config: self.configuration.theming
                 )
-                return (image, palette.map(ThemeCardPalette.init(palette:)))
+                return (image, palettes.mapValues(ThemeCardPalette.init(palette:)))
             },
             paletteSource: { [weak self] in self?.configuration.theming.source ?? .theme },
             setSource: { [weak self] source in
@@ -3559,8 +3563,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// theme browser: the Palette theme write plus the cross-app engine when
     /// that is enabled. Picking a wallpaper is picking its colours: the picture
     /// changes first, then the palette follows it — other apps only when the
-    /// master switch is on.
-    private func applyGalleryTarget(_ target: ThemeCardTarget) async -> ThemeGalleryApplyOutcome {
+    /// master switch is on. A wallpaper apply carries the variant the chooser
+    /// offered; theme cards ignore it.
+    private func applyGalleryTarget(
+        _ target: ThemeCardTarget,
+        variant: WallpaperVariant = .faithful
+    ) async -> ThemeGalleryApplyOutcome {
         let message: String
         let failed: Bool
         switch target {
@@ -3575,7 +3583,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 failed = false
             }
         case .wallpaper:
-            let applied = await applyWallpaperPaletteNow()
+            let applied = await applyWallpaperPaletteNow(variant: variant)
             message = applied.error ?? applied.status
             failed = applied.error != nil
         case .wallpaperFile(let path):
@@ -3591,7 +3599,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 },
                 applyPalette: { [weak self] config in
                     guard let self else { return .empty }
-                    return await self.themingEngine.applyWallpaper(config)
+                    return await self.themingEngine.applyWallpaper(config, variant: variant)
                 }
             )
             configuration = flow.config
@@ -3640,14 +3648,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// owns the palette, so the source is recorded as wallpaper first even when
     /// no files are written.
     @discardableResult
-    private func applyWallpaperPaletteNow() async -> ThemingEngine.ApplyResult {
+    private func applyWallpaperPaletteNow(
+        variant: WallpaperVariant = .faithful
+    ) async -> ThemingEngine.ApplyResult {
         configuration.theming = WallpaperCardPolicy.wallpaperConfig(from: configuration.theming)
         do {
             try writeConfig(configuration)
         } catch {
             Log.shared.warn("Could not save the palette source: \(error.localizedDescription)", source: "theming")
         }
-        return await themingEngine.applyWallpaper(configuration.theming)
+        return await themingEngine.applyWallpaper(configuration.theming, variant: variant)
     }
 
     /// The deck's `Wallpaper colours | Theme colours` control. Unlike a theme

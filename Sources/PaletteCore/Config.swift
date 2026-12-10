@@ -671,6 +671,10 @@ public struct PalettePaths: Sendable {
     /// Managed cross-app palette files. The app's own config only receives a
     /// marked include block.
     public var themeDir: URL { configDir.appendingPathComponent("theme", isDirectory: true) }
+    /// User-editable placeholder templates, one per generated artifact.
+    public var templatesDir: URL {
+        configDir.appendingPathComponent(ThemingTemplates.directoryName, isDirectory: true)
+    }
     public var databaseFile: URL { stateDir.appendingPathComponent("palette.sqlite") }
     /// Content-addressed clipboard image files, beside the database.
     public var clipboardImagesDir: URL { stateDir.appendingPathComponent("clipboard", isDirectory: true) }
@@ -1407,7 +1411,7 @@ public enum ConfigLoader {
         dark_mode = "auto"            # auto | dark | light
         transparent = "auto"          # auto | on | off — keep terminal/Neovide transparency
         wallpaper_directory = "~/wallpapers"  # theme cards' Wallpapers group; empty shows the desktop card only
-        targets = ["kitty", "ghostty", "zellij", "nvim", "fish", "starship"]
+        targets = ["kitty", "ghostty", "zellij", "nvim", "fish", "zsh", "starship"]
 
         [scopes.projects]
         roots = ["~/dev", "~/dot-files"]

@@ -88,6 +88,7 @@ public final class ThemingEngine: ObservableObject {
     public let themeDir: URL
     public let previousDir: URL
     public let themesDirectory: URL
+    public let templatesDirectory: URL
     public let includes: ThemingIncludes
 
     private let fileManager = FileManager.default
@@ -113,6 +114,7 @@ public final class ThemingEngine: ObservableObject {
         self.themeDir = paths.themeDir
         self.previousDir = paths.themeDir.appendingPathComponent("previous", isDirectory: true)
         self.themesDirectory = themesDirectory
+        self.templatesDirectory = paths.templatesDir
         self.kitty = kitty
         self.appRestart = appRestart
         self.reloadsEnabled = reloadsEnabled
@@ -288,15 +290,19 @@ public final class ThemingEngine: ObservableObject {
         return await finish(palette: palette, metadata: metadata, config: value, transparency: transparency)
     }
 
-    public func applyWallpaper(_ config: ThemingConfig) async -> ApplyResult {
+    public func applyWallpaper(
+        _ config: ThemingConfig,
+        variant: WallpaperVariant = .faithful
+    ) async -> ApplyResult {
         busy = true
         defer { busy = false }
         var value = config.normalized()
         value.source = .wallpaper
+        let knobs = variant.resolve(saturation: value.saturation, contrast: value.contrast)
         guard let palette = await extractWallpaperPalette(
             appearance: value.darkMode,
-            saturation: value.saturation,
-            contrast: value.contrast
+            saturation: knobs.saturation,
+            contrast: knobs.contrast
         ) else {
             let message = Self.missingWallpaperMessage(
                 path: wallpaperURLs.first.map { includes.shortPath($0.path) }
@@ -316,7 +322,8 @@ public final class ThemingEngine: ObservableObject {
             theme: "Wallpaper",
             appearance: palette.appearance,
             targets: value.targets,
-            transparentBackgrounds: transparency.isTransparent
+            transparentBackgrounds: transparency.isTransparent,
+            wallpaperVariant: variant
         )
         // Pywal parity: the picture owns Palette's colours even when nothing is
         // generated for other apps. Only the files are gated on the switch.
@@ -336,15 +343,36 @@ public final class ThemingEngine: ObservableObject {
 
     /// Extracts without writing, so the Settings pane can show the swatches
     /// before the user commits.
-    public func previewWallpaper(config: ThemingConfig) async -> PalettePalette? {
+    public func previewWallpaper(
+        config: ThemingConfig,
+        variant: WallpaperVariant = .faithful
+    ) async -> PalettePalette? {
         let value = config.normalized()
+        let knobs = variant.resolve(saturation: value.saturation, contrast: value.contrast)
         let palette = await extractWallpaperPalette(
+            appearance: value.darkMode,
+            saturation: knobs.saturation,
+            contrast: knobs.contrast
+        )
+        previewPalette = palette
+        return palette
+    }
+
+    /// Every variant of the current picture, decoded once. The Settings card
+    /// and the deck chooser show them side by side; neither commits.
+    public func previewWallpaperVariants(
+        config: ThemingConfig
+    ) async -> [WallpaperVariant: PalettePalette] {
+        let value = config.normalized()
+        guard let url = wallpaperURLs.first else { return [:] }
+        let palettes = await Self.wallpaperPalettes(
+            from: url,
             appearance: value.darkMode,
             saturation: value.saturation,
             contrast: value.contrast
         )
-        previewPalette = palette
-        return palette
+        if let faithful = palettes[.faithful] { previewPalette = faithful }
+        return palettes
     }
 
     public var wallpaperURLs: [URL] {
@@ -449,6 +477,9 @@ public final class ThemingEngine: ObservableObject {
                 summary = "Applied \(outcome.written.count) file\(outcome.written.count == 1 ? "" : "s") to \(themeDir.path)."
             } else {
                 summary = "Applied \(outcome.written.count) file\(outcome.written.count == 1 ? "" : "s"); \(outcome.failed.count) failed."
+                if let first = outcome.reports.first(where: { $0.state == .failed }) {
+                    summary += " · \(first.title): \(first.note)"
+                }
             }
             let reloadMessages = config.targets.compactMap { reloads[$0]?.message }
             if !reloadMessages.isEmpty {
@@ -546,17 +577,31 @@ public final class ThemingEngine: ObservableObject {
         var kittyRemoteControlAdded: Bool
     }
 
+    /// Rendered bytes plus per-target template failures. A failed target keeps
+    /// its previous file and does not replace the Revert snapshot.
+    private struct RenderedSet {
+        var files: [String: String]
+        var errors: [String: String]
+    }
+
     private func write(
         palette: PalettePalette,
         metadata: PaletteMetadata,
         targets: [String]
     ) async throws -> WriteOutcome {
         try fileManager.createDirectory(at: themeDir, withIntermediateDirectories: true)
-        // An identical re-apply must not replace the snapshot with the same
-        // set, or Revert would restore what is already on screen.
-        if !generatedSetMatchesDisk(
-            renderedGeneratedFiles(palette: palette, metadata: metadata, targets: targets)
-        ) {
+        // First apply seeds the templates. Existing files are never touched.
+        do {
+            try ThemingTemplates.writeMissing(to: templatesDirectory)
+        } catch {
+            Log.shared.warn("Could not seed the theming templates: \(error.localizedDescription)", source: "theming")
+        }
+        let rendered = renderedGeneratedFiles(palette: palette, metadata: metadata, targets: targets)
+        // A broken template keeps the previous file, so it must not advance
+        // the snapshot either. An identical re-apply must not replace the
+        // snapshot with the same set, or Revert would restore what is already
+        // on screen.
+        if rendered.errors.isEmpty, !generatedSetMatchesDisk(rendered.files) {
             snapshotCurrentSet()
         }
 
@@ -635,8 +680,36 @@ public final class ThemingEngine: ObservableObject {
                 ))
                 continue
             }
-            guard target.isImplemented,
-                  let contents = ThemingRenderer.contents(for: target, palette: palette, metadata: metadata) else {
+            guard target.isImplemented else {
+                skipped.append(target.fileName)
+                reports.append(TargetReport(
+                    id: target.rawValue,
+                    title: target.title,
+                    fileName: target.fileName,
+                    includeHint: target.includeHint,
+                    note: target.unavailableReason ?? "Not configured yet.",
+                    state: .skipped
+                ))
+                continue
+            }
+            if let failure = rendered.errors[target.fileName] {
+                failed.append(target.fileName)
+                Log.shared.warn(
+                    "\(target.title) template rejected: \(failure)",
+                    source: "theming"
+                )
+                reports.append(TargetReport(
+                    id: target.rawValue,
+                    title: target.title,
+                    fileName: target.fileName,
+                    includeHint: target.includeHint,
+                    note: failure,
+                    state: .failed
+                ))
+                notices.append("\(target.title): \(failure)")
+                continue
+            }
+            guard let contents = rendered.files[target.fileName] else {
                 skipped.append(target.fileName)
                 reports.append(TargetReport(
                     id: target.rawValue,
@@ -778,9 +851,10 @@ public final class ThemingEngine: ObservableObject {
         palette: PalettePalette,
         metadata: PaletteMetadata,
         targets: [String]
-    ) -> [String: String] {
+    ) -> RenderedSet {
         let selected = Set(targets)
         var files: [String: String] = [:]
+        var errors: [String: String] = [:]
         for target in ThemingTarget.allCases where selected.contains(target.rawValue) {
             if target == .starship {
                 let userPath = includes.plan(for: .starship)?.path
@@ -798,15 +872,25 @@ public final class ThemingEngine: ObservableObject {
                 )
                 continue
             }
-            if let contents = ThemingRenderer.contents(for: target, palette: palette, metadata: metadata) {
-                files[target.fileName] = contents
+            guard target.isImplemented else { continue }
+            do {
+                if let contents = try ThemingRenderer.contents(
+                    for: target,
+                    palette: palette,
+                    metadata: metadata,
+                    templatesDirectory: templatesDirectory
+                ) {
+                    files[target.fileName] = contents
+                }
+            } catch {
+                errors[target.fileName] = error.localizedDescription
             }
         }
         files[ThemingRenderer.paletteJSONName] = ThemingRenderer.paletteJSON(palette: palette, metadata: metadata)
         for (name, contents) in ThemingRenderer.standardExports(palette: palette, metadata: metadata) {
             files[name] = contents
         }
-        return files
+        return RenderedSet(files: files, errors: errors)
     }
 
     private func generatedSetMatchesDisk(_ rendered: [String: String]) -> Bool {
@@ -949,6 +1033,36 @@ public final class ThemingEngine: ObservableObject {
     nonisolated static func readWallpaperPixels(_ url: URL) -> WallpaperPixels? {
         guard let image = NSImage(contentsOf: url) else { return nil }
         return WallpaperPalette.pixels(from: image)
+    }
+
+    /// Every variant of one picture from a single decode, for the chooser and
+    /// the Settings card. Same pipeline as `wallpaperPalette`, only the knobs
+    /// differ. `readPixels` is injected so a test can prove where the read runs.
+    nonisolated static func wallpaperPalettes(
+        from url: URL,
+        appearance: String,
+        saturation: Double,
+        contrast: Double,
+        variants: [WallpaperVariant] = WallpaperVariant.allCases,
+        readPixels: @escaping @Sendable (URL) -> WallpaperPixels? = { ThemingEngine.readWallpaperPixels($0) }
+    ) async -> [WallpaperVariant: PalettePalette] {
+        await Task.detached(priority: .userInitiated) {
+            guard let pixels = readPixels(url) else { return [:] }
+            let resolved = appearance == "auto"
+                ? WallpaperPalette.suggestedAppearance(pixels: pixels)
+                : appearance
+            var palettes: [WallpaperVariant: PalettePalette] = [:]
+            for variant in variants {
+                let knobs = variant.resolve(saturation: saturation, contrast: contrast)
+                palettes[variant] = WallpaperPalette.extract(
+                    pixels: pixels,
+                    appearance: resolved,
+                    saturation: knobs.saturation,
+                    contrast: knobs.contrast
+                )
+            }
+            return palettes
+        }.value
     }
 
     // MARK: - Restart prompt

@@ -263,6 +263,8 @@ struct SettingsView: View {
     @State private var clearKeyPending = false
     @State private var forgetLearnedPending = false
     @State private var forgetLearnedMessage: String?
+    @State private var templatesResetPending = false
+    @State private var templatesMessage: String?
     @State private var aliasPopover: String?
     @State private var loginMessage: String?
     @State private var launcherRecordToken = 0
@@ -305,6 +307,11 @@ struct SettingsView: View {
     @State private var cheatsheetFolders: [String]
     @State private var cheatsheetExtensions: String
     @State private var wallpaperPreviewImage: NSImage?
+    /// Both variants of the desktop picture, decoded once when the card
+    /// appears; each Apply re-extracts on the real file.
+    @State private var wallpaperVariants: [WallpaperVariant: PalettePalette] = [:]
+    @State private var wallpaperApplyMessage: String?
+    @State private var wallpaperApplyFailed = false
     @State private var copiedInclude: String?
     @State private var copiedAdvice: String?
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
@@ -469,6 +476,12 @@ struct SettingsView: View {
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text(resetSummary)
+            }
+            .alert("Reset all templates?", isPresented: $templatesResetPending) {
+                Button("Reset", role: .destructive) { resetTemplates() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Every template returns to Palette's built-in content. Your palette colours are unaffected, and generated files are refreshed on the next Apply.")
             }
             .alert("Forget learned ranking?", isPresented: $forgetLearnedPending) {
                 Button("Forget", role: .destructive) { forgetLearned() }
@@ -1104,6 +1117,7 @@ struct SettingsView: View {
             .init(title: "Themes", tab: .theming, anchor: "appearance-theme", keywords: "theme browser ghostty search preview dark light catppuccin gruvbox aetheria glass material"),
             .init(title: "Theme Cards", tab: .theming, anchor: "appearance-theme", keywords: "cards gallery wallpaper desktop picture swatch flip apply shortcut"),
             .init(title: "Wallpaper folder", tab: .theming, anchor: "theming-section", keywords: "wallpaper folder directory theme cards pictures wallpapers group extract"),
+            .init(title: "Wallpaper palette", tab: .theming, anchor: "theming-section", keywords: "wallpaper palette faithful vivid contrast apply extract colours"),
             .init(title: "UI font family", tab: .appearance, anchor: "row-UI family", keywords: "font family ui typography"),
             .init(title: "UI size", tab: .appearance, anchor: "row-UI size", keywords: "font size ui typography"),
             .init(title: "Mono font family", tab: .appearance, anchor: "row-Mono family", keywords: "font family mono code typography"),
@@ -1155,10 +1169,13 @@ struct SettingsView: View {
             .init(title: "Palette source", tab: .theming, anchor: "theming-section", keywords: "palette source theme wallpaper toggle disable override follow extract"),
             .init(title: "Other apps palette", tab: .theming, anchor: "theming-section", keywords: "palette source theme wallpaper extract desktop picture override"),
             .init(title: "Terminal transparency", tab: .theming, anchor: "row-Terminal transparency", keywords: "transparent transparency opacity neovide kitty ghostty nvim background blur"),
-            .init(title: "Targets", tab: .theming, anchor: "theming-targets", keywords: "targets kitty ghostty zellij neovim fish starship bat delta btop yazi vscode zed apps"),
-            .init(title: "Recommendations", tab: .theming, anchor: "theming-recommendations", keywords: "recommendations conflicts config conflict nvim starship zellij kitty ghostty fish neovide palette overridden"),
+            .init(title: "Targets", tab: .theming, anchor: "theming-targets", keywords: "targets kitty ghostty zellij neovim fish zsh starship bat delta btop yazi vscode zed apps"),
+            .init(title: "Recommendations", tab: .theming, anchor: "theming-recommendations", keywords: "recommendations conflicts config conflict nvim starship zellij kitty ghostty fish zsh neovide palette overridden"),
             .init(title: "Config conflicts", tab: .theming, anchor: "theming-recommendations", keywords: "conflicts recommendations config overridden palette old colours"),
-            .init(title: "Include lines", tab: .theming, anchor: "theming-targets", keywords: "include line config-file source copy kitty ghostty zellij neovim fish starship bat delta btop yazi"),
+            .init(title: "Include lines", tab: .theming, anchor: "theming-targets", keywords: "include line config-file source copy kitty ghostty zellij neovim fish zsh starship bat delta btop yazi"),
+            .init(title: "Templates", tab: .theming, anchor: "theming-templates", keywords: "templates customise customize placeholders edit folder reset"),
+            .init(title: "Customise templates", tab: .theming, anchor: "theming-templates", keywords: "templates customise customize edit placeholders folder reset"),
+            .init(title: "Reset templates", tab: .theming, anchor: "theming-templates", keywords: "templates reset restore built-in defaults"),
             .init(title: "Apply", tab: .theming, anchor: "theming-section", keywords: "apply palette revert previous generated files"),
         ]
     }
@@ -2235,6 +2252,8 @@ struct SettingsView: View {
                                 .textFieldStyle(.roundedBorder)
                                 .frame(maxWidth: 380)
                         }
+                        .disabled(!sourceControls.wallpaperEnabled)
+                        .opacity(sourceControls.wallpaperEnabled ? 1 : 0.45)
                         if wallpaperFolderMissing {
                             Text("Folder not found")
                                 .font(.caption)
@@ -2267,34 +2286,46 @@ struct SettingsView: View {
                                     .font(.caption)
                                     .foregroundStyle(muted)
                                     .lineLimit(2)
-                                Button("Extract palette") {
-                                    Task { @MainActor in
-                                        await theming.previewWallpaper(config: config.theming)
+                                ForEach(WallpaperVariant.allCases, id: \.self) { variant in
+                                    HStack(spacing: 6) {
+                                        Text(variant.title)
+                                            .font(.caption)
+                                            .foregroundStyle(muted)
+                                            .frame(width: 46, alignment: .leading)
+                                        wallpaperSwatches(wallpaperVariants[variant])
+                                        Button("Apply \(variant.title)") {
+                                            applyWallpaperVariant(variant)
+                                        }
+                                        .controlSize(.small)
+                                        .disabled(theming.busy || theming.wallpaperURLs.isEmpty)
+                                        .help(
+                                            variant == .faithful
+                                                ? "Set this picture and apply its pywal-accurate palette"
+                                                : "Set this picture and apply a saturated, higher-contrast palette"
+                                        )
                                     }
                                 }
-                                .disabled(theming.busy)
-                                if let palette = theming.previewPalette {
-                                    HStack(spacing: 3) {
-                                        ForEach(Array(palette.ansi.enumerated()), id: \.offset) { _, hex in
-                                            RoundedRectangle(cornerRadius: 2, style: .continuous)
-                                                .fill(theme.color(hex))
-                                                .frame(width: 14, height: 18)
-                                        }
-                                    }
-                                    Text("\(palette.background) on \(palette.foreground)")
-                                        .font(.caption.monospaced())
-                                        .foregroundStyle(muted)
+                                if let message = wallpaperApplyMessage {
+                                    Text(message)
+                                        .font(.caption)
+                                        .foregroundStyle(wallpaperApplyFailed ? danger : muted)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
                         }
                         .task {
                             wallpaperPreviewImage = theming.wallpaperURLs.first.flatMap(NSImage.init(contentsOf:))
+                            wallpaperVariants = await theming.previewWallpaperVariants(
+                                config: config.theming
+                            )
                         }
                         toggleRow(
                             "Follow wallpaper changes",
                             isOn: $config.theming.followWallpaper,
                             help: "Checks the desktop image every five seconds while Palette is running. Only wallpaper-sourced palettes auto-apply."
                         )
+                        .disabled(!sourceControls.wallpaperEnabled)
+                        .opacity(sourceControls.wallpaperEnabled ? 1 : 0.45)
                         pickerRow("Appearance") {
                             Picker("Appearance", selection: $config.theming.darkMode) {
                                 Text("Auto").tag("auto")
@@ -2305,6 +2336,8 @@ struct SettingsView: View {
                             .pickerStyle(.segmented)
                             .frame(maxWidth: 260)
                         }
+                        .disabled(!sourceControls.wallpaperEnabled)
+                        .opacity(sourceControls.wallpaperEnabled ? 1 : 0.45)
                         if let reason = sourceControls.wallpaperDisabledReason {
                             Text(reason)
                                 .font(.caption)
@@ -2312,8 +2345,6 @@ struct SettingsView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    .disabled(!sourceControls.wallpaperEnabled)
-                    .opacity(sourceControls.wallpaperEnabled ? 1 : 0.45)
 
                     pickerRow(
                         "Terminal transparency",
@@ -2472,7 +2503,29 @@ struct SettingsView: View {
                 } footer: {
                     Text("Palette installs a marked block in each checked app's config and removes it when you uncheck one or turn this switch off. Starship is the exception: its config is never edited — Palette writes a remapped copy and fish exports STARSHIP_CONFIG. btop and yazi are manual: the generated theme file is left for you to point the app at. Revert restores the original files. Generated palette files stay in \(PalettePaths.resolve().themeDir.path). \(themingInstallSummary)")
                 }
+            }
 
+            card("Templates", anchor: "theming-templates") {
+                HStack(spacing: 8) {
+                    Button("Open templates folder") { openTemplatesFolder() }
+                    Button("Reset all templates") { templatesResetPending = true }
+                }
+                Text("Colours stay live: every template is re-rendered on each Apply, so palette changes reach your edits without a reset. Edits are kept until you reset them.")
+                    .font(.caption)
+                    .foregroundStyle(muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let templatesMessage {
+                    Text(templatesMessage)
+                        .font(.caption)
+                        .foregroundStyle(muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } footer: {
+                Text("One template per generated app, in \(theming.templatesDirectory.path). palette.json, palette.yaml, palette.terminal-sexy.json and the Starship copy are not templated.")
+            }
+            .onAppear { prepareTemplates() }
+
+            if config.theming.enabled {
                 let advice = themingAdvice
                 if !advice.isEmpty {
                     card("Recommendations", anchor: "theming-recommendations") {
@@ -2610,9 +2663,66 @@ struct SettingsView: View {
         }
     }
 
+    /// The wallpaper card's two Apply buttons. Same parity as a deck card: the
+    /// picture owns the palette, so the source flips to wallpaper, and the
+    /// chosen variant feeds the extractor. The picture is already on the
+    /// desktop; this extracts from it and writes the targets.
+    private func applyWallpaperVariant(_ variant: WallpaperVariant) {
+        var next = config
+        next.theming = WallpaperCardPolicy.wallpaperConfig(from: config.theming)
+        config = next
+        wallpaperApplyMessage = "Extracting the \(variant.title.lowercased()) palette…"
+        wallpaperApplyFailed = false
+        Task { @MainActor in
+            let result = await theming.applyWallpaper(next.theming, variant: variant)
+            wallpaperApplyMessage = result.error ?? result.status
+            wallpaperApplyFailed = result.error != nil
+        }
+    }
+
+    private func wallpaperSwatches(_ palette: PalettePalette?) -> some View {
+        HStack(spacing: 2) {
+            ForEach(0..<16, id: \.self) { index in
+                let hex = palette.flatMap { $0.ansi.indices.contains(index) ? $0.ansi[index] : nil }
+                    ?? theme.palette.elevated
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(theme.color(hex))
+                    .frame(width: 12, height: 18)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(palette == nil ? "Palette loading" : "Sixteen colour palette")
+    }
+
     private func revertTheming() {
         Task { @MainActor in
             _ = await theming.revert()
+        }
+    }
+
+    /// Opening the card seeds any missing template without touching an edit.
+    private func prepareTemplates() {
+        do {
+            try ThemingTemplates.writeMissing(to: theming.templatesDirectory)
+        } catch {
+            templatesMessage = "Could not create templates: \(error.localizedDescription)"
+        }
+    }
+
+    private func openTemplatesFolder() {
+        prepareTemplates()
+        NSWorkspace.shared.open(theming.templatesDirectory)
+    }
+
+    private func resetTemplates() {
+        do {
+            try ThemingTemplates.resetAll(to: theming.templatesDirectory)
+            templatesMessage = "Restored the built-in templates."
+            if config.theming.enabled {
+                applyTheming()
+            }
+        } catch {
+            templatesMessage = "Could not reset templates: \(error.localizedDescription)"
         }
     }
 

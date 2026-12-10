@@ -271,6 +271,23 @@ final class ThemeFormatTests: XCTestCase {
         }
     }
 
+    // MARK: - zsh
+
+    func testZshSetsOnlyColourVariables() throws {
+        let text = try render(.zsh)
+        XCTAssertEqual(
+            bodyLines(text),
+            [
+                "export CLICOLOR=1",
+                "export LSCOLORS=\"exgxfxdxbxdxdxfxcxdxcx\"",
+                "export LS_COLORS=\"di=01;34:ln=01;36:so=01;35:pi=01;33:ex=01;31\"",
+            ]
+        )
+        for forbidden in ["PROMPT", "RPROMPT", "STARSHIP_CONFIG", "PATH=", "alias ", "bindkey", "setopt"] {
+            XCTAssertFalse(text.contains(forbidden), "zsh theme must not set \(forbidden)")
+        }
+    }
+
     // MARK: - Starship
 
     func testStarshipFilesAreValidTOML() throws {

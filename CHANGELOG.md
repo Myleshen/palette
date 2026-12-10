@@ -1,5 +1,32 @@
 # Changelog
 
+## 2.21.0 — 2026-12-10
+
+### Added
+
+- **Faithful and Vivid wallpaper palettes, chosen per apply.** Applying a
+  wallpaper from the deck (⌘⌥W) opens a chooser with both 16-colour palettes and
+  asks which one to use; Settings shows the same two rows with an Apply button
+  each. Vivid runs the same extraction with a saturation and contrast lift for
+  near-monochrome or smoked-black wallpapers. Nothing is remembered: silent
+  re-derives (desktop change, launch) use Faithful.
+- **zsh theming.** A managed block in `~/.zshrc` sources a generated file that
+  sets `CLICOLOR`, `LSCOLORS` and `LS_COLORS` only — no prompt, options or
+  environment changes.
+- **User-editable theming templates.** Every generated app theme is now a
+  placeholder template in `~/.config/palette/templates/` (`{{background}}`,
+  `{{ansi1}}`, …). Edit the structure, keep the colours live across applies.
+  Settings → Theming has Open templates folder and Reset all templates; an
+  invalid edit is rejected with the file and error shown, and the previous file
+  is kept.
+
+### Changed
+
+- The zellij managed block no longer sets `default_shell`; it writes only the
+  palette table and the `theme`/`theme_dark`/`theme_light` selectors. Existing
+  blocks are rewritten at launch or on the next apply, and a user-owned
+  `default_shell` outside the block is never touched.
+
 ## 2.20.2 — 2026-11-30
 
 ### Fixed

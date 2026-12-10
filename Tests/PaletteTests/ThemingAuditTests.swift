@@ -72,6 +72,48 @@ final class ThemingAuditTests: XCTestCase {
         XCTAssertEqual(ThemingStaleness.reasons(themeID: "default-dark", themeDir: themeDir), [])
     }
 
+    func testStalenessFindsAZellijBlockThatSetsAShell() throws {
+        let base = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("palette-stale-zellij-\(UUID().uuidString)", isDirectory: true)
+        try write(
+            """
+            keybinds {
+            }
+            // >>> palette theme >>>
+            themes {
+            }
+            theme "palette"
+            default_shell "fish"
+            // <<< palette theme <<<
+
+            """,
+            to: base.appendingPathComponent(".config/zellij/config.kdl")
+        )
+
+        let reasons = ThemingStaleness.reasons(
+            themeID: "",
+            themeDir: base.appendingPathComponent("config/theme"),
+            home: base.path
+        )
+        XCTAssertEqual(reasons, ["zellij config still sets default_shell"])
+    }
+
+    func testAUsersOwnDefaultShellIsNotStale() throws {
+        let base = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("palette-user-shell-\(UUID().uuidString)", isDirectory: true)
+        try write(
+            "default_shell \"zsh\"\n// >>> palette theme >>>\nthemes {\n}\n// <<< palette theme <<<\n",
+            to: base.appendingPathComponent(".config/zellij/config.kdl")
+        )
+
+        let reasons = ThemingStaleness.reasons(
+            themeID: "",
+            themeDir: base.appendingPathComponent("config/theme"),
+            home: base.path
+        )
+        XCTAssertEqual(reasons, [])
+    }
+
     // MARK: - Wallpaper card guard
 
     func testWallpaperCardNeverEnablesTheming() {

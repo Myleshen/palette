@@ -239,7 +239,7 @@ wallpaper_directory = "~/dot-files/wallpapers"
 extraction = "pywal"                 # wallpaper palettes use pywal's pipeline
 saturation = 0.0                     # pywal --saturate: -1.0...1.0
 contrast = 0.0                       # pywal --contrast: 0 off, 1.5...4.5 useful
-targets = ["kitty", "ghostty", "zellij", "nvim", "fish", "starship"]
+targets = ["kitty", "ghostty", "zellij", "nvim", "fish", "zsh", "starship"]
 ```
 
 Wallpaper palettes are extracted with pywal's pipeline: the image is quantized
@@ -255,7 +255,7 @@ launch, and a theme that no longer exists falls back to Default Dark with a
 visible notice.
 
 Generated files go under `~/.config/palette/theme/`: `kitty.conf`,
-`ghostty.conf`, `zellij.kdl`, `nvim.lua`, `fish.fish`, `bat.tmTheme`,
+`ghostty.conf`, `zellij.kdl`, `nvim.lua`, `fish.fish`, `zsh.zsh`, `bat.tmTheme`,
 `gitconfig-delta`, `btop.theme`, `yazi.toml`, plus `palette.json` (the machine-
 readable palette: source, theme id, appearance, background, foreground, accent,
 ANSI 0–15) for your own scripts. Starship adds `starship-theme.toml` and
@@ -273,6 +273,7 @@ declaration). `palette.json` carries the same fields as JSON.
 | zellij | the palette block and `theme "palette"` in `~/.config/zellij/config.kdl` | new zellij session |
 | Neovim | `dofile(...)` in `init.lua` (or `source` in `init.vim`) | `:source` that file, or restart Neovide/Neovim (Neovide keeps the old colours until its nvim restarts) |
 | fish | `source` of the palette snippet in `~/.config/fish/config.fish` | new shell, or `source` the file |
+| zsh | one `source <absolute path>` line in `~/.zshrc` (created if missing); `zsh.zsh` sets only `CLICOLOR`, `LSCOLORS` and `LS_COLORS` | new shell, or `source` the file |
 | Starship | never edits `starship.toml`: writes a remapped copy plus a fish snippet that exports `STARSHIP_CONFIG` | new shell |
 | bat | `--theme=palette` in `~/.config/bat/config` and a symlink at `~/.config/bat/themes/palette.tmTheme` | next `bat` run |
 | delta | `[include] path` in `~/.gitconfig` (or `~/.config/git/config`) | next git/delta command |
@@ -284,6 +285,10 @@ appending a second `[mgr]` block would be invalid TOML. Copy the generated file
 over your theme, or merge the values you want, then restart yazi. VS Code and
 Zed are listed but disabled, with the reason shown; Neovide is covered by the
 Neovim palette.
+
+zsh gets colours only: the marked block in `~/.zshrc` is a single `source` line,
+and `zsh.zsh` sets `CLICOLOR`, `LSCOLORS` (BSD `ls`) and `LS_COLORS` (GNU
+`ls`). It never sets a prompt, aliases, options, bindings or `PATH`.
 
 ### Marker blocks, backup and Revert
 
@@ -306,6 +311,61 @@ Before the first change, Palette copies the app's config to
 marker when it made the file). **Revert to previous** restores those configs and
 swaps the generated palette set back one step, so Revert is one click and cannot
 stack. The next Apply snapshots the current set again.
+
+### Templates
+
+The generated files are placeholder templates, so you can change their
+structure without freezing the colours. Palette writes one template per
+generated artifact to `~/.config/palette/templates/` on the first Apply (and
+when Settings → Theming → Templates opens) and never overwrites an existing
+copy. Deleting a template falls back to the built-in content.
+
+| Template | Generated file |
+|---|---|
+| `kitty.conf` | `kitty.conf` |
+| `ghostty.conf` | `ghostty.conf` |
+| `zellij-theme.kdl` | `zellij.kdl` |
+| `nvim.lua` | `nvim.lua` |
+| `fish.fish` | `fish.fish` |
+| `zsh.zsh` | `zsh.zsh` |
+| `bat.tmTheme` | `bat.tmTheme` |
+| `delta.gitconfig` | `gitconfig-delta` |
+| `btop.theme` | `btop.theme` |
+| `yazi.toml` | `yazi.toml` |
+
+`palette.json`, `palette.yaml`, `palette.terminal-sexy.json` and the Starship
+copy are not templated: the first three are data exports, and the Starship file
+is derived from your own `starship.toml`.
+
+A template contains literal `{{token}}` placeholders. Palette substitutes them
+on every Apply, prepends its own metadata header, validates the result and
+writes it atomically. A token it does not know is an error naming the token and
+the template file.
+
+| Placeholder | Value |
+|---|---|
+| `{{background}}` `{{foreground}}` | palette background and foreground |
+| `{{cursor}}` `{{cursor_text}}` | cursor colour and the text drawn on it |
+| `{{selection_background}}` `{{selection_foreground}}` | selection colours |
+| `{{surface}}` `{{elevated}}` `{{border}}` | the palette's three surface roles |
+| `{{muted}}` `{{accent}}` | muted text and the accent (`accent` is the cursor colour) |
+| `{{ansi0}}` … `{{ansi15}}` | ANSI slots 0–15 |
+| `{{appearance}}` `{{theme_name}}` `{{theme_id}}` `{{generated_at}}` | palette metadata |
+| `{{chip_text_ansi0}}` … `{{chip_text_ansi15}}`, `{{chip_text_muted}}` | a readable text colour for that chip background |
+| `{{nvim_highlights}}` `{{nvim_links}}` | Neovim group/link rows (nvim template only) |
+| `{{zellij_roles}}` | zellij's contrast-corrected UI role block (zellij template only) |
+
+Hex values keep the target's real format: `#rrggbb` in kitty, Ghostty, the XML
+and TOML files; without the `#` in fish; quoted by the template in KDL, Lua,
+TOML and git config. A template may use any subset of the placeholders.
+
+**Reset all templates** in Settings → Theming restores every file to the
+built-in content and re-renders immediately when theming is enabled. Colours
+stay live either way: edit a font line or add a comment, and the next Apply
+keeps the edit while inserting the current palette. An edit that produces an
+invalid file (for example a deleted closing brace in `zellij-theme.kdl`) is
+rejected: the previous generated file stays, the template is not overwritten,
+and the status names the template and the error.
 
 ### Wallpapers
 
