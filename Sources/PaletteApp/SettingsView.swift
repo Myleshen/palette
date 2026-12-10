@@ -263,6 +263,8 @@ struct SettingsView: View {
     @State private var clearKeyPending = false
     @State private var forgetLearnedPending = false
     @State private var forgetLearnedMessage: String?
+    @State private var templatesResetPending = false
+    @State private var templatesMessage: String?
     @State private var aliasPopover: String?
     @State private var loginMessage: String?
     @State private var launcherRecordToken = 0
@@ -469,6 +471,12 @@ struct SettingsView: View {
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text(resetSummary)
+            }
+            .alert("Reset all templates?", isPresented: $templatesResetPending) {
+                Button("Reset", role: .destructive) { resetTemplates() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Every template returns to Palette's built-in content. Your palette colours are unaffected, and generated files are refreshed on the next Apply.")
             }
             .alert("Forget learned ranking?", isPresented: $forgetLearnedPending) {
                 Button("Forget", role: .destructive) { forgetLearned() }
@@ -1159,6 +1167,9 @@ struct SettingsView: View {
             .init(title: "Recommendations", tab: .theming, anchor: "theming-recommendations", keywords: "recommendations conflicts config conflict nvim starship zellij kitty ghostty fish zsh neovide palette overridden"),
             .init(title: "Config conflicts", tab: .theming, anchor: "theming-recommendations", keywords: "conflicts recommendations config overridden palette old colours"),
             .init(title: "Include lines", tab: .theming, anchor: "theming-targets", keywords: "include line config-file source copy kitty ghostty zellij neovim fish zsh starship bat delta btop yazi"),
+            .init(title: "Templates", tab: .theming, anchor: "theming-templates", keywords: "templates customise customize placeholders edit folder reset"),
+            .init(title: "Customise templates", tab: .theming, anchor: "theming-templates", keywords: "templates customise customize edit placeholders folder reset"),
+            .init(title: "Reset templates", tab: .theming, anchor: "theming-templates", keywords: "templates reset restore built-in defaults"),
             .init(title: "Apply", tab: .theming, anchor: "theming-section", keywords: "apply palette revert previous generated files"),
         ]
     }
@@ -2472,7 +2483,29 @@ struct SettingsView: View {
                 } footer: {
                     Text("Palette installs a marked block in each checked app's config and removes it when you uncheck one or turn this switch off. Starship is the exception: its config is never edited — Palette writes a remapped copy and fish exports STARSHIP_CONFIG. btop and yazi are manual: the generated theme file is left for you to point the app at. Revert restores the original files. Generated palette files stay in \(PalettePaths.resolve().themeDir.path). \(themingInstallSummary)")
                 }
+            }
 
+            card("Templates", anchor: "theming-templates") {
+                HStack(spacing: 8) {
+                    Button("Open templates folder") { openTemplatesFolder() }
+                    Button("Reset all templates") { templatesResetPending = true }
+                }
+                Text("Colours stay live: every template is re-rendered on each Apply, so palette changes reach your edits without a reset. Edits are kept until you reset them.")
+                    .font(.caption)
+                    .foregroundStyle(muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let templatesMessage {
+                    Text(templatesMessage)
+                        .font(.caption)
+                        .foregroundStyle(muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } footer: {
+                Text("One template per generated app, in \(theming.templatesDirectory.path). palette.json, palette.yaml, palette.terminal-sexy.json and the Starship copy are not templated.")
+            }
+            .onAppear { prepareTemplates() }
+
+            if config.theming.enabled {
                 let advice = themingAdvice
                 if !advice.isEmpty {
                     card("Recommendations", anchor: "theming-recommendations") {
@@ -2613,6 +2646,32 @@ struct SettingsView: View {
     private func revertTheming() {
         Task { @MainActor in
             _ = await theming.revert()
+        }
+    }
+
+    /// Opening the card seeds any missing template without touching an edit.
+    private func prepareTemplates() {
+        do {
+            try ThemingTemplates.writeMissing(to: theming.templatesDirectory)
+        } catch {
+            templatesMessage = "Could not create templates: \(error.localizedDescription)"
+        }
+    }
+
+    private func openTemplatesFolder() {
+        prepareTemplates()
+        NSWorkspace.shared.open(theming.templatesDirectory)
+    }
+
+    private func resetTemplates() {
+        do {
+            try ThemingTemplates.resetAll(to: theming.templatesDirectory)
+            templatesMessage = "Restored the built-in templates."
+            if config.theming.enabled {
+                applyTheming()
+            }
+        } catch {
+            templatesMessage = "Could not reset templates: \(error.localizedDescription)"
         }
     }
 

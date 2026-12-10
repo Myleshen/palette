@@ -671,6 +671,10 @@ public struct PalettePaths: Sendable {
     /// Managed cross-app palette files. The app's own config only receives a
     /// marked include block.
     public var themeDir: URL { configDir.appendingPathComponent("theme", isDirectory: true) }
+    /// User-editable placeholder templates, one per generated artifact.
+    public var templatesDir: URL {
+        configDir.appendingPathComponent(ThemingTemplates.directoryName, isDirectory: true)
+    }
     public var databaseFile: URL { stateDir.appendingPathComponent("palette.sqlite") }
     /// Content-addressed clipboard image files, beside the database.
     public var clipboardImagesDir: URL { stateDir.appendingPathComponent("clipboard", isDirectory: true) }

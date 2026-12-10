@@ -312,6 +312,61 @@ marker when it made the file). **Revert to previous** restores those configs and
 swaps the generated palette set back one step, so Revert is one click and cannot
 stack. The next Apply snapshots the current set again.
 
+### Templates
+
+The generated files are placeholder templates, so you can change their
+structure without freezing the colours. Palette writes one template per
+generated artifact to `~/.config/palette/templates/` on the first Apply (and
+when Settings → Theming → Templates opens) and never overwrites an existing
+copy. Deleting a template falls back to the built-in content.
+
+| Template | Generated file |
+|---|---|
+| `kitty.conf` | `kitty.conf` |
+| `ghostty.conf` | `ghostty.conf` |
+| `zellij-theme.kdl` | `zellij.kdl` |
+| `nvim.lua` | `nvim.lua` |
+| `fish.fish` | `fish.fish` |
+| `zsh.zsh` | `zsh.zsh` |
+| `bat.tmTheme` | `bat.tmTheme` |
+| `delta.gitconfig` | `gitconfig-delta` |
+| `btop.theme` | `btop.theme` |
+| `yazi.toml` | `yazi.toml` |
+
+`palette.json`, `palette.yaml`, `palette.terminal-sexy.json` and the Starship
+copy are not templated: the first three are data exports, and the Starship file
+is derived from your own `starship.toml`.
+
+A template contains literal `{{token}}` placeholders. Palette substitutes them
+on every Apply, prepends its own metadata header, validates the result and
+writes it atomically. A token it does not know is an error naming the token and
+the template file.
+
+| Placeholder | Value |
+|---|---|
+| `{{background}}` `{{foreground}}` | palette background and foreground |
+| `{{cursor}}` `{{cursor_text}}` | cursor colour and the text drawn on it |
+| `{{selection_background}}` `{{selection_foreground}}` | selection colours |
+| `{{surface}}` `{{elevated}}` `{{border}}` | the palette's three surface roles |
+| `{{muted}}` `{{accent}}` | muted text and the accent (`accent` is the cursor colour) |
+| `{{ansi0}}` … `{{ansi15}}` | ANSI slots 0–15 |
+| `{{appearance}}` `{{theme_name}}` `{{theme_id}}` `{{generated_at}}` | palette metadata |
+| `{{chip_text_ansi0}}` … `{{chip_text_ansi15}}`, `{{chip_text_muted}}` | a readable text colour for that chip background |
+| `{{nvim_highlights}}` `{{nvim_links}}` | Neovim group/link rows (nvim template only) |
+| `{{zellij_roles}}` | zellij's contrast-corrected UI role block (zellij template only) |
+
+Hex values keep the target's real format: `#rrggbb` in kitty, Ghostty, the XML
+and TOML files; without the `#` in fish; quoted by the template in KDL, Lua,
+TOML and git config. A template may use any subset of the placeholders.
+
+**Reset all templates** in Settings → Theming restores every file to the
+built-in content and re-renders immediately when theming is enabled. Colours
+stay live either way: edit a font line or add a comment, and the next Apply
+keeps the edit while inserting the current palette. An edit that produces an
+invalid file (for example a deleted closing brace in `zellij-theme.kdl`) is
+rejected: the previous generated file stays, the template is not overwritten,
+and the status names the template and the error.
+
 ### Wallpapers
 
 Wallpaper cards come from `wallpaper_directory` (default
