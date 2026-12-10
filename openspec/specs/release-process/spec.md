@@ -91,6 +91,23 @@ The release workflow SHALL refuse a tag whose commit is not an ancestor of
 - **WHEN** a `v*` tag is pushed on a feature branch
 - **THEN** the release job fails before building
 
+### Requirement: Incomplete changes block release
+
+A release SHALL refuse to publish while any active OpenSpec change has
+unfinished tasks. `Scripts/release-check.sh` SHALL fail when a change reports
+`completedTasks != totalTasks` or when `openspec validate --all --strict`
+fails, and CI SHALL run it on every pull request.
+
+#### Scenario: Tag with an unfinished change
+
+- **WHEN** a `v*` tag points at a commit where a change shows `7/8 tasks`
+- **THEN** the release job fails before building and names the change
+
+#### Scenario: Pull request with an unchecked task
+
+- **WHEN** a pull request leaves a task unchecked
+- **THEN** the release check step prints `change: X/Y tasks` and fails
+
 ### Requirement: Release artefacts
 
 The release workflow SHALL run the tests, build the app bundle, publish

@@ -44,8 +44,8 @@ jobs:
       - name: Warm the build cache
         run: Scripts/restore-build-timestamps.sh
 
-      - name: Validate specs
-        run: npx --yes @fission-ai/openspec@2.2.0 validate --all --strict
+      - name: Release check
+        run: Scripts/release-check.sh
 
       - name: Test
         run: swift test ${{ github.event_name == 'push' && '--enable-code-coverage' || '' }}
