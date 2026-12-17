@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.22.0 — 2026-12-17
+
+### Added
+
+- **Capture asks which display to use.** With more than one display, the
+  capture shortcut (⌘⇧3) opens a small chooser — true screenshot thumbnail and
+  name per display, the display under the mouse pointer pre-selected. Return
+  captures the highlighted display, Esc cancels without writing a file, and
+  arrows/Tab/click move between displays. The same chooser covers region and
+  window capture and `/shot` actions, and screen recording's display picker now
+  shows thumbnail cards defaulting to the pointer display.
+- Captures pass `-D` to `screencapture` so the selected display is the one
+  captured. On a single-display Mac the chooser is skipped and the capture runs
+  straight away. Nothing is remembered between captures.
+
 ## 2.21.1 — 2026-12-10
 
 ### Fixed
