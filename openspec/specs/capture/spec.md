@@ -94,16 +94,22 @@ accept `all` or `palette`; `palette` SHALL list only Palette's own `shot-*` and
 
 ### Requirement: Recording options
 
-Every recording start SHALL first show a compact options panel for audio,
-microphone, display and area, remember the last choice, and keep the options
-panel out of the recording. `recording_target` SHALL accept `screen`, `display`
-or `region`, with `recording_display` and `recording_region` selecting the
-target.
+Every recording start SHALL show a compact options panel for audio, microphone,
+display and area, remember the last audio, microphone and area choice, and keep
+the panel out of the recording. `recording_target` SHALL accept `screen`,
+`display` or `region`. For display recordings the panel SHALL list each display
+with a thumbnail and name and SHALL preselect the pointer display instead of
+main, per recording.
 
 #### Scenario: Recording a display
 
 - **WHEN** the user starts a recording and picks display 2
 - **THEN** only display 2 is recorded
+
+#### Scenario: Pointer display default
+
+- **WHEN** the pointer is on display 2 and the recording options panel opens on a display target
+- **THEN** display 2 is preselected and shown with its thumbnail and name
 
 #### Scenario: Microphone choice
 
@@ -112,20 +118,32 @@ target.
 
 ### Requirement: Recording completion
 
-When a recording stops, the file SHALL be finalised, converted to mp4 when that
-format is configured, and offered the configured action. With
-`preview_recording = true` a player window SHALL open with play, scrub, reveal
-and copy path. A cancelled recording SHALL leave no file.
+When a recording stops, the file SHALL be finalised and offered the configured
+action. When `recording_format = "mp4"`, conversion SHALL remux with a
+passthrough export, falling back to a transcode only if passthrough fails. The
+`.mov` SHALL be removed only after a successful conversion and kept with the
+error reported on failure. `recording_action = "copy"` SHALL copy the final
+file (mp4 on success, otherwise the recording). A cancelled recording SHALL
+leave no file.
 
 #### Scenario: Stopping a recording
 
-- **WHEN** the user stops a recording with preview on
-- **THEN** a player opens on the finished file
+- **WHEN** the user stops a recording with `recording_format = "mp4"` and
+  preview on
+- **THEN** the player opens on the `.mov` immediately, swaps to the `.mp4` when
+  conversion succeeds, and the clipboard references the final mp4
+
+#### Scenario: MP4 conversion uses passthrough
+
+- **WHEN** a `.mov` recording is converted to mp4 and the passthrough remux
+  succeeds
+- **THEN** the mp4 is produced without a full re-encode and the `.mov` is
+  removed only after conversion succeeds
 
 #### Scenario: MP4 conversion fails
 
-- **WHEN** `recording_format = "mp4"` and conversion fails
-- **THEN** the original recording is kept and reported
+- **WHEN** `recording_format = "mp4"` and both passthrough and fallback fail
+- **THEN** the original recording is kept and reported as the failed conversion
 
 ### Requirement: Capture feedback
 
@@ -202,3 +220,101 @@ drag, resize and zoom.
 
 - **WHEN** the user clicks a pin without holding `⌥`
 - **THEN** the click reaches the app underneath
+
+### Requirement: Capture display chooser
+
+When a screenshot needs a display and more than one display is active, Palette
+SHALL show a small non-tracking chooser with one row per display showing a
+thumbnail and name, pre-selecting the display under the mouse pointer. Return
+SHALL capture the highlighted display, Escape SHALL cancel without capturing,
+arrow keys and Tab SHALL move, and a click SHALL select and capture. With one
+display the chooser SHALL be skipped and that display captured directly.
+
+#### Scenario: Pointer display preselected
+
+- **WHEN** more than one display is active and a screenshot is triggered while the pointer is on display 2
+- **THEN** the chooser lists every active display with a thumbnail and name and highlights display 2
+
+#### Scenario: Return captures the highlighted display
+
+- **WHEN** the chooser is open and the user presses Return
+- **THEN** only the highlighted display is captured
+
+#### Scenario: Escape cancels cleanly
+
+- **WHEN** the chooser is open and the user presses Escape
+- **THEN** the chooser closes with no capture file, no clipboard change and no confirmation HUD
+
+#### Scenario: Keyboard and pointer navigation
+
+- **WHEN** the chooser is open and the user presses arrows, Tab or clicks another row
+- **THEN** the highlight moves with arrows and Tab, and a click selects that display and captures it
+
+#### Scenario: Single display skips the chooser
+
+- **WHEN** only one display is active and a screenshot is triggered
+- **THEN** no chooser appears and that display is captured directly
+
+### Requirement: Capture display scope and memory
+
+The chooser SHALL apply to full-screen, region, window and command-driven
+screenshots. The launcher SHALL stay hidden while the chooser is shown and
+restore afterwards. No display choice SHALL be remembered between captures, and
+no setting or config key SHALL store an always-use display.
+
+#### Scenario: Region and window captures ask too
+
+- **WHEN** more than one display is active and a region or window capture is triggered
+- **THEN** the chooser appears before the capture and the chosen display is passed to the capture engine
+
+#### Scenario: Choice is not remembered
+
+- **WHEN** the user captures display 2 and later triggers another capture with the pointer on display 1
+- **THEN** display 1 is pre-selected again and no display preference is written to config
+
+### Requirement: Capture display thumbnails
+
+Chooser and recording display entries SHALL show a thumbnail of that display
+generated off the main thread and cached for the chooser's lifetime. When
+thumbnail generation fails, the entry SHALL show a placeholder and the chooser
+SHALL remain usable.
+
+#### Scenario: Thumbnail unavailable
+
+- **WHEN** display thumbnail generation fails
+- **THEN** the row shows a placeholder and the display can still be selected and captured
+
+### Requirement: Recording preview timing
+
+With `preview_recording = true`, the player window SHALL open with play, scrub,
+reveal and copy path as soon as the recording engine exits and the file exists,
+without waiting for mp4 conversion. While conversion is pending the preview
+SHALL play the `.mov` with a subtle "Converting to MP4…" status; when
+conversion succeeds it SHALL switch playback to the final mp4; when it fails it
+SHALL keep the `.mov` playable and show the error.
+
+#### Scenario: Preview before conversion finishes
+
+- **WHEN** the user stops an mp4 recording with preview on
+- **THEN** the player opens on the `.mov` with a "Converting to MP4…" status
+  and switches to the `.mp4` on completion
+
+#### Scenario: Conversion failure keeps the preview playable
+
+- **WHEN** mp4 conversion fails while the preview is open
+- **THEN** the `.mov` keeps playing and the conversion error is shown in the
+  preview
+
+### Requirement: Recording preview copy feedback
+
+Copy Path in the recording preview SHALL copy the path of the file currently
+displayed, show an in-window "Path copied" toast, auto-clear it, and close the
+window after the same short delay as the screenshot preview. This feedback
+SHALL be handled by the preview itself, not the global panel or notification
+capture feedback.
+
+#### Scenario: Copy path closes the preview
+
+- **WHEN** the user clicks Copy Path in the recording preview
+- **THEN** the displayed file's path is copied, an in-window "Path copied" toast
+  shows, and the window closes after the toast delay without global feedback
