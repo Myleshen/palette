@@ -395,6 +395,22 @@ id in `[theme]`, so the launcher, the embedded terminal and the other apps all
 show one palette. A deliberate "Theme override" for other apps is the one place
 they differ.
 
+Each wallpaper can be applied in two variants. **Faithful** is pywal-accurate:
+the same extraction with the configured `saturation` and `contrast` (`--saturate`
+and `--contrast`). **Vivid** keeps the pywal extraction and its saturation floor
+(`max(saturation, 0.4)`), but replaces pywal's `--contrast` with a lightness-only
+transform: each ANSI hue slot 1–6 and 9–14 keeps its hue and saturation and
+moves HSL lightness only as far as needed to land between 4.5:1 and 12:1 against
+the actual extracted background (lighter on dark backgrounds, darker on light
+ones). Bright slots 9–14 step a further lightness margin away from their base
+slot so slots never collapse into near-duplicates; the collision pass then
+repairs any remaining collision inside the same band, and no slot is pushed
+toward near-white. Foreground, accent, selection, muted and border roles keep
+their existing readability floors, and an explicit `saturation` above the Vivid
+floor still wins; an explicit `contrast` affects Faithful only. The variant is
+picked per apply and is never stored; `palette.json` records it for diagnostics
+only.
+
 ### Starship
 
 Starship modules embed literal colour names, so selecting a palette is not

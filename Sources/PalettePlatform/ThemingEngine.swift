@@ -298,11 +298,11 @@ public final class ThemingEngine: ObservableObject {
         defer { busy = false }
         var value = config.normalized()
         value.source = .wallpaper
-        let knobs = variant.resolve(saturation: value.saturation, contrast: value.contrast)
         guard let palette = await extractWallpaperPalette(
             appearance: value.darkMode,
-            saturation: knobs.saturation,
-            contrast: knobs.contrast
+            saturation: value.saturation,
+            contrast: value.contrast,
+            variant: variant
         ) else {
             let message = Self.missingWallpaperMessage(
                 path: wallpaperURLs.first.map { includes.shortPath($0.path) }
@@ -348,11 +348,11 @@ public final class ThemingEngine: ObservableObject {
         variant: WallpaperVariant = .faithful
     ) async -> PalettePalette? {
         let value = config.normalized()
-        let knobs = variant.resolve(saturation: value.saturation, contrast: value.contrast)
         let palette = await extractWallpaperPalette(
             appearance: value.darkMode,
-            saturation: knobs.saturation,
-            contrast: knobs.contrast
+            saturation: value.saturation,
+            contrast: value.contrast,
+            variant: variant
         )
         previewPalette = palette
         return palette
@@ -990,14 +990,16 @@ public final class ThemingEngine: ObservableObject {
     private func extractWallpaperPalette(
         appearance: String,
         saturation: Double,
-        contrast: Double
+        contrast: Double,
+        variant: WallpaperVariant = .faithful
     ) async -> PalettePalette? {
         guard let url = wallpaperURLs.first else { return nil }
         guard let palette = await Self.wallpaperPalette(
             from: url,
             appearance: appearance,
             saturation: saturation,
-            contrast: contrast
+            contrast: contrast,
+            variant: variant
         ) else {
             Log.shared.warn("Could not read wallpaper at \(url.path)", source: "theming")
             return nil
@@ -1014,6 +1016,7 @@ public final class ThemingEngine: ObservableObject {
         appearance: String,
         saturation: Double,
         contrast: Double,
+        variant: WallpaperVariant = .faithful,
         readPixels: @escaping @Sendable (URL) -> WallpaperPixels? = { ThemingEngine.readWallpaperPixels($0) }
     ) async -> PalettePalette? {
         await Task.detached(priority: .userInitiated) {
@@ -1025,7 +1028,8 @@ public final class ThemingEngine: ObservableObject {
                 pixels: pixels,
                 appearance: resolved,
                 saturation: saturation,
-                contrast: contrast
+                contrast: contrast,
+                variant: variant
             )
         }.value
     }
@@ -1053,12 +1057,12 @@ public final class ThemingEngine: ObservableObject {
                 : appearance
             var palettes: [WallpaperVariant: PalettePalette] = [:]
             for variant in variants {
-                let knobs = variant.resolve(saturation: saturation, contrast: contrast)
                 palettes[variant] = WallpaperPalette.extract(
                     pixels: pixels,
                     appearance: resolved,
-                    saturation: knobs.saturation,
-                    contrast: knobs.contrast
+                    saturation: saturation,
+                    contrast: contrast,
+                    variant: variant
                 )
             }
             return palettes

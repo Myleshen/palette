@@ -166,6 +166,30 @@ final class WallpaperPalettePywalTests: XCTestCase {
         XCTAssertEqual(impossibleContrast.ansi, plain.ansi)
     }
 
+    /// Vivid keeps pywal's saturation lift but not its `--contrast`, which
+    /// washed a dark palette to near-white; an explicit user saturation above
+    /// the floor still wins while Faithful keeps the configured contrast.
+    func testVividUsesSaturationLiftWithoutPywalContrast() throws {
+        let data = pixels(fixture)
+        let vivid = try XCTUnwrap(
+            WallpaperPalette.extract(pixels: data, appearance: "dark", variant: .vivid)
+        )
+        let withContrast = try XCTUnwrap(
+            WallpaperPalette.extract(pixels: data, appearance: "dark", contrast: 4.5, variant: .vivid)
+        )
+        XCTAssertEqual(vivid, withContrast, "vivid does not route through pywal --contrast")
+
+        let strongerSaturation = try XCTUnwrap(
+            WallpaperPalette.extract(pixels: data, appearance: "dark", saturation: 0.8, variant: .vivid)
+        )
+        XCTAssertNotEqual(vivid.ansi, strongerSaturation.ansi)
+
+        let faithfulContrast = try XCTUnwrap(
+            WallpaperPalette.extract(pixels: data, appearance: "dark", contrast: 4.5)
+        )
+        XCTAssertNotEqual(vivid.ansi, faithfulContrast.ansi)
+    }
+
     /// A wallpaper selection band separates from the background on both
     /// appearances, and its text stays readable on the band.
     func testSelectionPairClearsContrastFloors() throws {

@@ -576,37 +576,115 @@ public struct PalettePalette: Equatable, Sendable {
     /// two ANSI slots. The bright half repeats the base half in pywal, so a
     /// colliding bright slot is separated by lightness, keeping its hue. Other
     /// collisions rotate in OKLCH as before. A scheme that already separates is
-    /// returned untouched, so pywal parity holds.
-    static func distinctANSI(_ colors: [RGBA], background: RGBA) -> [RGBA] {
+    /// returned untouched, so pywal parity holds. `minimumContrast` is the
+    /// floor separation must keep (vivid passes its background floor).
+    static func distinctANSI(
+        _ colors: [RGBA],
+        background: RGBA,
+        minimumContrast: Double = 2.5,
+        maximumContrast: Double? = nil
+    ) -> [RGBA] {
         guard colors.count >= 16 else { return colors }
         let slots = [1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14]
+        let contrastFloor = max(2.5, minimumContrast)
         var values = colors
         for _ in 0..<64 {
             guard let pair = firstANSICollision(values, slots: slots) else { return values }
-            if pair.1 - pair.0 == 8,
-               let adjusted = lightnessAway(
-                values[pair.1],
-                otherSlots: slots.filter { $0 != pair.1 }.map { values[$0] },
-                background: background
-               ) {
-                values[pair.1] = adjusted
-            } else if let adjusted = rotatedAway(
-                values[pair.1],
-                otherSlots: slots.filter { $0 != pair.1 }.map { values[$0] },
-                background: background
+            if separated(
+                &values,
+                pair: pair,
+                slots: slots,
+                background: background,
+                contrastFloor: contrastFloor,
+                maximumContrast: maximumContrast
             ) {
-                values[pair.1] = adjusted
-            } else if let adjusted = rotatedAway(
-                values[pair.0],
-                otherSlots: slots.filter { $0 != pair.0 }.map { values[$0] },
-                background: background
-            ) {
-                values[pair.0] = adjusted
-            } else {
-                return values
+                continue
             }
+            if maximumContrast != nil, separated(
+                &values,
+                pair: pair,
+                slots: slots,
+                background: background,
+                contrastFloor: contrastFloor,
+                maximumContrast: nil
+            ) {
+                continue
+            }
+            return values
         }
         return values
+    }
+
+    /// Tries every repair for one colliding slot pair, preferring hue-preserving
+    /// lightness for a bright half in vivid mode and never exceeding
+    /// `maximumContrast` while a bounded candidate exists.
+    private static func separated(
+        _ values: inout [RGBA],
+        pair: (Int, Int),
+        slots: [Int],
+        background: RGBA,
+        contrastFloor: Double,
+        maximumContrast: Double?
+    ) -> Bool {
+        let vivid = contrastFloor > 2.5
+        if pair.1 - pair.0 == 8,
+           let adjusted = lightnessAway(
+            values[pair.1],
+            otherSlots: slots.filter { $0 != pair.1 }.map { values[$0] },
+            background: background,
+            contrastFloor: contrastFloor,
+            maximumContrast: maximumContrast
+           ) {
+            values[pair.1] = adjusted
+            return true
+        }
+        if vivid,
+           let bright = [pair.1, pair.0].first(where: { $0 >= 9 }),
+           let adjusted = lightnessAway(
+            values[bright],
+            otherSlots: slots.filter { $0 != bright }.map { values[$0] },
+            background: background,
+            contrastFloor: contrastFloor,
+            maximumContrast: maximumContrast
+           ) {
+            values[bright] = adjusted
+            return true
+        }
+        if vivid {
+            for slot in [pair.1, pair.0] {
+                if let adjusted = lightnessAway(
+                    values[slot],
+                    otherSlots: slots.filter { $0 != slot }.map { values[$0] },
+                    background: background,
+                    contrastFloor: contrastFloor,
+                    maximumContrast: maximumContrast
+                ) {
+                    values[slot] = adjusted
+                    return true
+                }
+            }
+        }
+        if let adjusted = rotatedAway(
+            values[pair.1],
+            otherSlots: slots.filter { $0 != pair.1 }.map { values[$0] },
+            background: background,
+            contrastFloor: contrastFloor,
+            maximumContrast: maximumContrast
+        ) {
+            values[pair.1] = adjusted
+            return true
+        }
+        if let adjusted = rotatedAway(
+            values[pair.0],
+            otherSlots: slots.filter { $0 != pair.0 }.map { values[$0] },
+            background: background,
+            contrastFloor: contrastFloor,
+            maximumContrast: maximumContrast
+        ) {
+            values[pair.0] = adjusted
+            return true
+        }
+        return false
     }
 
     private static func firstANSICollision(_ values: [RGBA], slots: [Int]) -> (Int, Int)? {
@@ -621,11 +699,17 @@ public struct PalettePalette: Equatable, Sendable {
     /// Moves a bright slot away from its base by lightness alone. Rotating the
     /// hue far enough to reach ΔE 5 turns a pastel magenta green; the bright
     /// half is a brightness variant, not a different colour.
-    private static func lightnessAway(_ color: RGBA, otherSlots: [RGBA], background: RGBA) -> RGBA? {
+    private static func lightnessAway(
+        _ color: RGBA,
+        otherSlots: [RGBA],
+        background: RGBA,
+        contrastFloor: Double,
+        maximumContrast: Double? = nil
+    ) -> RGBA? {
         let lab = ThemeContrastRepair.oklab(color)
         let chroma = (lab.a * lab.a + lab.b * lab.b).squareRoot()
         let hue = atan2(lab.b, lab.a)
-        let floor = min(2.5, color.contrast(with: background))
+        let floor = min(contrastFloor, color.contrast(with: background))
         // Away from the background keeps a dark theme's bright half brighter
         // and a light theme's darker.
         let away = lab.l < ThemeContrastRepair.oklab(background).l ? 1.0 : -1.0
@@ -636,18 +720,26 @@ public struct PalettePalette: Equatable, Sendable {
                     l: lightness, a: cos(hue) * chroma, b: sin(hue) * chroma
                 ))
                 let candidate = RGBA(hex: hex(mapped)) ?? mapped
-                guard candidate.contrast(with: background) >= floor else { continue }
+                let ratio = candidate.contrast(with: background)
+                guard ratio >= floor else { continue }
+                if let maximumContrast, ratio > maximumContrast { continue }
                 if otherSlots.allSatisfy({ deltaE(candidate, $0) >= 5 }) { return candidate }
             }
         }
         return nil
     }
 
-    private static func rotatedAway(_ color: RGBA, otherSlots: [RGBA], background: RGBA) -> RGBA? {
+    private static func rotatedAway(
+        _ color: RGBA,
+        otherSlots: [RGBA],
+        background: RGBA,
+        contrastFloor: Double,
+        maximumContrast: Double? = nil
+    ) -> RGBA? {
         let lab = ThemeContrastRepair.oklab(color)
         let chroma = max((lab.a * lab.a + lab.b * lab.b).squareRoot(), 0.04)
         let hue = atan2(lab.b, lab.a)
-        let floor = min(2.5, color.contrast(with: background))
+        let floor = min(contrastFloor, color.contrast(with: background))
         for step in 1...36 {
             let offset = Double(step) * 5 * Double.pi / 180
             for direction in [1.0, -1.0] {
@@ -656,7 +748,9 @@ public struct PalettePalette: Equatable, Sendable {
                     l: lab.l, a: cos(angle) * chroma, b: sin(angle) * chroma
                 ))
                 let candidate = RGBA(hex: hex(mapped)) ?? mapped
-                guard candidate.contrast(with: background) >= floor else { continue }
+                let ratio = candidate.contrast(with: background)
+                guard ratio >= floor else { continue }
+                if let maximumContrast, ratio > maximumContrast { continue }
                 if otherSlots.allSatisfy({ deltaE(candidate, $0) >= 5 }) { return candidate }
             }
         }
@@ -735,23 +829,24 @@ public enum WallpaperVariant: String, Sendable, Equatable, Hashable, CaseIterabl
     /// Vivid's saturation floor. A smoked-black picture otherwise stays a grey
     /// wash.
     public static let vividSaturation = 0.4
-    /// Vivid's contrast target, used only when the user set no contrast.
+    /// Vivid's minimum contrast ratio against the extracted background for
+    /// ANSI slots 1...6 and 9...14.
     public static let vividContrast = 4.5
+    /// Vivid's upper contrast bound against the background: a slot stays a
+    /// readable colour instead of washing out to near-white.
+    public static let vividContrastCeiling = 12.0
 
     /// The pywal `--saturate`/`--contrast` knobs this variant feeds the
-    /// extraction pipeline. It sits inside that pipeline, before the UI-role
-    /// readability pass, so background and foreground keep their floors.
-    /// Vivid raises saturation to at least 0.4 and supplies a 4.5 contrast
-    /// target only when `contrast` is 0; an explicit value always wins.
+    /// extraction pipeline. Faithful keeps both exactly as configured. Vivid
+    /// raises saturation to at least 0.4 and leaves pywal's `--contrast` off:
+    /// its contrast floor is applied afterwards against the actual background,
+    /// so an explicit user contrast only drives Faithful.
     public func resolve(
         saturation: Double,
         contrast: Double
     ) -> (saturation: Double, contrast: Double) {
         guard self == .vivid else { return (saturation, contrast) }
-        return (
-            max(saturation, Self.vividSaturation),
-            contrast == 0 ? Self.vividContrast : contrast
-        )
+        return (max(saturation, Self.vividSaturation), 0)
     }
 }
 
@@ -823,10 +918,17 @@ public enum WallpaperPalette {
         from image: NSImage,
         appearance: String = "dark",
         saturation: Double = 0,
-        contrast: Double = 0
+        contrast: Double = 0,
+        variant: WallpaperVariant = .faithful
     ) -> PalettePalette? {
         guard let pixels = pixels(from: image) else { return nil }
-        return extract(pixels: pixels, appearance: appearance, saturation: saturation, contrast: contrast)
+        return extract(
+            pixels: pixels,
+            appearance: appearance,
+            saturation: saturation,
+            contrast: contrast,
+            variant: variant
+        )
     }
 
     /// `auto` appearance for a picture: a light image gets pywal's light
@@ -858,27 +960,34 @@ public enum WallpaperPalette {
     /// order its ImageMagick backend returns), pour them into pywal's
     /// `color0...color15` slots, then run its dark/light adjustment, `--saturate`
     /// and `--contrast` steps. Palette's contrast clamp only touches the UI
-    /// roles, never the terminal's 16 colours.
+    /// roles, never the terminal's 16 colours. Vivid keeps the pywal pipeline
+    /// for its saturation lift and then replaces `--contrast` with a
+    /// lightness-only pass on the actual background.
     public static func extract(
         pixels: WallpaperPixels,
         appearance: String = "dark",
         saturation: Double = 0,
-        contrast: Double = 0
+        contrast: Double = 0,
+        variant: WallpaperVariant = .faithful
     ) -> PalettePalette? {
         let opaque = pixels.pixels.filter { $0.alpha > 0.5 }
+        let knobs = variant.resolve(saturation: saturation, contrast: contrast)
         guard let scheme = pywalScheme(
             opaque,
             light: appearance == "light",
-            saturation: min(1, max(-1, saturation)),
-            contrast: (1...21).contains(contrast) ? contrast : 0
+            saturation: min(1, max(-1, knobs.saturation)),
+            contrast: (1...21).contains(knobs.contrast) ? knobs.contrast : 0
         ) else { return nil }
+        let resolvedScheme = variant == .vivid
+            ? vividANSI(scheme, background: scheme[0])
+            : scheme
 
         let background = scheme[0]
-        let foreground = readable(scheme[15], on: background, minimum: 4.5)
+        let foreground = readable(resolvedScheme[15], on: background, minimum: 4.5)
         // pywal's `special.cursor` is the foreground. Palette draws its caret and
         // its whole UI accent from this slot, so it takes the most saturated
         // terminal colour that reads on the background instead.
-        let accent = readable(accentColor(in: scheme, on: background) ?? foreground, on: background, minimum: 3)
+        let accent = readable(accentColor(in: resolvedScheme, on: background) ?? foreground, on: background, minimum: 3)
         let surface = background.mixed(with: foreground, amount: 0.06)
         let elevated = background.mixed(with: foreground, amount: 0.12)
         let border = readable(background.mixed(with: foreground, amount: 0.24), on: background, minimum: 1.8)
@@ -900,7 +1009,12 @@ public enum WallpaperPalette {
             elevated: hex(elevated),
             border: hex(border),
             muted: hex(muted),
-            ansi: PalettePalette.distinctANSI(scheme, background: background).map(hex)
+            ansi: PalettePalette.distinctANSI(
+                resolvedScheme,
+                background: background,
+                minimumContrast: variant == .vivid ? WallpaperVariant.vividContrast : 2.5,
+                maximumContrast: variant == .vivid ? WallpaperVariant.vividContrastCeiling : nil
+            ).map(hex)
         )
     }
 
@@ -922,6 +1036,91 @@ public enum WallpaperPalette {
         scheme[1...14]
             .filter { $0.contrast(with: background) >= 2 }
             .max { $0.saturation < $1.saturation }
+    }
+
+    /// Vivid's ANSI pass, replacing pywal's `--contrast`. Each hue slot keeps
+    /// its HSL hue and saturation and moves lightness only as far as needed to
+    /// clear `vividContrast` and stay under `vividContrastCeiling` against the
+    /// actual background, toward whichever extreme reads better there (white
+    /// on dark backgrounds, black on light ones). Bright slots 9...14 then
+    /// move a further lightness step away from the background so they never
+    /// collapse onto their base slot. The background, black/white and
+    /// foreground roles stay pywal's and are handled by `extract`'s readability
+    /// pass.
+    static func vividANSI(_ colors: [RGBA], background: RGBA) -> [RGBA] {
+        guard colors.count >= 16 else { return colors }
+        let white = RGBA(red: 1, green: 1, blue: 1)
+        let black = RGBA(red: 0, green: 0, blue: 0)
+        let lighten = background.contrast(with: white) >= background.contrast(with: black)
+        let floor = WallpaperVariant.vividContrast
+        let ceiling = WallpaperVariant.vividContrastCeiling
+        let margin = 0.06
+        var values = colors
+        for index in 1...6 {
+            let base = lightnessCapped(
+                lightnessAdjusted(colors[index], on: background, minimum: floor, lighten: lighten),
+                on: background,
+                maximum: ceiling,
+                lighten: lighten
+            )
+            values[index] = base
+            let (hue, lightness, saturation) = base.hls
+            let shifted = lightness + (lighten ? margin : -margin)
+            let bright = fromHLS(hue, min(1, max(0, shifted)), saturation)
+            values[index + 8] = lightnessCapped(bright, on: background, maximum: ceiling, lighten: lighten)
+        }
+        return values
+    }
+
+    /// Smallest HSL-lightness move toward the readable extreme that clears
+    /// `minimum` on `background`; an already readable colour is untouched.
+    private static func lightnessAdjusted(
+        _ color: RGBA,
+        on background: RGBA,
+        minimum: Double,
+        lighten: Bool
+    ) -> RGBA {
+        guard color.contrast(with: background) < minimum else { return color }
+        let (hue, lightness, saturation) = color.hls
+        let extreme = lighten ? 1.0 : 0.0
+        var low = 0.0
+        var high = 1.0
+        for _ in 0..<24 {
+            let mid = (low + high) / 2
+            let candidate = fromHLS(hue, lightness + (extreme - lightness) * mid, saturation)
+            if candidate.contrast(with: background) >= minimum {
+                high = mid
+            } else {
+                low = mid
+            }
+        }
+        return fromHLS(hue, lightness + (extreme - lightness) * high, saturation)
+    }
+
+    /// Smallest HSL-lightness move toward the background that brings a slot
+    /// back under `maximum` on `background`; a colour already inside the
+    /// bound is untouched.
+    private static func lightnessCapped(
+        _ color: RGBA,
+        on background: RGBA,
+        maximum: Double,
+        lighten: Bool
+    ) -> RGBA {
+        guard color.contrast(with: background) > maximum else { return color }
+        let (hue, lightness, saturation) = color.hls
+        let extreme = lighten ? 0.0 : 1.0
+        var low = 0.0
+        var high = 1.0
+        for _ in 0..<24 {
+            let mid = (low + high) / 2
+            let candidate = fromHLS(hue, lightness + (extreme - lightness) * mid, saturation)
+            if candidate.contrast(with: background) <= maximum {
+                high = mid
+            } else {
+                low = mid
+            }
+        }
+        return fromHLS(hue, lightness + (extreme - lightness) * high, saturation)
     }
 
     // MARK: pywal pipeline
