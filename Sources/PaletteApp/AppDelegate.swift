@@ -117,6 +117,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     private var recordingDevices: RecordingDeviceSnapshot?
     private var recordingDevicesTask: Task<Void, Never>?
+    private let regionSelector = RegionSelectorController()
+    private let recordingBoundaryCoordinator = RecordingBoundaryCoordinator()
+    private let recordingBoundaryOverlay = RecordingBoundaryOverlay()
     private var lastCaptureURL: URL?
     private var lastRecordingURL: URL?
     private var lastScreenshotURL: URL?
@@ -400,8 +403,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         captureService.onStatus = { [weak self] message in
             self?.captureFeedback(message)
         }
+        recordingBoundaryCoordinator.present = { [weak self] options in
+            guard let self else { return }
+            if let options {
+                self.recordingBoundaryOverlay.show(options: options)
+            } else {
+                self.recordingBoundaryOverlay.hide()
+            }
+        }
         captureService.onFailure = { [weak self] message in
             guard let self else { return }
+            self.recordingBoundaryCoordinator.failed()
             self.captureService.annotateNextCapture = false
             self.statusPanel?.refreshSoon()
             self.captureFeedback(message)
@@ -422,6 +434,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         captureService.onRecordingStopped = { [weak self] stopped in
             guard let self else { return }
+            self.recordingBoundaryCoordinator.stopped()
             self.rememberCapture(stopped.url, recording: true)
             guard self.configuration.capture.previewRecording else { return }
             self.openMediaPreview(stopped.url, conversionPending: stopped.conversionPending)
@@ -539,7 +552,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // `wait_until=<cond>;timeout=<s>` carries its own semicolon.
         var merged: [String] = []
         for step in steps {
-            if let last = merged.last, last.hasPrefix("wait_until="), step.hasPrefix("timeout=") {
+            if let last = merged.last,
+               last.hasPrefix("wait_until=") || last.hasPrefix("wait_file="),
+               step.hasPrefix("timeout=") {
                 merged[merged.count - 1] = last + ";" + step
             } else if !step.isEmpty {
                 merged.append(step)
@@ -682,6 +697,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.finishScript()
                 } else if let value = step.dropPrefix("theming_apply=") {
                     _ = await self.applyPaletteToAppsNow(value)
+                } else if let value = step.dropPrefix("theming_wallpaper=") {
+                    let parts = value.split(separator: "@", maxSplits: 1).map(String.init)
+                    guard let variant = WallpaperVariant(rawValue: parts[0]) else {
+                        self.recordScriptFailure("theming_wallpaper: unknown variant '\(parts[0])'")
+                        continue
+                    }
+                    if parts.count == 2, !parts[1].isEmpty {
+                        self.themingEngine.wallpaperURLOverride = URL(fileURLWithPath: parts[1])
+                    }
+                    _ = await self.applyWallpaperPaletteNow(variant: variant)
+                } else if let value = step.dropPrefix("live_capture_screen=") {
+                    await self.liveCaptureScreen(to: value)
+                } else if let value = step.dropPrefix("live_capture_window=") {
+                    await self.liveCaptureWindow(spec: value)
+                } else if let value = step.dropPrefix("wait_file=") {
+                    let parts = value.split(separator: ";").map(String.init)
+                    let path = parts.first ?? ""
+                    let timeout = parts.dropFirst()
+                        .first { $0.hasPrefix("timeout=") }
+                        .flatMap { Double($0.dropFirst("timeout=".count)) } ?? 120
+                    let deadline = Date().addingTimeInterval(timeout)
+                    while !FileManager.default.fileExists(atPath: path), Date() < deadline {
+                        try? await Task.sleep(nanoseconds: 50_000_000)
+                    }
+                    if !FileManager.default.fileExists(atPath: path) {
+                        self.recordScriptFailure("wait_file '\(path)' timed out after \(timeout)s")
+                    }
                 } else if let value = step.dropPrefix("dump=") {
                     self.writeScriptDump(to: value)
                 } else if let value = step.dropPrefix("assert=") {
@@ -715,8 +757,92 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.writeSnapshot(to: value)
                 } else if let value = step.dropPrefix("probe=") {
                     self.scriptProbeResult = self.probeShortcut(value)
-                } else if step == "record_options" {
+                } else if step == "record_options" || step == "recording_options" {
                     self.presentRecordingOptions()
+                } else if let value = step.dropPrefix("recording_area=") {
+                    guard let panel = self.recordingOptionsPanel else {
+                        self.recordScriptFailure("recording_area: options panel is not open")
+                        continue
+                    }
+                    switch value.lowercased() {
+                    case "screen", "full": panel.scriptSetTarget(.screen)
+                    case "display": panel.scriptSetTarget(.display)
+                    case "selection", "region": panel.scriptSetTarget(.region)
+                    default: self.recordScriptFailure("recording_area: unknown area '\(value)'")
+                    }
+                } else if let value = step.dropPrefix("recording_display=") {
+                    if let panel = self.recordingOptionsPanel, let display = Int(value) {
+                        panel.scriptSetDisplay(display)
+                    } else {
+                        self.recordScriptFailure("recording_display: options panel is not open")
+                    }
+                } else if let value = step.dropPrefix("recording_region=") {
+                    if let panel = self.recordingOptionsPanel {
+                        panel.scriptSetRegion(value)
+                    } else {
+                        self.recordScriptFailure("recording_region: options panel is not open")
+                    }
+                } else if let value = step.dropPrefix("recording_options_snapshot=") {
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    if let view = self.recordingOptionsPanel?.snapshotView {
+                        view.layoutSubtreeIfNeeded()
+                        self.write(view: view, to: value)
+                    } else {
+                        self.recordScriptFailure("recording_options_snapshot: options panel is not open")
+                    }
+                } else if step == "region_selector" {
+                    self.regionSelector.showScripted(
+                        existing: self.recordingOptionsPanel?.scriptOptions.parsedRegion
+                    )
+                } else if let value = step.dropPrefix("region_selector_drag=") {
+                    let numbers = value.split(separator: ",").compactMap { Double($0) }
+                    if numbers.count == 4 {
+                        self.regionSelector.scriptDrag(
+                            from: CGPoint(x: numbers[0], y: numbers[1]),
+                            to: CGPoint(x: numbers[2], y: numbers[3])
+                        )
+                    } else {
+                        self.recordScriptFailure("region_selector_drag: expected x1,y1,x2,y2")
+                    }
+                } else if let value = step.dropPrefix("region_selector_snapshot=") {
+                    if let view = self.regionSelector.snapshotView {
+                        view.layoutSubtreeIfNeeded()
+                        self.write(view: view, to: value)
+                    } else {
+                        self.recordScriptFailure("region_selector_snapshot: selector is not open")
+                    }
+                } else if step == "region_selector_confirm" {
+                    if let region = self.regionSelector.scriptedRegion, let panel = self.recordingOptionsPanel {
+                        panel.scriptSetRegion(region.formatted)
+                    } else {
+                        self.recordScriptFailure("region_selector_confirm: no selection")
+                    }
+                    self.regionSelector.scriptCancel()
+                } else if step == "region_selector_cancel" {
+                    self.regionSelector.scriptCancel()
+                } else if let value = step.dropPrefix("recording_boundary_snapshot=") {
+                    let options = self.recordingOptionsPanel?.scriptOptions
+                        ?? RecordingOptions(capture: self.captureService.config)
+                    let screens = NSScreen.screens.map { screen in
+                        BoundaryScreen(
+                            frame: screen.frame,
+                            displayID: (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?
+                                .uint32Value
+                        )
+                    }
+                    let mainHeight = CGDisplayBounds(CGMainDisplayID()).height
+                    let views = self.recordingBoundaryOverlay.scriptViews(
+                        options: options,
+                        screens: screens,
+                        mainDisplayHeight: mainHeight,
+                        selectedDisplayID: screens.first?.displayID
+                    )
+                    if let view = views.first {
+                        view.layoutSubtreeIfNeeded()
+                        self.write(view: view, to: value)
+                    } else {
+                        self.recordScriptFailure("recording_boundary_snapshot: no boundary for target")
+                    }
                 } else if let value = step.dropPrefix("capture_displays=") {
                     if value.isEmpty {
                         self.scriptCaptureDisplays = nil
@@ -1257,6 +1383,123 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         fputs("SCRIPT: \(reason)\n", stderr)
     }
 
+    /// Script-only live checks: TCC attributes `screencapture` to Palette when
+    /// the app is launched through LaunchServices (`open`). Without Screen
+    /// Recording, leave a sidecar marker so the harness can report the gap and
+    /// fall back instead of failing the script.
+    private func liveCaptureScreen(to path: String) async {
+        guard CGPreflightScreenCaptureAccess() else {
+            liveCaptureBlocked(path)
+            return
+        }
+        if let failure = await runLiveCapture(["/usr/sbin/screencapture", "-x", path], destination: path) {
+            recordScriptFailure("live_capture_screen: \(failure)")
+        }
+    }
+
+    private func liveCaptureWindow(spec: String) async {
+        let parts = spec.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 3, !parts[0].isEmpty, !parts[2].isEmpty else {
+            recordScriptFailure("live_capture_window expects <owner>|<title>|<path>")
+            return
+        }
+        guard CGPreflightScreenCaptureAccess() else {
+            liveCaptureBlocked(parts[2])
+            return
+        }
+        var owner = parts[0]
+        if owner.hasPrefix("pidfile:") {
+            let path = String(owner.dropFirst("pidfile:".count))
+            guard let raw = try? String(contentsOfFile: path, encoding: .utf8),
+                  let pid = Int(raw.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                recordScriptFailure("live_capture_window: unreadable pid file '\(path)'")
+                return
+            }
+            owner = "pid:\(pid)"
+        }
+        guard let window = Self.windowInfo(owner: owner, titleContains: parts[1]),
+              let number = (window[kCGWindowNumber as String] as? NSNumber)?.intValue else {
+            recordScriptFailure("live_capture_window: no window for '\(parts[0])' title '\(parts[1])'")
+            return
+        }
+        let bounds = window[kCGWindowBounds as String] as? [String: Any] ?? [:]
+        let x = (bounds["X"] as? NSNumber)?.intValue ?? 0
+        let y = (bounds["Y"] as? NSNumber)?.intValue ?? 0
+        let width = (bounds["Width"] as? NSNumber)?.intValue ?? 0
+        let height = (bounds["Height"] as? NSNumber)?.intValue ?? 0
+        // `-o` is window mode; the window id form has to be attached. A plain
+        // screen rectangle is the fallback if the window server refuses it.
+        let attempts: [[String]] = [
+            ["/usr/sbin/screencapture", "-x", "-o", "-l\(number)", parts[2]],
+            ["/usr/sbin/screencapture", "-x", "-R\(x),\(y),\(width),\(height)", parts[2]],
+        ]
+        var failures: [String] = []
+        for arguments in attempts {
+            if let failure = await runLiveCapture(arguments, destination: parts[2]) {
+                failures.append(failure)
+                continue
+            }
+            Log.shared.info(
+                "live_capture_window \(parts[0]): \(arguments.dropFirst().joined(separator: " "))",
+                source: "e2e"
+            )
+            return
+        }
+        recordScriptFailure(
+            "live_capture_window \(parts[0])/\(parts[1]): " + failures.joined(separator: " · ")
+        )
+    }
+
+    private func liveCaptureBlocked(_ path: String) {
+        Log.shared.warn("live_capture: Screen Recording is not granted; skipped \(path)", source: "e2e")
+        try? "TCC screen recording unavailable\n".write(
+            toFile: path + ".tcc-blocked",
+            atomically: true,
+            encoding: .utf8
+        )
+    }
+
+    private func runLiveCapture(_ arguments: [String], destination: String) async -> String? {
+        guard let result = try? await ProcessRunner.run(arguments, timeout: 20) else {
+            return "could not run screencapture"
+        }
+        guard result.status == 0, FileManager.default.fileExists(atPath: destination) else {
+            let detail = result.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
+            return "screencapture exited \(result.status)" + (detail.isEmpty ? "" : ": \(detail)")
+        }
+        return nil
+    }
+
+    private static func windowInfo(owner: String, titleContains: String) -> [String: Any]? {
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        guard let windows = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
+            return nil
+        }
+        let expectedOwner = owner.lowercased()
+        let expectedPID = owner.lowercased().hasPrefix("pid:")
+            ? Int(owner.dropFirst(4))
+            : nil
+        let needle = titleContains.lowercased()
+        for info in windows {
+            if let expectedPID {
+                guard (info[kCGWindowOwnerPID as String] as? NSNumber)?.intValue == expectedPID else {
+                    continue
+                }
+            } else {
+                guard (info[kCGWindowOwnerName as String] as? String ?? "").lowercased() == expectedOwner else {
+                    continue
+                }
+            }
+            let title = (info[kCGWindowName as String] as? String ?? "").lowercased()
+            if !needle.isEmpty, !title.contains(needle) { continue }
+            let bounds = info[kCGWindowBounds as String] as? [String: Any] ?? [:]
+            let width = (bounds["Width"] as? NSNumber)?.doubleValue ?? 0
+            let height = (bounds["Height"] as? NSNumber)?.doubleValue ?? 0
+            if width > 20, height > 20 { return info }
+        }
+        return nil
+    }
+
     private func writeScriptDump(to destination: String) {
         let observation = scriptObservation()
         let theming: [String: Any] = themingEngine.lastResult.map { result in
@@ -1377,6 +1620,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             "Script finished: failures=\(reasons.count), appActive=\(NSApp.isActive)",
             source: "app"
         )
+        Log.shared.flush()
         if reasons.isEmpty && !scriptFailure {
             print("SCRIPT OK")
         } else {
@@ -1510,6 +1754,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        // Hide the boundary first so it can never linger after the recorder.
+        recordingBoundaryCoordinator.quit()
+        recordingBoundaryOverlay.hide()
         // A raw screencapture child outlives us unless we stop it here; SIGINT
         // lets it finalise the file before the app disappears.
         captureService.stopRecordingOnQuit()
@@ -2211,6 +2458,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.captureFeedback("Recording cancelled")
             }
         )
+        controller.chooseRegion = { [weak self] existing in
+            guard let self else { return nil }
+            return await self.regionSelector.select(existing: existing)
+        }
         recordingOptionsPanel = controller
         // The launcher shares the screen with whatever is about to be recorded.
         panel?.hide(activatePrevious: false)
@@ -2262,6 +2513,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try? await Task.sleep(nanoseconds: 200_000_000)
             do {
                 try self.captureService.startRecording()
+                self.recordingBoundaryCoordinator.started(options)
             } catch {
                 Log.shared.error("Recording failed: \(error.localizedDescription)", source: "capture")
                 self.captureFeedback("Recording failed: \(error.localizedDescription)")
@@ -2284,6 +2536,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             do {
                 _ = try await self.captureService.stopRecording()
             } catch {
+                self.recordingBoundaryCoordinator.stopped()
                 Log.shared.error("Recording failed: \(error.localizedDescription)", source: "capture")
                 self.captureFeedback("Recording failed: \(error.localizedDescription)")
             }

@@ -335,4 +335,45 @@ final class ThemingTemplateTests: XCTestCase {
             "a rejected template must not advance the Revert snapshot"
         )
     }
+
+    func testUneditedSeededTemplateUpgradesWhenBuiltInChanges() throws {
+        let paths = sandbox()
+        _ = try ThemingTemplates.writeMissing(to: paths.templatesDir)
+        let nvim = paths.templatesDir.appendingPathComponent("nvim.lua")
+        let builtin = try String(contentsOf: nvim, encoding: .utf8)
+        // Pretend this copy was seeded by an older built-in: same recorded
+        // hash, different content.
+        let stale = builtin.replacingOccurrences(of: "palette_colours", with: "palette_colours_old")
+        try stale.write(to: nvim, atomically: true, encoding: .utf8)
+        let manifestURL = paths.templatesDir.appendingPathComponent(ThemingTemplates.manifestName)
+        let manifest = [ThemingTemplates.fileName(for: .nvim)!: ThemingTemplates.digest(stale)]
+        try JSONEncoder().encode(manifest).write(to: manifestURL)
+
+        _ = try ThemingTemplates.writeMissing(to: paths.templatesDir)
+        XCTAssertEqual(try String(contentsOf: nvim, encoding: .utf8), builtin)
+    }
+
+    func testLegacyNvimSnapTemplateIsUpgradedButEditedOneIsKept() throws {
+        let paths = sandbox()
+        try FileManager.default.createDirectory(at: paths.templatesDir, withIntermediateDirectories: true)
+        let nvim = paths.templatesDir.appendingPathComponent("nvim.lua")
+        let legacy = ThemingTemplates.builtIn(for: .nvim)!
+            .replacingOccurrences(of: "local allowed = {}", with: "local allowed = {}\n  local legacy = true -- for _, hex in ipairs(p.ansi) do allowed")
+        try legacy.write(to: nvim, atomically: true, encoding: .utf8)
+        _ = try ThemingTemplates.writeMissing(to: paths.templatesDir)
+        XCTAssertTrue(try String(contentsOf: nvim, encoding: .utf8).contains("palette_colours"))
+
+        let custom = "-- my own handler\n" + ThemingTemplates.builtIn(for: .nvim)!
+        try custom.write(to: nvim, atomically: true, encoding: .utf8)
+        _ = try ThemingTemplates.writeMissing(to: paths.templatesDir)
+        XCTAssertEqual(try String(contentsOf: nvim, encoding: .utf8), custom)
+    }
+
+    func testNvimTemplateSnapAllowsEveryPaletteRole() throws {
+        let template = try XCTUnwrap(ThemingTemplates.builtIn(for: .nvim))
+        XCTAssertTrue(template.contains("for _, hex in pairs(p) do"))
+        XCTAssertTrue(template.contains("palette_colours"))
+        let snap = try XCTUnwrap(template.range(of: "palette_colours"))
+        XCTAssertLessThan(snap.lowerBound, template.range(of: "local allowed")!.lowerBound)
+    }
 }

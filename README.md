@@ -565,7 +565,16 @@ optionally include audio from the system default input or a chosen microphone
 start — the hotkey, `/rec` and the menu — asks first in a compact options panel
 (audio, microphone, display, area) that remembers the audio, microphone and
 area choices; its display cards show thumbnails and names and start on the
-display under the pointer. The recording never includes the panel that asked.
+display under the pointer. Choosing **Selection** offers **Choose area…**, which
+turns the screen into a crosshair drag selector with a live size readout:
+Return or releasing a valid drag confirms, Escape cancels, and an existing
+region is pre-filled. The panel summarises the chosen rectangle and disables
+Record until there is one. While a recording runs, a click-through outline with
+a small REC marker stays around the selected region or display; it is excluded
+from the recording and disappears when the recording stops, fails or Palette
+quits. Whole-screen recordings have no sub-area outline. The recording never
+includes the panel that asked, and a recording adopted after relaunch has no
+in-process outline.
 `[capture] gallery = "all" | "palette"` decides whether `/shots` lists everything
 in the folder or only Palette's own `shot-*` and `rec-*` files.
 

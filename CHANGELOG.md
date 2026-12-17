@@ -1,5 +1,43 @@
 # Changelog
 
+## 2.23.0 — 2026-12-18
+
+### Added
+
+- **Screen recording area selection is a real selector.** Area = Selection now
+  opens a dimmed full-screen drag selector with a live size readout (Enter or
+  mouse-up confirms, Esc cancels) instead of asking for `x,y,w,h`. The chosen
+  region is summarised in the options panel, Record stays disabled until an
+  area is picked, and coordinates are converted to global top-left points for
+  `screencapture -R`.
+- **Recording boundary stays visible.** A click-through outline with a REC
+  badge marks the recorded region or display until recording stops or fails,
+  and is excluded from the recording (`sharingType = .none`).
+- **Local live verification harness.** `make e2e-live` runs real kitty, Neovim,
+  Neovide, fish/Starship and zellij in a dedicated `palette-testing-local`
+  session and checks applied palettes, contrast, live reload, isolation and a
+  provider smoke matrix.
+
+### Fixed
+
+- **Vivid wallpapers no longer wash to pastel white.** Vivid stops using
+  pywal's contrast pass over the image average and instead adjusts HSL
+  lightness only, preserving hue and saturation into a 4.5–12:1 band against
+  the actual background, separates bright slots, and keeps ANSI 8 readable.
+  Faithful output is unchanged.
+- **Neovim's palette snap keeps role colours.** Normal, comments and Visual
+  keep the palette's bg/muted/selection instead of snapping to ANSI colours
+  (which collapsed Visual onto Normal on Vivid).
+- **Unedited templates refresh on update.** A manifest hash lets built-in
+  template changes reach untouched seeded copies while keeping user edits.
+- Pairwise-ANSI distinctness now also covers ANSI 8 for Vivid.
+
+### Changed
+
+- CI skips the app-level end-to-end job for docs-only pull requests; every
+  other change still runs the full suite, and the release workflow keeps its
+  own check and tests.
+
 ## 2.22.1 — 2026-12-17
 
 ### Fixed

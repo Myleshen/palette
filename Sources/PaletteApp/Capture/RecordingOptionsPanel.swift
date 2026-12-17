@@ -5,7 +5,11 @@ import PalettePlatform
 import SwiftUI
 
 private func recordingOptionsHeight(for target: RecordingOptions.Target) -> CGFloat {
-    target == .display ? 430 : 300
+    switch target {
+    case .display: return 430
+    case .region: return 330
+    case .screen: return 300
+    }
 }
 
 /// The state the options panel edits. A class so SwiftUI pickers mutate one
@@ -38,7 +42,10 @@ final class RecordingOptionsPanelController: NSWindowController, NSWindowDelegat
     private let model: RecordingOptionsModel
     var onRecord: ((RecordingOptions) -> Void)?
     var onCancel: (() -> Void)?
+    /// Runs the on-screen selector with the current region; nil cancels.
+    var chooseRegion: ((CaptureRegion?) async -> CaptureRegion?)?
     private var finished = false
+    private var choosingArea = false
     private var targetCancellable: AnyCancellable?
 
     init(
@@ -87,7 +94,8 @@ final class RecordingOptionsPanelController: NSWindowController, NSWindowDelegat
             model: model,
             themeManager: themeManager,
             record: { [weak self] in self?.record() },
-            cancel: { [weak self] in self?.cancel() }
+            cancel: { [weak self] in self?.cancel() },
+            chooseArea: { [weak self] in self?.chooseArea() }
         ))
         window.center()
         targetCancellable = model.$options
@@ -123,10 +131,24 @@ final class RecordingOptionsPanelController: NSWindowController, NSWindowDelegat
     }
 
     private func record() {
-        guard !finished else { return }
+        guard !finished, model.options.canRecord else { return }
         finished = true
         let choice = model.options
         onRecord?(choice)
+    }
+
+    private func chooseArea() {
+        guard !finished, !choosingArea, let chooseRegion else { return }
+        choosingArea = true
+        let existing = model.options.parsedRegion
+        window?.orderOut(nil)
+        Task { @MainActor [weak self] in
+            let result = await chooseRegion(existing)
+            guard let self, !self.finished else { return }
+            self.choosingArea = false
+            if let result { self.model.options.region = result.formatted }
+            self.show()
+        }
     }
 
     /// Close without reporting Cancel: used when a new panel replaces this one.
@@ -143,6 +165,24 @@ final class RecordingOptionsPanelController: NSWindowController, NSWindowDelegat
         onCancel?()
     }
 
+    // MARK: - Script hooks
+
+    var scriptOptions: RecordingOptions { model.options }
+
+    func scriptSetTarget(_ target: RecordingOptions.Target) {
+        model.options.target = target
+    }
+
+    func scriptSetDisplay(_ display: Int) {
+        model.options.display = max(1, display)
+    }
+
+    func scriptSetRegion(_ region: String) {
+        model.options.region = region
+    }
+
+    var snapshotView: NSView? { window?.contentView }
+
     /// The red button counts as Cancel, never as "record with the old values".
     func windowWillClose(_ notification: Notification) {
         guard !finished else { return }
@@ -156,6 +196,7 @@ private struct RecordingOptionsView: View {
     @ObservedObject var themeManager: ThemeManager
     var record: () -> Void
     var cancel: () -> Void
+    var chooseArea: () -> Void
 
     private var theme: Theme { themeManager.theme }
 
@@ -254,23 +295,37 @@ private struct RecordingOptionsView: View {
             }
 
             if model.options.target == .region {
-                HStack {
-                    Text("Selection x,y,w,h")
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(model.options.parsedRegion?.summary ?? "No area selected")
+                            .font(.system(size: 12, weight: .medium))
+                        if model.options.parsedRegion == nil {
+                            Text("Drag on screen to pick the part to record")
+                                .font(.system(size: 10))
+                                .foregroundStyle(theme.color(theme.palette.fgMuted))
+                        }
+                    }
                     Spacer()
-                    TextField("x,y,w,h", text: $model.options.region)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 220)
+                    Button(model.options.parsedRegion == nil ? "Choose area…" : "Change…", action: chooseArea)
+                        .buttonStyle(PillButton(theme: theme))
+                        .accessibilityIdentifier("recording-choose-area")
                 }
             }
 
             Spacer(minLength: 0)
 
-            HStack {
+            HStack(spacing: 8) {
+                if let reason = model.options.recordDisabledReason {
+                    Text(reason)
+                        .font(.system(size: 10))
+                        .foregroundStyle(theme.color(theme.palette.fgMuted))
+                }
                 Spacer()
                 Button("Cancel", action: cancel)
                     .keyboardShortcut(.cancelAction)
                 Button("Record", action: record)
                     .keyboardShortcut(.defaultAction)
+                    .disabled(!model.options.canRecord)
             }
             .buttonStyle(PillButton(theme: theme))
         }
@@ -293,8 +348,8 @@ private struct RecordingOptionsView: View {
         case .display:
             return "display \(model.options.display)"
         case .region:
-            let region = model.options.region.trimmingCharacters(in: .whitespaces)
-            return region.isEmpty ? "selection" : "selection \(region)"
+            guard let region = model.options.parsedRegion else { return "selection" }
+            return "selection \(region.summary)"
         }
     }
 }

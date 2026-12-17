@@ -176,6 +176,16 @@ run_flow capture-display-chooser \
   'capture_displays=2; shot; wait_until=captureChooserOpen=true;timeout=5; wait=0.4; assert=captureChooserSelection>0; capture_chooser_select=2; assert=captureChooserSelection=2; capture_chooser_snapshot=%DIR%/chooser.png; capture_chooser_cancel; wait=0.3; assert=captureChooserOpen=false; exit' \
   '%DIR%/chooser.png'
 
+# The recording options selection state, region selector preview and confirm
+# flow render headlessly without painting over the screen.
+check_recording_region_options() {
+  local dir="$1"
+  [ -s "$dir/options-empty.png" ] && [ -s "$dir/selector.png" ] && [ -s "$dir/options-region.png" ]
+}
+run_flow recording-region-options \
+  'recording_options; wait=0.5; recording_area=selection; wait=0.4; recording_options_snapshot=%DIR%/options-empty.png; region_selector; region_selector_drag=180,200,960,680; wait=0.3; region_selector_snapshot=%DIR%/selector.png; region_selector_confirm; wait=0.4; recording_options_snapshot=%DIR%/options-region.png; exit' \
+  '%DIR%/selector.png' check_recording_region_options
+
 if [ "$failed" -ne 0 ]; then
   echo "e2e failed"
   exit 1
