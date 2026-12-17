@@ -682,15 +682,13 @@ final class ThemeGalleryWindowController: NSWindowController {
             self.loadingWallpaperPalettes.remove(key)
             guard let image = small?.image,
                   let pixels = WallpaperPalette.pixels(from: image) else { return }
-            let vivid = WallpaperVariant.vivid.resolve(saturation: 0, contrast: 0)
             let extracted = await Task.detached(priority: .utility) {
                 (
                     WallpaperPalette.extract(pixels: pixels, appearance: appearance),
                     WallpaperPalette.extract(
                         pixels: pixels,
                         appearance: appearance,
-                        saturation: vivid.saturation,
-                        contrast: vivid.contrast
+                        variant: .vivid
                     )
                 )
             }.value
