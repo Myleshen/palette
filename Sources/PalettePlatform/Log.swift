@@ -47,6 +47,12 @@ public final class Log: @unchecked Sendable {
         FileHandle.standardError.write(Data(line.utf8))
     }
 
+    /// Waits for queued lines to reach disk; `exit(0)` in script mode would
+    /// otherwise drop the final "Script finished" line.
+    public func flush() {
+        queue.sync {}
+    }
+
     public func info(_ message: String, source: String? = nil) { write("info", message, source: source) }
     public func warn(_ message: String, source: String? = nil) { write("warn", message, source: source) }
     public func error(_ message: String, source: String? = nil) { write("error", message, source: source) }

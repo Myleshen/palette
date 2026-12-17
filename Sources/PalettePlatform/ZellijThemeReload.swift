@@ -16,11 +16,25 @@ public enum ZellijThemeReload {
             .filter { !$0.isEmpty && !$0.contains("EXITED") }
     }
 
+    /// Test-only: `PALETTE_ZELLIJ_SESSIONS` restricts the switch to a
+    /// comma-separated allowlist so a scripted run cannot touch the user's own
+    /// sessions. Unset keeps the shipping behaviour: every running session.
+    public static func allowedSessions(
+        _ names: [String],
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String] {
+        guard let raw = environment["PALETTE_ZELLIJ_SESSIONS"] else { return names }
+        let allowed = Set(raw.split(separator: ",").map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }.filter { !$0.isEmpty })
+        return names.filter(allowed.contains)
+    }
+
     /// Returns how many sessions accepted the switch.
     public static func reload(binary: String, appearance: String) async -> Int {
         let action = appearance == "light" ? "set-light-theme" : "set-dark-theme"
         var switched = 0
-        for name in await sessions(binary: binary) {
+        for name in allowedSessions(await sessions(binary: binary)) {
             if let result = try? await ProcessRunner.run(
                 [binary, "--session", name, "action", action], timeout: 4
             ), result.status == 0 {

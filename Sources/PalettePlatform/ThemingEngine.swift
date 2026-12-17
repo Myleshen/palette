@@ -798,7 +798,9 @@ public final class ThemingEngine: ObservableObject {
             let appearance = palette.appearance
             let switched = await ZellijThemeReload.reload(binary: zellij, appearance: appearance)
             if switched > 0 {
-                notices.append("Zellij: switched the theme in \(switched) running session(s).")
+                let message = "Zellij: switched the theme in \(switched) running session(s)."
+                notices.append(message)
+                Log.shared.info(message, source: "theming")
             }
         }
         return WriteOutcome(
