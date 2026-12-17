@@ -420,11 +420,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             self.confirmCapture(url)
         }
-        captureService.onRecordingStopped = { [weak self] url in
+        captureService.onRecordingStopped = { [weak self] stopped in
             guard let self else { return }
-            self.rememberCapture(url, recording: true)
+            self.rememberCapture(stopped.url, recording: true)
             guard self.configuration.capture.previewRecording else { return }
-            self.openMediaPreview(url)
+            self.openMediaPreview(stopped.url, conversionPending: stopped.conversionPending)
+        }
+        captureService.onRecordingConversion = { [weak self] outcome in
+            guard let self else { return }
+            if case .converted(_, let final) = outcome {
+                self.rememberCapture(final, recording: true)
+            }
+            for controller in self.mediaPreviews {
+                controller.updateConversion(outcome)
+            }
         }
         NotificationCenter.default.addObserver(
             forName: .paletteAnnotateRequest,
@@ -2575,14 +2584,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func openMediaPreview(_ url: URL) {
+    private func openMediaPreview(_ url: URL, conversionPending: Bool = false) {
         // One preview at a time: a new recording replaces the old window
         // instead of stacking a second player exactly on top of it.
         let previous = mediaPreviews
         mediaPreviews.removeAll()
         for controller in previous { controller.close() }
-        let controller = MediaPreviewWindowController(url: url, themeManager: themeManager)
-        controller.onFeedback = { [weak self] message in self?.captureFeedback(message) }
+        let controller = MediaPreviewWindowController(
+            url: url,
+            conversionPending: conversionPending,
+            themeManager: themeManager
+        )
         controller.onClose = { [weak self, weak controller] in
             guard let self, let controller else { return }
             self.mediaPreviews.removeAll { $0 === controller }

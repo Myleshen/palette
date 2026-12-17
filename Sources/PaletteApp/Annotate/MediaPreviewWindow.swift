@@ -10,12 +10,21 @@ final class MediaPreviewWindowController: NSWindowController, NSWindowDelegate {
     static let frameAutosaveName = "PaletteMediaPreview"
 
     private let player: AVPlayer
+    let model: MediaPreviewModel
     var onClose: (() -> Void)?
-    /// Buttons in the preview report through the same visible feedback as the
-    /// menu bar, instead of silently doing their work.
-    var onFeedback: ((String) -> Void)?
 
-    init(url: URL, themeManager: ThemeManager) {
+    init(
+        url: URL,
+        conversionPending: Bool = false,
+        themeManager: ThemeManager,
+        scheduler: @escaping MediaPreviewModel.Scheduler = MediaPreviewModel.liveScheduler
+    ) {
+        let model = MediaPreviewModel(
+            sourceURL: url,
+            conversionPending: conversionPending,
+            scheduler: scheduler
+        )
+        self.model = model
         player = AVPlayer(url: url)
         let theme = themeManager.theme
         let window = NSPanel(
@@ -41,11 +50,31 @@ final class MediaPreviewWindowController: NSWindowController, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         super.init(window: window)
         window.delegate = self
+        model.copyToPasteboard = { url in
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.setString(url.path, forType: .string)
+            ClipboardMonitor.notePaletteWrite(pasteboard.changeCount)
+        }
+        model.onURLChanged = { [weak self] url in
+            guard let self else { return }
+            self.player.replaceCurrentItem(with: AVPlayerItem(url: url))
+            self.player.play()
+            self.window?.title = url.lastPathComponent
+        }
+        model.closeWindow = { [weak self] in
+            self?.player.pause()
+            self?.close()
+        }
         window.contentView = NSHostingView(rootView: MediaPreviewView(
+            model: model,
             player: player,
-            url: url,
             themeManager: themeManager,
-            feedback: { [weak self] message in self?.onFeedback?(message) },
+            reveal: { [weak self] in
+                guard let self else { return }
+                NSWorkspace.shared.activateFileViewerSelecting([self.model.url])
+                self.model.notify("Revealed in Finder")
+            },
             close: { [weak self] in
                 self?.player.pause()
                 self?.close()
@@ -67,6 +96,17 @@ final class MediaPreviewWindowController: NSWindowController, NSWindowDelegate {
     func apply(theme: Theme) {
         window?.appearance = theme.nsAppearance
         window?.backgroundColor = theme.nsColor(theme.palette.bg)
+    }
+
+    /// Applies the conversion outcome to the preview for its own recording.
+    func updateConversion(_ outcome: RecordingConversionOutcome) {
+        guard model.sourceURL == outcome.source else { return }
+        switch outcome {
+        case .converted(_, let final):
+            model.conversionSucceeded(url: final)
+        case .failed(_, let message):
+            model.conversionFailed(message)
+        }
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -91,10 +131,10 @@ final class MediaPreviewWindowController: NSWindowController, NSWindowDelegate {
 }
 
 private struct MediaPreviewView: View {
+    @ObservedObject var model: MediaPreviewModel
     let player: AVPlayer
-    let url: URL
     @ObservedObject var themeManager: ThemeManager
-    var feedback: (String) -> Void
+    var reveal: () -> Void
     var close: () -> Void
 
     private var theme: Theme { themeManager.theme }
@@ -103,24 +143,28 @@ private struct MediaPreviewView: View {
         VStack(spacing: 0) {
             VideoPlayer(player: player)
                 .background(Color.black)
+                .overlay(alignment: .top) {
+                    if let toast = model.toast {
+                        CaptureToastView(message: toast, theme: theme)
+                    }
+                }
+                .animation(.easeInOut(duration: 0.15), value: model.toast)
             Divider()
             HStack(spacing: 10) {
-                Text(url.lastPathComponent)
+                Text(model.url.lastPathComponent)
                     .font(theme.font(size: theme.previewTextSize))
                     .foregroundStyle(theme.color(theme.palette.fgMuted))
                     .lineLimit(1)
+                if let status = model.statusMessage {
+                    Text(status)
+                        .font(theme.font(size: theme.previewTextSize))
+                        .foregroundStyle(theme.color(model.isConversionFailed ? theme.palette.danger : theme.palette.fgMuted))
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                }
                 Spacer()
-                Button("Reveal in Finder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([url])
-                    feedback("Revealed in Finder")
-                }
-                Button("Copy Path") {
-                    let pasteboard = NSPasteboard.general
-                    pasteboard.clearContents()
-                    pasteboard.setString(url.path, forType: .string)
-                    ClipboardMonitor.notePaletteWrite(pasteboard.changeCount)
-                    feedback("Path copied")
-                }
+                Button("Reveal in Finder") { reveal() }
+                Button("Copy Path") { model.copyPath() }
                 Button("Done") { close() }
                     .keyboardShortcut(.defaultAction)
             }

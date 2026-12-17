@@ -108,10 +108,13 @@ public final class CaptureService {
     /// process.
     public var onConfigChanged: ((CaptureConfig) -> Void)?
     public var onStatus: ((String) -> Void)?
-    /// Called with the saved file after a screenshot, and after a recording
-    /// stops, so the app can show the annotator or the player.
+    /// Called with the saved file after a screenshot, and as soon as a
+    /// recording's file exists, so the app can show the annotator or player
+    /// without waiting for an mp4 conversion.
     public var onScreenshot: ((URL) -> Void)?
-    public var onRecordingStopped: ((URL) -> Void)?
+    public var onRecordingStopped: ((RecordingStoppedFile) -> Void)?
+    /// Called once after an mp4 conversion finishes or fails.
+    public var onRecordingConversion: ((RecordingConversionOutcome) -> Void)?
     /// Palette's own copy, which the monitor deliberately skips. The app
     /// records it in history; only bytes, never a path copy.
     public var onCopiedToPasteboard: ((PaletteClipboardCopy) -> Void)?
@@ -134,6 +137,11 @@ public final class CaptureService {
     /// Injectable so a test can adopt a real child process without Screen
     /// Recording permission.
     public var toolPath = "/usr/sbin/screencapture"
+    /// Injectable so tests can exercise stop ordering without a real capture.
+    public var converter = RecordingConverter()
+    /// Stop-wait poll interval: quick enough to notice screencapture exiting
+    /// promptly without burning CPU while it finalises the container.
+    public nonisolated static let stopPollInterval: TimeInterval = 0.025
 
     public init(config: CaptureConfig = CaptureConfig()) {
         self.config = config
@@ -436,14 +444,15 @@ public final class CaptureService {
         }
         stopRequested = true
         kill(pid, SIGINT)
+        let poll = UInt64(Self.stopPollInterval * 1_000_000_000)
         let deadline = Date().addingTimeInterval(5)
         while Self.isAlive(pid) && Date() < deadline {
-            try? await Task.sleep(nanoseconds: 100_000_000)
+            try? await Task.sleep(nanoseconds: poll)
         }
         if Self.isAlive(pid) { kill(pid, SIGTERM) }
         let graceDeadline = Date().addingTimeInterval(3)
         while Self.isAlive(pid) && Date() < graceDeadline {
-            try? await Task.sleep(nanoseconds: 100_000_000)
+            try? await Task.sleep(nanoseconds: poll)
         }
         if Self.isAlive(pid) {
             kill(pid, SIGKILL)
@@ -466,19 +475,50 @@ public final class CaptureService {
             throw CaptureError.recordingFailed(stderr.isEmpty ? "The recording produced no file" : stderr)
         }
 
+        return await finishRecording(url)
+    }
+
+    /// Announces the raw file first so the preview opens immediately, then
+    /// remuxes to mp4 when configured. Internal so tests can drive the stop
+    /// ordering with a fake converter instead of a real screencapture.
+    func finishRecording(_ url: URL) async -> URL {
         var final = url
         if config.recordingFormat == "mp4" {
             let mp4 = url.deletingPathExtension().appendingPathExtension("mp4")
-            if let converted = try? await convertToMP4(url, mp4) {
+            onStatus?("Saved \(url.lastPathComponent)")
+            onRecordingStopped?(RecordingStoppedFile(url: url, conversionPending: true))
+            do {
+                let method = try await converter.convert(from: url, to: mp4)
+                final = mp4
+                Log.shared.info(
+                    "Converted \(url.lastPathComponent) to mp4 via \(method.rawValue)",
+                    source: "capture"
+                )
                 try? FileManager.default.removeItem(at: url)
-                final = converted
+                if config.recordingAction.copiesToClipboard {
+                    copyFileToPasteboard(final)
+                }
+                onStatus?("Converted to \(final.lastPathComponent)")
+                onRecordingConversion?(.converted(source: url, final: final))
+            } catch {
+                let message = error.localizedDescription
+                Log.shared.error(
+                    "MP4 conversion failed for \(url.lastPathComponent): \(message)",
+                    source: "capture"
+                )
+                if config.recordingAction.copiesToClipboard {
+                    copyFileToPasteboard(final)
+                }
+                onStatus?("Could not convert to MP4: \(message)")
+                onRecordingConversion?(.failed(source: url, message: message))
             }
+            return final
         }
         if config.recordingAction.copiesToClipboard {
             copyFileToPasteboard(final)
         }
         onStatus?("Saved \(final.lastPathComponent)")
-        onRecordingStopped?(final)
+        onRecordingStopped?(RecordingStoppedFile(url: final, conversionPending: false))
         return final
     }
 
@@ -492,14 +532,15 @@ public final class CaptureService {
         }
         stopRequested = true
         kill(pid, SIGINT)
+        let poll = useconds_t(Self.stopPollInterval * 1_000_000)
         let deadline = Date().addingTimeInterval(5)
         while Self.isAlive(pid) && Date() < deadline {
-            usleep(100_000)
+            usleep(poll)
         }
         if Self.isAlive(pid) { kill(pid, SIGTERM) }
         let graceDeadline = Date().addingTimeInterval(1)
         while Self.isAlive(pid) && Date() < graceDeadline {
-            usleep(100_000)
+            usleep(poll)
         }
         if Self.isAlive(pid) {
             kill(pid, SIGKILL)
@@ -514,19 +555,6 @@ public final class CaptureService {
     }
 
     // MARK: - Helpers
-
-    private func convertToMP4(_ source: URL, _ target: URL) async throws -> URL {
-        let result = try await ProcessRunner.run([
-            "/usr/bin/avconvert",
-            "--source", source.path,
-            "--preset", "PresetHighestQuality",
-            "--output", target.path,
-        ], timeout: 600)
-        guard result.status == 0 else {
-            throw CaptureError.recordingFailed(Self.message(result, fallback: "Could not convert the recording to mp4"))
-        }
-        return target
-    }
 
     private func destinationDirectory() throws -> URL {
         let expanded = (config.directory as NSString).expandingTildeInPath
