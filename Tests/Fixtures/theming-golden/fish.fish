@@ -13,6 +13,6 @@ set -g fish_color_operator 89b4fa
 set -g fish_color_escape 98ccce
 set -g fish_color_cwd 89b4fa
 set -g fish_color_git a6e3a1
-set -g fish_color_selection --background=313244
-set -g fish_color_search_match --background=313244
+set -g fish_color_selection --background=4c4e61
+set -g fish_color_search_match cdd6f4 --background=4c4e61
 set -g fish_color_autosuggestion a6adc8

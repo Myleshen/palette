@@ -6,7 +6,7 @@ local p = {
   surface = "#181825", elevated = "#313244",
   border = "#45475a", muted = "#a6adc8",
   cursor = "#cba6f7", cursorText = "#1e1e2e",
-  selection = "#313244", selectionFg = "#cdd6f4",
+  selection = "#4c4e61", selectionFg = "#cdd6f4",
   searchFg = "#111111", searchBg = "#f9e2af",
   red = "#f38ba8", green = "#a6e3a1",
   yellow = "#f9e2af", blue = "#89b4fa",

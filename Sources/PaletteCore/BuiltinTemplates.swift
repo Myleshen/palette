@@ -241,7 +241,7 @@ set -g fish_color_escape {{ansi6}}
 set -g fish_color_cwd {{ansi4}}
 set -g fish_color_git {{ansi2}}
 set -g fish_color_selection --background={{selection_background}}
-set -g fish_color_search_match --background={{elevated}}
+set -g fish_color_search_match {{selection_foreground}} --background={{selection_background}}
 set -g fish_color_autosuggestion {{muted}}
 """#
 

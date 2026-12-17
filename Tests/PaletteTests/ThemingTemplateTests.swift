@@ -191,7 +191,10 @@ final class ThemingTemplateTests: XCTestCase {
         let fish = try render(.fish, palette: dense)
         XCTAssertTrue(fish.contains("set -g fish_color_normal \(String(dense.foreground.dropFirst()))"))
         XCTAssertTrue(fish.contains("set -g fish_color_git \(String(dense.ansi[2].dropFirst()))"))
-        XCTAssertTrue(fish.contains("--background=\(String(dense.elevated.dropFirst()))"))
+        XCTAssertTrue(fish.contains(
+            "set -g fish_color_search_match \(String(dense.selectionForeground.dropFirst())) --background=\(String(dense.selectionBackground.dropFirst()))"
+        ))
+        XCTAssertFalse(fish.contains("fish_color_search_match \(String(dense.selectionForeground.dropFirst())) --background=\(String(dense.elevated.dropFirst()))"))
 
         let delta = try render(.delta, palette: dense)
         XCTAssertTrue(delta.contains("minus-style = syntax \"\(dense.background)\""))

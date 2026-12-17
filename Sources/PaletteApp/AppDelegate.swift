@@ -140,6 +140,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var maintenanceTimer: Timer?
     private var configChangeTask: DispatchWorkItem?
     private var maintenanceRunning = false
+    private var launchMaintenanceTask: Task<Void, Never>?
+    private let launchMaintenance = LaunchMaintenanceGate()
     private var pendingLaunchStatus: String?
     private var lastConfigModification: Date?
     private var lastThemesSignature: Date?
@@ -148,6 +150,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settingsWindow: NSWindow?
     private var onboardingWindow: NSWindow?
     private var shouldShowOnboarding = false
+    private enum LaunchPrompt { case homeIndexing, missingTools }
+    private struct MissingToolNeed {
+        let providerID: String
+        let providerName: String
+        let missing: [ProviderRequirement]
+    }
+    private var pendingLaunchPrompts: [LaunchPrompt] = []
+    private var presentingLaunchPrompt = false
     private let updates = UpdateService()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -269,20 +279,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        if let store {
-            // Image bytes live beside the database now. Drop leftovers from a
-            // crash or a failed migration, then vacuum once if the migration
-            // asked for it; both are off the launch path.
-            Task.detached {
-                _ = try? await store.sweepClipboardImages()
-                try? await store.vacuumAfterClipboardMigration()
-            }
-        }
-
         seedUserProviders()
         seedCommandsFile()
         seedBookmarksFile()
-        registerLoginItemOnFirstLaunch()
         launcher = LauncherService()
         pasteboard = PasteboardService()
         pasteboard.stateFile = paths.stateDir.appendingPathComponent("clipboard-clear.json")
@@ -392,6 +391,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         hostProxy.setTarget(searchController)
         searchController.observeTimerTicks()
+        searchController.onFirstSearchCompleted = { [weak self] in
+            self?.launchMaintenance.markFirstSearchCompleted()
+        }
         if case .expired = timerAdoption {
             searchController.setStatus("Timer finished while Palette was closed", duration: 8)
         }
@@ -418,11 +420,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             self.confirmCapture(url)
         }
-        captureService.onRecordingStopped = { [weak self] url in
+        captureService.onRecordingStopped = { [weak self] stopped in
             guard let self else { return }
-            self.rememberCapture(url, recording: true)
+            self.rememberCapture(stopped.url, recording: true)
             guard self.configuration.capture.previewRecording else { return }
-            self.openMediaPreview(url)
+            self.openMediaPreview(stopped.url, conversionPending: stopped.conversionPending)
+        }
+        captureService.onRecordingConversion = { [weak self] outcome in
+            guard let self else { return }
+            if case .converted(_, let final) = outcome {
+                self.rememberCapture(final, recording: true)
+            }
+            for controller in self.mediaPreviews {
+                controller.updateConversion(outcome)
+            }
         }
         NotificationCenter.default.addObserver(
             forName: .paletteAnnotateRequest,
@@ -495,6 +506,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await self?.keepAwake.restore()
             await self?.refreshKeepAwakeState()
             self?.searchController.refreshResults()
+        }
+
+        // Login-item and LaunchServices reconciliation shells out; keep it off
+        // launch and the hotkey path, after the panel and first search are up.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            Task.detached(priority: .utility) {
+                await LoginItemReconciler.registerOnFirstLaunch()
+            }
         }
 
         if ProcessInfo.processInfo.environment["PALETTE_SCRIPT"] != nil {
@@ -1705,6 +1724,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         controller.onShow = { [weak self] in
             self?.searchController.panelDidShow()
+            DispatchQueue.main.async { [weak self] in
+                self?.presentPendingLaunchPromptIfNeeded()
+            }
         }
         controller.onHide = { [weak self] in
             self?.searchController.panelDidHide()
@@ -2562,14 +2584,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func openMediaPreview(_ url: URL) {
+    private func openMediaPreview(_ url: URL, conversionPending: Bool = false) {
         // One preview at a time: a new recording replaces the old window
         // instead of stacking a second player exactly on top of it.
         let previous = mediaPreviews
         mediaPreviews.removeAll()
         for controller in previous { controller.close() }
-        let controller = MediaPreviewWindowController(url: url, themeManager: themeManager)
-        controller.onFeedback = { [weak self] message in self?.captureFeedback(message) }
+        let controller = MediaPreviewWindowController(
+            url: url,
+            conversionPending: conversionPending,
+            themeManager: themeManager
+        )
         controller.onClose = { [weak self, weak controller] in
             guard let self, let controller else { return }
             self.mediaPreviews.removeAll { $0 === controller }
@@ -2926,154 +2951,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func registerLoginItemOnFirstLaunch() {
-        // Seed once: after this the Settings toggle owns the login item, so
-        // turning it off sticks.
-        let bundlePath = Bundle.main.bundlePath
-        let isInstalled = bundlePath.hasPrefix("/Applications/")
-            || bundlePath.hasPrefix(NSHomeDirectory() + "/Applications/")
-        // A debug build must never become the login item or consume the seed.
-        guard isInstalled else {
-            Log.shared.info("Login item left alone: Palette is not running from /Applications", source: "app")
-            return
-        }
-        let seeded = "loginItemSeeded"
-        if !UserDefaults.standard.bool(forKey: seeded) {
-            UserDefaults.standard.set(true, forKey: seeded)
-            // mainApp reports .notFound until it has been registered at least once.
-            if SMAppService.mainApp.status == .enabled {
-                UserDefaults.standard.set(bundlePath, forKey: Self.loginItemPathKey)
-            } else {
-                do {
-                    try SMAppService.mainApp.register()
-                    UserDefaults.standard.set(bundlePath, forKey: Self.loginItemPathKey)
-                    Log.shared.info("Registered login item to \(bundlePath)", source: "app")
-                } catch {
-                    Log.shared.warn("Could not register login item: \(error.localizedDescription)", source: "app")
-                }
-            }
-        }
-        reconcileLoginItem(currentPath: bundlePath)
-    }
-
-    private static let loginItemPathKey = "loginItemBundlePath"
-
-    /// A login item can outlive the bundle it points at (a deleted worktree
-    /// build). Re-register the running /Applications copy when the recorded
-    /// path is different or gone; otherwise leave the user's setting alone.
-    private func reconcileLoginItem(currentPath: String) {
-        switch SMAppService.mainApp.status {
-        case .enabled:
-            break
-        case .requiresApproval:
-            Log.shared.info("Login item needs approval in System Settings; leaving it alone", source: "app")
-            return
-        default:
-            Log.shared.info("Login item is off; leaving it alone", source: "app")
-            return
-        }
-        guard let recorded = UserDefaults.standard.string(forKey: Self.loginItemPathKey)
-            ?? recordedLoginItemPath() else {
-            Log.shared.warn(
-                "Login item is on but its recorded path is unknown; re-registering \(currentPath)",
-                source: "app"
-            )
-            refreshLoginItem(currentPath: currentPath)
-            return
-        }
-        UserDefaults.standard.set(recorded, forKey: Self.loginItemPathKey)
-        if recorded == currentPath {
-            Log.shared.info("Login item already points at \(currentPath)", source: "app")
-            return
-        }
-        if FileManager.default.fileExists(atPath: recorded) {
-            Log.shared.warn(
-                "Login item points at \(recorded); re-registering \(currentPath)",
-                source: "app"
-            )
-        } else {
-            Log.shared.warn(
-                "Login item points at a missing bundle \(recorded); re-registering \(currentPath)",
-                source: "app"
-            )
-        }
-        refreshLoginItem(currentPath: currentPath)
-    }
-
-    private func refreshLoginItem(currentPath: String) {
-        // The login item stores the path LaunchServices resolves for the bundle
-        // id. Repointing it first stops a stale worktree path from sticking.
-        refreshLaunchServicesRecord(bundlePath: currentPath)
-        do {
-            try SMAppService.mainApp.unregister()
-        } catch {
-            Log.shared.warn("Could not unregister the stale login item: \(error.localizedDescription)", source: "app")
-        }
-        do {
-            try SMAppService.mainApp.register()
-            UserDefaults.standard.set(currentPath, forKey: Self.loginItemPathKey)
-            Log.shared.info("Login item now points at \(currentPath)", source: "app")
-        } catch {
-            Log.shared.warn("Could not register the login item: \(error.localizedDescription)", source: "app")
-        }
-    }
-
-    /// `lsregister -f` re-associates the bundle id with this copy, which is what
-    /// the background-task record follows after a worktree build is deleted.
-    /// Launch-only: this waits for a fast local tool, but it is never on a
-    /// hotkey or Settings path.
-    private func refreshLaunchServicesRecord(bundlePath: String) {
-        let tool = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: tool)
-        process.arguments = ["-f", bundlePath]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-            process.waitUntilExit()
-        } catch {
-            Log.shared.warn("Could not refresh the LaunchServices record: \(error.localizedDescription)", source: "app")
-        }
-    }
-
-    /// Reads the path the system has on file. `SMAppService` does not expose it,
-    /// so ask the same tool support uses to diagnose login items. Launch-only,
-    /// like `refreshLaunchServicesRecord`.
-    private func recordedLoginItemPath() -> String? {
-        guard let bundleID = Bundle.main.bundleIdentifier else { return nil }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/sfltool")
-        process.arguments = ["dumpbtm"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-        } catch {
-            return nil
-        }
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return nil }
-        let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        let identifier = "2." + bundleID
-        var currentIdentifier: String?
-        for line in output.split(separator: "\n") {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("Identifier: ") {
-                currentIdentifier = String(trimmed.dropFirst("Identifier: ".count))
-            } else if trimmed.hasPrefix("URL: "), currentIdentifier == identifier {
-                let path = String(trimmed.dropFirst("URL: ".count))
-                return path == "(null)" ? nil : path
-            }
-        }
-        return nil
-    }
-
     // MARK: - First-run prompts
 
-    /// One-time consent for the whole-home walk. A dismissed prompt means "no"
-    /// until the user opts in from Settings; the narrow scopes still prewarm.
+    /// One-time consent for the whole-home walk. The whole-home walk waits
+    /// until the user answers; the narrow scopes still prewarm. The prompt is
+    /// a sheet on the panel, never a launch-blocking modal.
     private func askForHomeIndexingConsent(registry: ProviderRegistry) -> Bool {
         if let consent = configuration.indexingHomeConsent { return consent }
         let usesHome = registry.providers.contains { provider in
@@ -3081,7 +2963,81 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return paths.indexesHomeFolder
         }
         guard usesHome, !isScriptMode, !shouldShowOnboarding else { return false }
-        // Native by necessity: a one-time first-run system-modal consent.
+        enqueueLaunchPrompt(.homeIndexing)
+        return false
+    }
+
+    /// One prompt for a tool a default provider cannot run without. The answer
+    /// is stored, so it is never asked twice — and never from inside a search.
+    private func checkDefaultProviderTools() {
+        guard !isScriptMode, !shouldShowOnboarding else { return }
+        guard !missingToolNeeds().isEmpty else { return }
+        enqueueLaunchPrompt(.missingTools)
+    }
+
+    private func missingToolNeeds() -> [MissingToolNeed] {
+        let acknowledged = Set(configuration.missingToolAcknowledged)
+        let enabled = Set(configuration.globalProviders).union(["apps"])
+        return registry.providers.compactMap { provider in
+            let id = provider.descriptor.id
+            guard enabled.contains(id), !acknowledged.contains(id) else { return nil }
+            let missing = ProviderRequirements.missing(ProviderToolRequirements.requirements(for: provider))
+            return missing.isEmpty
+                ? nil
+                : MissingToolNeed(providerID: id, providerName: provider.descriptor.name, missing: missing)
+        }
+    }
+
+    private func enqueueLaunchPrompt(_ prompt: LaunchPrompt) {
+        guard !pendingLaunchPrompts.contains(prompt) else { return }
+        pendingLaunchPrompts.append(prompt)
+        presentPendingLaunchPromptIfNeeded()
+    }
+
+    /// Sheets only ever attach to the visible panel, so a hidden or scripted
+    /// launch never waits on an off-screen prompt and the first search runs.
+    private func presentPendingLaunchPromptIfNeeded() {
+        guard !presentingLaunchPrompt, let panel, panel.isVisible else { return }
+        while let prompt = pendingLaunchPrompts.first {
+            let alert: NSAlert
+            let finish: (NSApplication.ModalResponse) -> Void
+            switch prompt {
+            case .homeIndexing:
+                guard configuration.indexingHomeConsent == nil else {
+                    pendingLaunchPrompts.removeFirst()
+                    continue
+                }
+                alert = homeIndexingAlert()
+                finish = { [weak self] response in self?.finishHomeIndexingConsent(response) }
+            case .missingTools:
+                let needs = missingToolNeeds()
+                guard !needs.isEmpty else {
+                    pendingLaunchPrompts.removeFirst()
+                    continue
+                }
+                alert = missingToolsAlert(needs)
+                finish = { [weak self] response in self?.finishMissingTools(needs, response: response) }
+            }
+            presentingLaunchPrompt = true
+            alert.beginSheetModal(for: panel.panel) { [weak self] response in
+                Task { @MainActor in
+                    guard let self else { return }
+                    // Panel closed under the sheet: keep the prompt for next open.
+                    guard response != .abort else {
+                        self.presentingLaunchPrompt = false
+                        return
+                    }
+                    self.pendingLaunchPrompts.removeFirst()
+                    finish(response)
+                    self.presentingLaunchPrompt = false
+                    self.presentPendingLaunchPromptIfNeeded()
+                }
+            }
+            return
+        }
+    }
+
+    private func homeIndexingAlert() -> NSAlert {
         let alert = NSAlert()
         alert.messageText = "Index your home folder for /edit?"
         alert.informativeText = """
@@ -3091,49 +3047,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         """
         alert.addButton(withTitle: "Index Home Folder")
         alert.addButton(withTitle: "Not Now")
-        let consent = alert.runModal() == .alertFirstButtonReturn
-        configuration.indexingHomeConsent = consent
-        try? writeConfig(configuration)
-        return consent
+        return alert
     }
 
-    /// One prompt for a tool a default provider cannot run without. The answer
-    /// is stored, so it is never asked twice — and never from inside a search.
-    private func checkDefaultProviderTools() {
-        guard !isScriptMode, !shouldShowOnboarding else { return }
-        let acknowledged = Set(configuration.missingToolAcknowledged)
-        let enabled = Set(configuration.globalProviders).union(["apps"])
-        let pending: [(provider: any PaletteProvider, missing: [ProviderRequirement])] =
-            registry.providers.compactMap { provider in
-                let id = provider.descriptor.id
-                guard enabled.contains(id), !acknowledged.contains(id) else { return nil }
-                let missing = ProviderRequirements.missing(ProviderToolRequirements.requirements(for: provider))
-                return missing.isEmpty ? nil : (provider, missing)
+    private func finishHomeIndexingConsent(_ response: NSApplication.ModalResponse) {
+        let consent = response == .alertFirstButtonReturn
+        configuration.indexingHomeConsent = consent
+        do {
+            try writeConfig(configuration)
+        } catch {
+            Log.shared.warn("Could not save the home indexing choice: \(error.localizedDescription)", source: "app")
+        }
+        guard consent, let registry else { return }
+        Task.detached(priority: .utility) {
+            for case let provider as PathsProvider in registry.providers {
+                await provider.prewarm(homeConsent: true)
             }
-        guard !pending.isEmpty else { return }
-        let commands = pending.flatMap { $0.missing.map(\.install) }
-        // Native by necessity: a one-time first-run system-modal consent.
+        }
+    }
+
+    private func missingToolsAlert(_ needs: [MissingToolNeed]) -> NSAlert {
         let alert = NSAlert()
-        alert.messageText = pending.count == 1
+        alert.messageText = needs.count == 1
             ? "A source needs a tool that is not installed"
-            : "\(pending.count) sources need tools that are not installed"
-        alert.informativeText = pending.map { provider, missing in
-            "\(provider.descriptor.name) needs \(missing.map(\.tool).joined(separator: ", ")) — "
-                + missing.map(\.why).joined(separator: " · ")
+            : "\(needs.count) sources need tools that are not installed"
+        alert.informativeText = needs.map { need in
+            "\(need.providerName) needs \(need.missing.map(\.tool).joined(separator: ", ")) — "
+                + need.missing.map(\.why).joined(separator: " · ")
                 + "\n"
-                + missing.map(\.install).joined(separator: "\n")
+                + need.missing.map(\.install).joined(separator: "\n")
         }.joined(separator: "\n\n")
         alert.addButton(withTitle: "Keep Enabled")
         alert.addButton(withTitle: "Copy Commands")
         alert.addButton(withTitle: "Disable")
-        let response = alert.runModal()
+        return alert
+    }
+
+    private func finishMissingTools(_ needs: [MissingToolNeed], response: NSApplication.ModalResponse) {
+        let commands = needs.flatMap { $0.missing.map(\.install) }
         if response == .alertSecondButtonReturn {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(commands.joined(separator: "\n"), forType: .string)
         }
-        configuration.missingToolAcknowledged += pending.map { $0.provider.descriptor.id }
+        configuration.missingToolAcknowledged += needs.map(\.providerID)
         if response == .alertThirdButtonReturn {
-            configuration.disabledProviders += pending.map { $0.provider.descriptor.id }
+            configuration.disabledProviders += needs.map(\.providerID)
             try? writeConfig(configuration)
             reload(quiet: true)
         } else if !commands.isEmpty {
@@ -3450,7 +3408,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func scheduleDatabaseMaintenance() {
-        runDatabaseMaintenance()
+        // The store actor runs synchronous SQLite: launch sweep, VACUUM and
+        // retention wait until the first search has its rows, then settle.
+        launchMaintenanceTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.launchMaintenance.waitForLaunchWindow()
+            guard !Task.isCancelled, !self.maintenanceRunning else { return }
+            self.maintenanceRunning = true
+            await self.performDatabaseMaintenance(includeClipboardFiles: true)
+        }
         maintenanceTimer?.invalidate()
         let timer = Timer(timeInterval: 30 * 60, repeats: true) { [weak self] _ in
             Task { @MainActor in
@@ -3464,27 +3430,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         maintenanceTimer = timer
     }
 
+    /// Explicit/timer maintenance runs immediately; only launch work is deferred.
     private func runDatabaseMaintenance() {
         guard !maintenanceRunning else { return }
         maintenanceRunning = true
         Task { [weak self] in
             guard let self else { return }
-            defer { self.maintenanceRunning = false }
+            await self.performDatabaseMaintenance(includeClipboardFiles: false)
+        }
+    }
+
+    private func performDatabaseMaintenance(includeClipboardFiles: Bool) async {
+        defer { maintenanceRunning = false }
+        if includeClipboardFiles {
             do {
-                let report = try await self.store.maintain(
-                    clipboardRetentionDays: self.configuration.clipboard.retentionDays,
-                    maxImageBytes: self.configuration.clipboard.maxImageBytes,
-                    askRetentionDays: self.configuration.ask.retentionDays
-                )
-                guard report.clipboardRemoved > 0 || report.chatsRemoved > 0 else { return }
-                Log.shared.info(
-                    "Retention removed \(report.clipboardRemoved) clip(s) and \(report.chatsRemoved) chat(s); \(report.bytesBefore) → \(report.bytesAfter) bytes\(report.vacuumed ? " (vacuumed)" : "")",
-                    source: "storage"
-                )
-                self.searchController?.clipboardDidChange()
+                _ = try await store.sweepClipboardImages()
+                try await store.vacuumAfterClipboardMigration()
             } catch {
-                Log.shared.warn("Database maintenance failed: \(error.localizedDescription)", source: "storage")
+                Log.shared.warn("Clipboard image maintenance failed: \(error.localizedDescription)", source: "storage")
             }
+        }
+        do {
+            let report = try await store.maintain(
+                clipboardRetentionDays: configuration.clipboard.retentionDays,
+                maxImageBytes: configuration.clipboard.maxImageBytes,
+                askRetentionDays: configuration.ask.retentionDays
+            )
+            guard report.clipboardRemoved > 0 || report.chatsRemoved > 0 else { return }
+            Log.shared.info(
+                "Retention removed \(report.clipboardRemoved) clip(s) and \(report.chatsRemoved) chat(s); \(report.bytesBefore) → \(report.bytesAfter) bytes\(report.vacuumed ? " (vacuumed)" : "")",
+                source: "storage"
+            )
+            searchController?.clipboardDidChange()
+        } catch {
+            Log.shared.warn("Database maintenance failed: \(error.localizedDescription)", source: "storage")
         }
     }
 

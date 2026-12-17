@@ -49,7 +49,7 @@ fg = "#cdd6f4"
 fg_muted = "#a6adc8"
 accent = "#cba6f7"
 accent_fg = "#1e1e2e"
-selection_bg = "#313244"
+selection_bg = "#4b4e61"
 selection_fg = "#cdd6f4"
 match_fg = "#f5c2e7"
 border = "#45475a"
@@ -154,6 +154,7 @@ Pairs are checked after `extends` resolution and derived values:
 | `fg_muted` on `bg` | 4.5:1 |
 | `accent` on `bg`, `surface` and `elevated` | 4.5:1 |
 | `accent` / `accent_fg` | 4.5:1 |
+| `selection_bg` on `bg` (selection band) | 2.0:1 |
 | `selection_bg` / `selection_fg` | 4.5:1 |
 | `badge_bg` / `badge_fg` | 4.5:1 |
 | `states.selected.bg` / `states.selected.fg` | 4.5:1 |

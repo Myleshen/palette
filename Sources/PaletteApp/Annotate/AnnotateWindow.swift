@@ -300,7 +300,7 @@ struct AnnotateView: View {
                 .overlay(alignment: .top) { toastView }
                 .task(id: toastToken) {
                     guard toast != nil else { return }
-                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    try? await Task.sleep(nanoseconds: UInt64(CopyToastTiming.visible * 1_000_000_000))
                     withAnimation { toast = nil }
                 }
             }
@@ -371,20 +371,7 @@ struct AnnotateView: View {
     private var toastView: some View {
         Group {
             if let toast {
-                HStack(spacing: 6) {
-                    Image(systemName: "checkmark.circle.fill")
-                    Text(toast).lineLimit(2)
-                }
-                .font(.system(size: 12, weight: .medium))
-                .foregroundColor(theme.color(theme.palette.fg))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(
-                    Capsule().fill(theme.color(theme.palette.elevated))
-                        .overlay(Capsule().strokeBorder(theme.color(theme.palette.border)))
-                )
-                .padding(.top, 14)
-                .transition(.opacity)
+                CaptureToastView(message: toast, theme: theme)
             }
         }
     }
@@ -846,7 +833,7 @@ struct AnnotateView: View {
 
     private func closeAfterToast() {
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 700_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(CopyToastTiming.beforeClose * 1_000_000_000))
             close()
         }
     }
