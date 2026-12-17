@@ -39,6 +39,7 @@ command.
 | `ThemingIncludesTests`, `ThemingReloadTests`, `ThemingTests` | marker blocks per format, created-file removal, backup/Revert, per-target reload truth, palette extraction |
 | `AnnotationInteractionTests` | pointer hit-test, delete selected, one-step move undo, crop clamping |
 | `CaptureDisplayChooserTests` | pointer-display default and fallback, single-display skip, screenshot `-D` arguments per mode, chooser highlight wrapping, cancel without capture, recording pointer default |
+| `RecordingRegionTests` | local/AppKit/Quartz region conversion on primary and negative-origin secondary displays, drag normalisation and clamping, minimum-size rejection, parse/format round-trip, `-R` arguments, disabled-record rule, boundary frames across displays, overlay lifecycle |
 
 ## Provider conformance harness
 
@@ -115,6 +116,27 @@ moves the highlight, `capture_chooser_snapshot=<path>` writes its content view,
 `capture_chooser_confirm` is Return, and `capture_chooser_cancel` is Escape.
 `key=` also routes arrows, Tab, Return and Escape to an open chooser. The dump
 exposes `captureChooserOpen` and `captureChooserSelection`.
+
+Recording region steps: `recording_options` (alias of `record_options`) opens
+the recording options panel; `recording_area=screen|display|selection`,
+`recording_display=<index>` and `recording_region=<x,y,w,h>` set the open
+panel's state; `recording_options_snapshot=<path>` writes its content view.
+`region_selector` opens a scripted, never-on-screen preview of the drag
+selector on the primary display (pre-filled from the panel's region);
+`region_selector_drag=<x1,y1,x2,y2>` fakes a local top-left drag,
+`region_selector_snapshot=<path>` writes the preview, and
+`region_selector_confirm` / `region_selector_cancel` close it (confirm writes
+the dragged rectangle back into the options panel). `recording_boundary_snapshot=<path>`
+renders the boundary outline view for the current area without putting any
+window on screen. Scripted runs never show the real selector or the recording
+boundary.
+
+```sh
+PALETTE_SCRIPT='recording_options; wait=0.5; recording_area=selection; \
+  recording_region=120,80,640,360; wait=0.4; \
+  recording_options_snapshot=/tmp/recording-options.png; exit' \
+  build/Palette.app/Contents/MacOS/Palette
+```
 
 Other hooks: `PALETTE_QUERY`, `PALETTE_SHOW_ON_LAUNCH`,
 `PALETTE_SNAPSHOT`, `PALETTE_SNAPSHOT_DELAY`, `PALETTE_EXIT_AFTER_SNAPSHOT`,
