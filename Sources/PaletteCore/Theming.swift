@@ -830,7 +830,7 @@ public enum WallpaperVariant: String, Sendable, Equatable, Hashable, CaseIterabl
     /// wash.
     public static let vividSaturation = 0.4
     /// Vivid's minimum contrast ratio against the extracted background for
-    /// ANSI slots 1...6 and 9...14.
+    /// ANSI slots 1...6, 8 and 9...14.
     public static let vividContrast = 4.5
     /// Vivid's upper contrast bound against the background: a slot stays a
     /// readable colour instead of washing out to near-white.
@@ -1056,6 +1056,14 @@ public enum WallpaperPalette {
         let ceiling = WallpaperVariant.vividContrastCeiling
         let margin = 0.06
         var values = colors
+        // Bright black is comments/dim text in many editors; Vivid lifts it
+        // with the hue slots instead of leaving it at pywal's dim value.
+        values[8] = lightnessCapped(
+            lightnessAdjusted(colors[8], on: background, minimum: floor, lighten: lighten),
+            on: background,
+            maximum: ceiling,
+            lighten: lighten
+        )
         for index in 1...6 {
             let base = lightnessCapped(
                 lightnessAdjusted(colors[index], on: background, minimum: floor, lighten: lighten),

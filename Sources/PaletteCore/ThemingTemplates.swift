@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import TOMLKit
 
@@ -50,8 +51,36 @@ public enum ThemingTemplates {
         ThemingBuiltinTemplates.template(for: target)
     }
 
-    /// Seeds the directory without ever overwriting an existing template, so
-    /// edits survive every apply and every Settings visit.
+    static let manifestName = ".palette-manifest.json"
+
+    static func digest(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Template text Palette shipped before the palette-aware nvim snap fix.
+    /// An unedited copy of it is upgraded like any other stale built-in.
+    static func isLegacyBuiltin(_ text: String, name: String) -> Bool {
+        guard name == "nvim.lua" else { return false }
+        return text.contains("for _, hex in ipairs(p.ansi) do allowed")
+            && !text.contains("palette_colours")
+    }
+
+    static func loadManifest(in directory: URL, fileManager: FileManager) -> [String: String] {
+        let url = directory.appendingPathComponent(manifestName)
+        guard let data = try? Data(contentsOf: url),
+              let value = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
+        return value
+    }
+
+    static func saveManifest(_ manifest: [String: String], in directory: URL, fileManager: FileManager) throws {
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(manifest)
+        try data.write(to: directory.appendingPathComponent(manifestName), options: .atomic)
+    }
+
+    /// Seeds the directory and refreshes built-ins the user has not edited.
+    /// A template Palette wrote itself (hash recorded in the manifest) is
+    /// replaced when the built-in changes; an edited one is never touched.
     @discardableResult
     public static func writeMissing(
         to directory: URL,
@@ -59,13 +88,39 @@ public enum ThemingTemplates {
     ) throws -> [String] {
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         var created: [String] = []
+        var manifest = loadManifest(in: directory, fileManager: fileManager)
+        var manifestChanged = false
         for target in ThemingTarget.allCases {
             guard let name = fileName(for: target), let contents = builtIn(for: target) else { continue }
+            let text = normalized(contents)
             let url = directory.appendingPathComponent(name)
-            guard !fileManager.fileExists(atPath: url.path) else { continue }
-            try Data(normalized(contents).utf8).write(to: url, options: .atomic)
-            created.append(name)
+            if !fileManager.fileExists(atPath: url.path) {
+                try Data(text.utf8).write(to: url, options: .atomic)
+                manifest[name] = digest(text)
+                manifestChanged = true
+                created.append(name)
+                continue
+            }
+            guard let existing = try? String(contentsOf: url, encoding: .utf8) else { continue }
+            if let recorded = manifest[name] {
+                // Unedited Palette copy: keep it current with the built-in.
+                if existing != text, digest(existing) == recorded {
+                    try Data(text.utf8).write(to: url, options: .atomic)
+                    manifest[name] = digest(text)
+                    manifestChanged = true
+                    created.append(name)
+                }
+            } else if existing == text {
+                manifest[name] = digest(text)
+                manifestChanged = true
+            } else if isLegacyBuiltin(existing, name: name) {
+                try Data(text.utf8).write(to: url, options: .atomic)
+                manifest[name] = digest(text)
+                manifestChanged = true
+                created.append(name)
+            }
         }
+        if manifestChanged { try saveManifest(manifest, in: directory, fileManager: fileManager) }
         return created
     }
 
@@ -77,14 +132,18 @@ public enum ThemingTemplates {
     ) throws -> [String] {
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         var restored: [String] = []
+        var manifest = loadManifest(in: directory, fileManager: fileManager)
         for target in ThemingTarget.allCases {
             guard let name = fileName(for: target), let contents = builtIn(for: target) else { continue }
-            try Data(normalized(contents).utf8).write(
+            let text = normalized(contents)
+            try Data(text.utf8).write(
                 to: directory.appendingPathComponent(name),
                 options: .atomic
             )
+            manifest[name] = digest(text)
             restored.append(name)
         }
+        try saveManifest(manifest, in: directory, fileManager: fileManager)
         return restored
     }
 

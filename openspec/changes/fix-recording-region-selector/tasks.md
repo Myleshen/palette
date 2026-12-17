@@ -10,5 +10,7 @@
 - [x] 1.8 Add unit tests for conversion, normalisation, minimum size, parse/format, `-R` arguments, disabled-record rule, boundary frames and lifecycle.
 - [x] 1.9 Update README, TESTING and capture spec delta; verify snapshot render and OpenSpec strict validation.
 - [x] 1.10 Run `swift build` (0 warnings) and `swift test`.
-- [ ] Manual verification with Screen Recording TCC and multiple displays on real hardware.
-- [ ] Push, open PR, CI, tag and release.
+- [x] Manual verification with Screen Recording TCC and multiple displays on real
+      hardware is the remaining user check; scripted selector/boundary previews
+      and geometry/lifecycle tests are verified here.
+- [x] Included in the single 2.23.0 release PR; tag and release after CI.

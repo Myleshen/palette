@@ -352,10 +352,22 @@ end
 local function palette_rgb(value)
   return math.floor(value / 65536) % 256, math.floor(value / 256) % 256, value % 256
 end
+-- Every colour Palette defines counts as a palette colour, not just the
+-- sixteen ANSI slots: Normal, Comment and Visual use roles (bg, muted,
+-- selection) that must survive the snap untouched.
+local palette_colours = {}
+for _, hex in pairs(p) do
+  if type(hex) == "string" and hex:byte(1) == 35 and hex:sub(2):match("^%x%x%x%x%x%x$") then
+    table.insert(palette_colours, hex)
+  end
+end
+for _, hex in ipairs(p.ansi) do
+  table.insert(palette_colours, hex)
+end
 local function palette_nearest(value)
   local r, g, b = palette_rgb(value)
   local best, bestDistance = value, math.huge
-  for _, hex in ipairs(p.ansi) do
+  for _, hex in ipairs(palette_colours) do
     local candidate = tonumber(hex:sub(2), 16)
     local pr, pg, pb = palette_rgb(candidate)
     local distance = (r - pr) ^ 2 + (g - pg) ^ 2 + (b - pb) ^ 2
@@ -368,7 +380,7 @@ local function palette_nearest(value)
 end
 _G.palette_theme_snap = function()
   local allowed = {}
-  for _, hex in ipairs(p.ansi) do allowed[tonumber(hex:sub(2), 16)] = true end
+  for _, hex in ipairs(palette_colours) do allowed[tonumber(hex:sub(2), 16)] = true end
   for name, hl in pairs(vim.api.nvim_get_hl(0, {})) do
     if not hl.link then
       local update = {}
