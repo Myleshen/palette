@@ -201,6 +201,9 @@ final class NvimThemeTests: XCTestCase {
         // The tree cursor row is still visible without a fill.
         XCTAssertEqual(rendered["NeoTreeCursorLine"], "bold = true")
         XCTAssertEqual(rendered["TreesitterContext"], "bold = true")
+        // Visual is not a panel: the selection band stays opaque.
+        XCTAssertEqual(rendered["Visual"], "fg = p.selectionFg, bg = p.selection")
+        XCTAssertEqual(rendered["VisualNOS"], "fg = p.selectionFg, bg = p.selection")
     }
 
     func testOpaquePanelsUseTheirSurface() throws {

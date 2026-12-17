@@ -7,7 +7,7 @@ find_keyword = { fg = "#f9e2af", bold = true }
 border_style = { fg = "#45475a" }
 
 [indicator]
-current = { fg = "#cdd6f4", bg = "#313244" }
+current = { fg = "#cdd6f4", bg = "#4c4e61" }
 
 [mode]
 normal_main = { fg = "#111111", bg = "#89b4fa", bold = true }

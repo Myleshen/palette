@@ -29,6 +29,54 @@ final class GeneratedContrastTests: XCTestCase {
         )
     }
 
+    /// A repaired low-contrast selection lands in the generated nvim file as
+    /// the Visual pair, not only the body foreground over the band.
+    func testNvimGeneratedFileCarriesRepairedVisualPair() throws {
+        var theme = Theme.defaultDark
+        theme.palette.bg = "#0d121f"
+        theme.palette.selectionBg = "#1a2330"
+        theme.palette.selectionFg = "#c2c3c7"
+        _ = ThemeContrastRepair.repair(&theme)
+        let palette = PalettePalette(theme: theme)
+        let background = try XCTUnwrap(RGBA(hex: palette.background))
+        let selectionBg = try XCTUnwrap(RGBA(hex: palette.selectionBackground))
+        let selectionFg = try XCTUnwrap(RGBA(hex: palette.selectionForeground))
+        XCTAssertGreaterThanOrEqual(
+            selectionBg.contrast(with: background),
+            ThemeContrastThresholds.selectionBackground - 0.000_001
+        )
+        XCTAssertGreaterThanOrEqual(
+            selectionFg.contrast(with: selectionBg),
+            ThemeContrastThresholds.selection - 0.000_001
+        )
+        let output = try XCTUnwrap(ThemingRenderer.contents(
+            for: .nvim,
+            palette: palette,
+            metadata: PaletteMetadata(source: "theme", theme: "test", appearance: "dark")
+        ))
+        XCTAssertTrue(output.contains("selection = \"\(palette.selectionBackground)\", selectionFg = \"\(palette.selectionForeground)\""))
+        XCTAssertTrue(output.contains("Visual = { fg = p.selectionFg, bg = p.selection }"))
+        XCTAssertTrue(output.contains("VisualNOS = { fg = p.selectionFg, bg = p.selection }"))
+    }
+
+    /// Fish pager search highlights paint both sides of the selection pair,
+    /// never the raised surface colour.
+    func testFishSearchMatchUsesSelectionPair() throws {
+        var palette = PalettePalette(theme: .defaultDark)
+        palette.elevated = "#010203"
+        palette.selectionBackground = "#4c4e61"
+        palette.selectionForeground = "#cdd6f4"
+        let output = try XCTUnwrap(ThemingRenderer.contents(
+            for: .fish,
+            palette: palette,
+            metadata: PaletteMetadata(source: "theme", theme: "test", appearance: "dark")
+        ))
+        XCTAssertTrue(output.contains(
+            "set -g fish_color_search_match \(String(palette.selectionForeground.dropFirst())) --background=\(String(palette.selectionBackground.dropFirst()))"
+        ))
+        XCTAssertFalse(output.contains("--background=\(String(palette.elevated.dropFirst()))"))
+    }
+
     /// Search puts text on the yellow ANSI slot. A mid-tone slot cannot carry
     /// either the background or white, so the renderer picks the readable one.
     func testNvimSearchPicksReadableText() throws {

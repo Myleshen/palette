@@ -71,7 +71,7 @@ public struct ThemePalette: Equatable, Sendable {
     public var fgMuted = "#a6adc8"
     public var accent = "#cba6f7"
     public var accentFg = "#1e1e2e"
-    public var selectionBg = "#313244"
+    public var selectionBg = "#4c4e61"
     public var selectionFg = "#cdd6f4"
     public var matchFg = "#f5c2e7"
     public var border = "#45475a"
@@ -207,7 +207,7 @@ public struct Theme: Equatable, Sendable {
         theme.palette.fgMuted = "#52525b"
         theme.palette.accent = "#7c3aed"
         theme.palette.accentFg = "#ffffff"
-        theme.palette.selectionBg = "#e4e4e7"
+        theme.palette.selectionBg = "#b7b7ba"
         theme.palette.selectionFg = "#18181b"
         theme.palette.matchFg = "#9333ea"
         theme.palette.border = "#d4d4d8"
@@ -735,7 +735,7 @@ public enum ThemeLoader {
         target = raw
     }
 
-    private static func validate(_ theme: Theme, diagnostics: inout [Diagnostic]) {
+    static func validate(_ theme: Theme, diagnostics: inout [Diagnostic]) {
         func check(_ value: String, on backdrop: String, minimum: Double, _ label: String) {
             guard let backdrop = RGBA(hex: backdrop), let color = RGBA(hex: value) else { return }
             // A background mid-way between black and white cannot meet every
@@ -761,6 +761,7 @@ public enum ThemeLoader {
         // opposite-side surfaces cannot satisfy both and is left at its best.
         check(theme.palette.accent, on: bg, minimum: ThemeContrastThresholds.accent, "accent")
         check(theme.palette.accentFg, on: theme.palette.accent, minimum: ThemeContrastThresholds.accentFg, "accent text")
+        check(theme.palette.selectionBg, on: bg, minimum: ThemeContrastThresholds.selectionBackground, "selection background")
         check(theme.palette.selectionFg, on: theme.palette.selectionBg, minimum: ThemeContrastThresholds.selection, "selection")
         check(theme.palette.badgeFg, on: theme.palette.badgeBg, minimum: ThemeContrastThresholds.badge, "badge")
         for (value, label) in [
@@ -792,7 +793,7 @@ public enum ThemeLoader {
             fg_muted = "#a6adc8"
             accent = "#cba6f7"
             accent_fg = "#1e1e2e"
-            selection_bg = "#45475a"
+            selection_bg = "#4b4e61"
             selection_fg = "#cdd6f4"
             match_fg = "#f5c2e7"
             border = "#45475a"
@@ -826,8 +827,8 @@ public enum ThemeLoader {
             fg_muted = "#65687d"
             accent = "#8738ee"
             accent_fg = "#ffffff"
-            selection_bg = "#ccd0da"
-            selection_fg = "#4c4f69"
+            selection_bg = "#a9acb6"
+            selection_fg = "#3d3f59"
             match_fg = "#ea76cb"
             border = "#bcc0cc"
             separator = "#ccd0da80"
@@ -862,7 +863,7 @@ public enum ThemeLoader {
             fg_muted = "#a89984"
             accent = "#fabd2f"
             accent_fg = "#282828"
-            selection_bg = "#504945"
+            selection_bg = "#5c5550"
             selection_fg = "#fbf1c7"
             match_fg = "#fe8019"
             border = "#504945"
@@ -896,7 +897,7 @@ public enum ThemeLoader {
             fg_muted = "#71645b"
             accent = "#905b00"
             accent_fg = "#fbf1c7"
-            selection_bg = "#d5c4a1"
+            selection_bg = "#bbaa88"
             selection_fg = "#3c3836"
             match_fg = "#af3a03"
             border = "#bdae93"
@@ -966,7 +967,7 @@ public enum ThemeLoader {
             fg_muted = "#5b6170"
             accent = "#435fdb"
             accent_fg = "#ffffff"
-            selection_bg = "#d6dae3"
+            selection_bg = "#a4a7b0"
             selection_fg = "#14161b"
             match_fg = "#7a5cff"
             border = "#c3c8d2"
@@ -1007,7 +1008,7 @@ public enum ThemeLoader {
             fg_muted = "#a3a8b3"
             accent = "#7c9cff"
             accent_fg = "#0d0f14"
-            selection_bg = "#3a3f4a"
+            selection_bg = "#4f5560"
             selection_fg = "#f0f2f6"
             match_fg = "#9db4ff"
             border = "#464b57"

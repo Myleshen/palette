@@ -54,6 +54,7 @@ final class ThemeContrastTests: XCTestCase {
         let accent = try XCTUnwrap(RGBA(hex: palette.accent), name, file: file, line: line)
         try check(palette.accentFg, on: accent, minimum: ThemeContrastThresholds.accentFg, "accent text")
         let selectionBg = try XCTUnwrap(RGBA(hex: palette.selectionBg), name, file: file, line: line)
+        try check(palette.selectionBg, on: bg, minimum: ThemeContrastThresholds.selectionBackground, "selection background")
         try check(palette.selectionFg, on: selectionBg, minimum: ThemeContrastThresholds.selection, "selection")
         let badgeBg = try XCTUnwrap(RGBA(hex: palette.badgeBg), name, file: file, line: line)
         try check(palette.badgeFg, on: badgeBg, minimum: ThemeContrastThresholds.badge, "badge")
@@ -139,6 +140,60 @@ final class ThemeContrastTests: XCTestCase {
             XCTAssertNotEqual(change.repaired, item.original, "\(item.label) was not corrected")
             XCTAssertLessThanOrEqual(change.hueShift, 10.0, "\(item.label) hue drift")
         }
+    }
+
+    /// A selection band nearly the same shade as the background is invisible
+    /// in Visual mode. Both dark and light themes lift it clear of the body
+    /// before repairing the text that sits on it.
+    func testSelectionBackgroundIsRepairedOnDarkAndLightThemes() throws {
+        let cases: [(label: String, bg: String, selectionBg: String, selectionFg: String)] = [
+            ("dark", "#0d121f", "#1a2330", "#c2c3c7"),
+            ("light", "#f5f5f8", "#e8e9ee", "#202020"),
+        ]
+        for item in cases {
+            var theme = Theme.defaultDark
+            theme.name = item.label
+            theme.palette.bg = item.bg
+            theme.palette.selectionBg = item.selectionBg
+            theme.palette.selectionFg = item.selectionFg
+
+            let bg = try XCTUnwrap(RGBA(hex: item.bg), item.label)
+            let original = try XCTUnwrap(RGBA(hex: item.selectionBg), item.label)
+            XCTAssertLessThan(original.contrast(with: bg), ThemeContrastThresholds.selectionBackground, item.label)
+
+            let report = ThemeContrastRepair.repair(&theme)
+            let bandChange = try XCTUnwrap(report.changes.first { $0.field == "selection_bg" }, item.label)
+            XCTAssertLessThanOrEqual(bandChange.hueShift, 10.0, "\(item.label) hue drift")
+
+            let repairedBg = try XCTUnwrap(RGBA(hex: theme.palette.selectionBg), item.label)
+            let repairedFg = try XCTUnwrap(RGBA(hex: theme.palette.selectionFg), item.label)
+            XCTAssertGreaterThanOrEqual(
+                repairedBg.contrast(with: bg),
+                ThemeContrastThresholds.selectionBackground - 0.000_001,
+                "\(item.label) selection band"
+            )
+            XCTAssertGreaterThanOrEqual(
+                repairedFg.contrast(with: repairedBg),
+                ThemeContrastThresholds.selection - 0.000_001,
+                "\(item.label) selection text"
+            )
+
+            var again = theme
+            XCTAssertTrue(ThemeContrastRepair.repair(&again).changes.isEmpty, "\(item.label) not idempotent")
+        }
+    }
+
+    func testValidateWarnsForLowSelectionBackground() {
+        var theme = Theme.defaultDark
+        theme.palette.bg = "#0d121f"
+        theme.palette.selectionBg = "#1a2330"
+        theme.palette.selectionFg = "#cdd6f4"
+        var diagnostics: [Diagnostic] = []
+        ThemeLoader.validate(theme, diagnostics: &diagnostics)
+        XCTAssertTrue(
+            diagnostics.contains { $0.level == .warning && $0.message.contains("selection background") },
+            "\(diagnostics)"
+        )
     }
 
     /// A user theme gets the same repair as a bundled one, and the adjustment
