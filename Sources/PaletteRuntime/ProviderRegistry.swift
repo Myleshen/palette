@@ -21,10 +21,11 @@ public struct RegistrySearchResult: Sendable {
     }
 }
 
-/// Runs one provider alongside a sleep and returns whichever finishes first,
-/// so a single slow source cannot hold the whole list. The provider runs in a
-/// detached task: a task group would still wait for it on scope exit, and
-/// cancellation does not interrupt synchronous work such as a file walk.
+/// Runs one provider alongside a deadline and returns whichever finishes first,
+/// so a single slow source cannot hold the whole list. Provider work runs on a
+/// dedicated Dispatch queue and the timer on its own serial queue: both stay
+/// independent of the cooperative pool (and the timer of the provider queue),
+/// so synchronous provider work cannot starve the deadline or this wait.
 enum ProviderDeadline {
     enum Outcome<Value: Sendable>: Sendable {
         case finished(Value)
@@ -65,22 +66,72 @@ enum ProviderDeadline {
         }
     }
 
+    /// Serial queue solely for deadlines: provider work never runs here, so a
+    /// blocked provider queue cannot delay a timeout.
+    private static let deadlineQueue = DispatchQueue(label: "palette.provider-deadline")
+
+    private static func seconds(from duration: Duration) -> TimeInterval {
+        let components = duration.components
+        return Double(components.seconds) + Double(components.attoseconds) / 1e18
+    }
+
+    private static func scheduleTimeout(
+        _ timeout: Duration,
+        fire: @escaping @Sendable () -> Void
+    ) -> DispatchWorkItem {
+        let item = DispatchWorkItem(block: fire)
+        deadlineQueue.asyncAfter(deadline: .now() + seconds(from: timeout), execute: item)
+        return item
+    }
+
+    /// Runs provider work on a concurrent Dispatch queue (macOS 15+) so its
+    /// synchronous sections cannot pin the cooperative pool. Older systems
+    /// keep the previous detached-task behaviour; the timer is still separate.
+    private static func runOperation<Value: Sendable>(
+        _ operation: @escaping @Sendable () async -> Value
+    ) async -> Value {
+        if #available(macOS 15.0, *) {
+            return await withTaskExecutorPreference(ProviderWorkExecutor.shared) {
+                await operation()
+            }
+        }
+        return await operation()
+    }
+
     static func race<Value: Sendable>(
         timeout: Duration,
         operation: @escaping @Sendable () async -> Value
     ) async -> Outcome<Value> {
         let gate = Gate<Value>()
         let work = Task.detached(priority: .userInitiated) {
-            gate.finish(.finished(await operation()))
+            guard !Task.isCancelled else { return }
+            let value = await runOperation(operation)
+            gate.finish(.finished(value))
         }
-        let timer = Task.detached {
-            try? await Task.sleep(for: timeout)
+        let timer = scheduleTimeout(timeout) {
             gate.finish(.timedOut)
         }
         let outcome = await gate.wait()
         work.cancel()
         timer.cancel()
         return outcome
+    }
+}
+
+@available(macOS 15.0, *)
+private final class ProviderWorkExecutor: TaskExecutor, @unchecked Sendable {
+    static let shared = ProviderWorkExecutor()
+    /// Concurrent so one slow provider never queues the others, but separate
+    /// from the cooperative pool so blocking work cannot starve it.
+    private let queue = DispatchQueue(
+        label: "palette.provider-work",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let unowned = UnownedJob(job)
+        queue.async { unowned.runSynchronously(on: self.asUnownedTaskExecutor()) }
     }
 }
 
@@ -92,6 +143,7 @@ public final class ProviderRegistry: @unchecked Sendable {
     private let byID: [String: any PaletteProvider]
     private let globalProviders: [any PaletteProvider]
     private let globalDeadline: Duration
+    private let boundDeadline: Duration
     private let prewarmLock = NSLock()
     private var didPrewarm = false
 
@@ -103,10 +155,14 @@ public final class ProviderRegistry: @unchecked Sendable {
         disabled: [String] = [],
         global: [String] = [],
         diagnostics initialDiagnostics: [Diagnostic] = [],
-        globalDeadline: Duration = .milliseconds(300)
+        globalDeadline: Duration = .milliseconds(300),
+        // A trigger is an explicit request that may shell out; ten seconds
+        // still bounds a stuck provider without cutting off a real network call.
+        boundDeadline: Duration = .seconds(10)
     ) {
         var diagnostics = initialDiagnostics
         self.globalDeadline = globalDeadline
+        self.boundDeadline = boundDeadline
         let disabledIDs = Set(disabled.map { $0.lowercased() })
         var byID: [String: any PaletteProvider] = [:]
         for provider in providers {
@@ -256,6 +312,11 @@ public final class ProviderRegistry: @unchecked Sendable {
         return await searchProvider(id, text: text, parsed: parsed)
     }
 
+    private struct BoundOutcome: Sendable {
+        var items: [PaletteItem]
+        var diagnostic: Diagnostic?
+    }
+
     private func searchProvider(_ id: String, text: String, parsed: ParsedQuery) async -> RegistrySearchResult {
         guard let provider = byID[id] else {
             return RegistrySearchResult(
@@ -264,17 +325,38 @@ public final class ProviderRegistry: @unchecked Sendable {
                 parsed: parsed
             )
         }
-        do {
-            let items = try await provider.search(SearchRequest(text: text, limit: 5000, isBound: true))
-            return RegistrySearchResult(items: Array(items.prefix(5000)), diagnostics: [], parsed: parsed)
-        } catch is CancellationError {
-            return RegistrySearchResult(items: [], diagnostics: [], parsed: parsed)
-        } catch ProviderError.cancelled {
-            return RegistrySearchResult(items: [], diagnostics: [], parsed: parsed)
-        } catch {
+        let outcome = await ProviderDeadline.race(timeout: boundDeadline) { [self] in
+            do {
+                let items = try await provider.search(SearchRequest(text: text, limit: 5000, isBound: true))
+                return BoundOutcome(items: Array(items.prefix(5000)), diagnostic: nil)
+            } catch is CancellationError {
+                return BoundOutcome(items: [], diagnostic: nil)
+            } catch ProviderError.cancelled {
+                return BoundOutcome(items: [], diagnostic: nil)
+            } catch {
+                let diagnostic = Diagnostic(
+                    .warning,
+                    message(for: error, provider: provider.descriptor.name),
+                    source: provider.descriptor.id
+                )
+                return BoundOutcome(items: [], diagnostic: diagnostic)
+            }
+        }
+        switch outcome {
+        case .finished(let result):
+            return RegistrySearchResult(
+                items: result.items,
+                diagnostics: result.diagnostic.map { [$0] } ?? [],
+                parsed: parsed
+            )
+        case .timedOut:
             return RegistrySearchResult(
                 items: [],
-                diagnostics: [Diagnostic(.warning, message(for: error, provider: provider.descriptor.name), source: provider.descriptor.id)],
+                diagnostics: [Diagnostic(
+                    .warning,
+                    "\(provider.descriptor.name) did not answer within \(boundDeadline) and was skipped",
+                    source: provider.descriptor.id
+                )],
                 parsed: parsed
             )
         }

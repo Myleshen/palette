@@ -198,6 +198,11 @@ while Palette runs. Step 2 picks a starting provider set — Essentials,
 Developer, or Everything. **Skip setup** applies Essentials as well, so
 declining setup never leaves every provider in the rail.
 
+Missing-tool and home-indexing prompts are sheets on the launcher panel (or
+wait in Settings → Providers), never a launch-blocking dialog: the first
+search answers immediately whether or not a prompt is open. Login-item and
+database housekeeping run after the first search, off the launch path.
+
 Configuration lives in `~/.config/palette`:
 
 ```

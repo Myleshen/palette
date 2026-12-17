@@ -162,6 +162,73 @@ final class FeedbackTests: XCTestCase {
         XCTAssertEqual(result.timedOutProviders, ["blocked"])
     }
 
+    /// Many synchronously blocking providers must not pin the cooperative
+    /// pool and starve the deadline: the search returns near the deadline.
+    func testGlobalDeadlineHoldsWithManyBlockingProviders() async {
+        final class ManyBlockers: PaletteProvider, @unchecked Sendable {
+            let descriptor: ProviderDescriptor
+            private let seconds: TimeInterval
+
+            init(id: String, seconds: TimeInterval) {
+                descriptor = ProviderDescriptor(id: id, name: id, trigger: id, isGlobal: true)
+                self.seconds = seconds
+            }
+
+            func search(_ request: SearchRequest) async throws -> [PaletteItem] {
+                Thread.sleep(forTimeInterval: seconds)
+                return [PaletteItem(id: "\(descriptor.id):1", title: descriptor.id, providerID: descriptor.id)]
+            }
+        }
+
+        let fast = StubProvider(id: "fast", items: [
+            PaletteItem(id: "fast:1", title: "Fast", providerID: "fast"),
+        ])
+        let blockers = (0..<24).map { ManyBlockers(id: "block\($0)", seconds: 2) }
+        let registry = ProviderRegistry(
+            providers: [fast] + blockers,
+            prefix: "/",
+            global: ["fast"] + blockers.map { $0.descriptor.id },
+            globalDeadline: .milliseconds(100)
+        )
+
+        let started = Date()
+        let result = await registry.search(raw: "")
+        let elapsed = Date().timeIntervalSince(started)
+
+        XCTAssertLessThan(elapsed, 0.9, "the deadline waited for blocking providers")
+        XCTAssertEqual(result.items.map { $0.id }, ["fast:1"])
+        XCTAssertEqual(Set(result.timedOutProviders), Set(blockers.map { $0.descriptor.id }))
+    }
+
+    /// A bound `/trigger` search shares the deadline mechanism, with its own
+    /// generous default, so a stuck provider cannot hang the panel forever.
+    func testBoundProviderDeadlineTimesOutAStuckProvider() async {
+        final class StuckProvider: PaletteProvider, @unchecked Sendable {
+            let descriptor = ProviderDescriptor(id: "stuck", name: "stuck", trigger: "stuck", isGlobal: false)
+
+            func search(_ request: SearchRequest) async throws -> [PaletteItem] {
+                try await Task.sleep(nanoseconds: 5_000_000_000)
+                return [PaletteItem(id: "stuck:1", title: "Stuck", providerID: "stuck")]
+            }
+        }
+
+        let registry = ProviderRegistry(
+            providers: [StuckProvider()],
+            prefix: "/",
+            boundDeadline: .milliseconds(100)
+        )
+        let started = Date()
+        let result = await registry.search(raw: "/stuck query")
+        let elapsed = Date().timeIntervalSince(started)
+
+        XCTAssertLessThan(elapsed, 0.9)
+        XCTAssertTrue(result.items.isEmpty)
+        XCTAssertTrue(
+            result.diagnostics.contains { $0.level == .warning && $0.message.contains("did not answer") },
+            "a timed-out bound provider must be visible: \(result.diagnostics)"
+        )
+    }
+
     // MARK: - Scratchpad saves
 
     func testScratchpadSaveFailureIsReportedWithItsReason() {

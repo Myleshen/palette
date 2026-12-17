@@ -28,6 +28,9 @@ command.
 | `PerformanceTests` | hard budgets for theme menu open, warm catalog, 5k clipboard snapshot, cached `/neo`, and theme apply file generation |
 | `ThemeApplyIntegrationTests` | Apply/uncheck/Revert against a sandbox HOME with real kitty, Ghostty, zellij, Neovim, fish and Starship configs, the `palette.json` handoff (`source`, `theme_id`) and one managed block per file after a second apply |
 | `WallpaperApplyIntegrationTests` | a sandbox desktop picture runs the real pywal extraction, rewrites `palette.json` to `source = "wallpaper"`, and a repeat apply rewrites the same palette and one include |
+| `LaunchHangsTests` | launch maintenance waits for first search, prompt paths avoid `runModal`, login-item path parsing |
+| `FeedbackTests` | pastes, openings, provider failure and deadline including 24 blocking providers and bound `/trigger` timeouts |
+| `ProcessRunnerTests` | environment, process-group cleanup, large stdout draining and timeout |
 | `ControllerIntegrationTests` | the real `SearchController`/`AskWindowController`: hide resets the query and selection, terminal/scratchpad/preview replace each other, and opening Ask leaves the panel's draft alone |
 | `CheatsheetTests` | extension filter and previews, setup/empty rows, and a `[cheatsheets] folders` entry written to `config.toml` reaching the provider through `ConfigLoader` |
 | `PaletteMenuTests` | menu row rules, separator/disabled skipping, search/filter, and the rows the real `paletteMenuPickerItems` builder makes |
