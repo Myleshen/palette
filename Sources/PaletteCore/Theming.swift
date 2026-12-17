@@ -883,7 +883,7 @@ public enum WallpaperPalette {
         let elevated = background.mixed(with: foreground, amount: 0.12)
         let border = readable(background.mixed(with: foreground, amount: 0.24), on: background, minimum: 1.8)
         let muted = readable(foreground.mixed(with: background, amount: 0.32), on: background, minimum: 3)
-        let selectionBackground = elevated
+        let selectionBackground = selectionBackground(from: elevated, toward: foreground, on: background)
         let selectionForeground = readable(foreground, on: selectionBackground, minimum: 4.5)
         let cursorText = readable(bestText(on: accent), on: accent, minimum: 4.5)
 
@@ -902,6 +902,19 @@ public enum WallpaperPalette {
             muted: hex(muted),
             ansi: PalettePalette.distinctANSI(scheme, background: background).map(hex)
         )
+    }
+
+    /// Lifts the selection band from elevated toward the foreground just far
+    /// enough to separate it from the body background.
+    private static func selectionBackground(from elevated: RGBA, toward foreground: RGBA, on background: RGBA) -> RGBA {
+        let floor = ThemeContrastThresholds.selectionBackground
+        guard elevated.contrast(with: background) < floor else { return elevated }
+        var value = elevated
+        for _ in 0..<24 {
+            value = value.mixed(with: foreground, amount: 0.08)
+            if value.contrast(with: background) >= floor { return value }
+        }
+        return foreground
     }
 
     /// Most saturated colour in slots 1...14 that stands off the background.

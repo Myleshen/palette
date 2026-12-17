@@ -9,6 +9,9 @@ public enum ThemeContrastThresholds {
     public static let muted = 4.5
     public static let accent = 4.5
     public static let accentFg = 4.5
+    /// The selection band itself has to separate from the body background,
+    /// not only its text from the band.
+    public static let selectionBackground = 2.0
     public static let selection = 4.5
     public static let badge = 4.5
     public static let selectedRow = 4.5
@@ -64,6 +67,10 @@ public enum ThemeContrastRepair {
                minimum: ThemeContrastThresholds.accent, theme: name, report: &report)
         adjust(&theme.palette.accentFg, field: "accent_fg", backgrounds: [theme.palette.accent],
                minimum: ThemeContrastThresholds.accentFg, theme: name, report: &report)
+        // Repair the band against the body first, then its text against the
+        // repaired band, so the pair stays coherent.
+        adjust(&theme.palette.selectionBg, field: "selection_bg", backgrounds: [bg],
+               minimum: ThemeContrastThresholds.selectionBackground, theme: name, report: &report)
         adjust(&theme.palette.selectionFg, field: "selection_fg", backgrounds: [theme.palette.selectionBg],
                minimum: ThemeContrastThresholds.selection, theme: name, report: &report)
         adjust(&theme.palette.badgeFg, field: "badge_fg", backgrounds: [theme.palette.badgeBg],

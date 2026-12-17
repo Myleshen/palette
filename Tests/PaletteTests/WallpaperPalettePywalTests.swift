@@ -166,6 +166,28 @@ final class WallpaperPalettePywalTests: XCTestCase {
         XCTAssertEqual(impossibleContrast.ansi, plain.ansi)
     }
 
+    /// A wallpaper selection band separates from the background on both
+    /// appearances, and its text stays readable on the band.
+    func testSelectionPairClearsContrastFloors() throws {
+        let data = pixels(fixture)
+        for appearance in ["dark", "light"] {
+            let palette = try XCTUnwrap(WallpaperPalette.extract(pixels: data, appearance: appearance))
+            let background = try XCTUnwrap(RGBA(hex: palette.background))
+            let selectionBackground = try XCTUnwrap(RGBA(hex: palette.selectionBackground))
+            let selectionForeground = try XCTUnwrap(RGBA(hex: palette.selectionForeground))
+            XCTAssertGreaterThanOrEqual(
+                selectionBackground.contrast(with: background),
+                ThemeContrastThresholds.selectionBackground - 0.000_001,
+                appearance
+            )
+            XCTAssertGreaterThanOrEqual(
+                selectionForeground.contrast(with: selectionBackground),
+                ThemeContrastThresholds.selection - 0.000_001,
+                appearance
+            )
+        }
+    }
+
     func testGreyscaleImageStillProducesAReadablePalette() throws {
         let grey = RGBA(hex: "#404040")!
         let data = WallpaperPixels(width: 16, height: 16, pixels: Array(repeating: grey, count: 256))

@@ -172,6 +172,10 @@ final class ThemeCatalogueTests: XCTestCase {
                 ThemeContrastThresholds.accentFg, "\(id) accent text"
             )
             XCTAssertGreaterThanOrEqual(
+                try ratio(palette.selectionBg, palette.bg),
+                ThemeContrastThresholds.selectionBackground, "\(id) selection band"
+            )
+            XCTAssertGreaterThanOrEqual(
                 try ratio(palette.selectionFg, palette.selectionBg),
                 ThemeContrastThresholds.selection, "\(id) selection"
             )
@@ -219,6 +223,10 @@ final class ThemeCatalogueTests: XCTestCase {
             XCTAssertLessThanOrEqual(surface, 12, "\(id) surface vs bg")
 
             XCTAssertGreaterThanOrEqual(deltaE(p.selectionFg, p.selectionBg), 12, "\(id) selection fg vs bg")
+            XCTAssertGreaterThanOrEqual(
+                try ratio(p.selectionBg, p.bg),
+                ThemeContrastThresholds.selectionBackground, "\(id) selection bg vs bg"
+            )
             XCTAssertGreaterThanOrEqual(try ratio(p.selectionFg, p.selectionBg), 4.5, "\(id) selection contrast")
         }
     }
