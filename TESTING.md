@@ -35,6 +35,7 @@ command.
 | `ThemeFormatTests`, `ThemeIDTests` | per-format generated syntax (Lua/KDL/TOML/XML headers), display-name → id resolution and migration |
 | `ThemingIncludesTests`, `ThemingReloadTests`, `ThemingTests` | marker blocks per format, created-file removal, backup/Revert, per-target reload truth, palette extraction |
 | `AnnotationInteractionTests` | pointer hit-test, delete selected, one-step move undo, crop clamping |
+| `CaptureDisplayChooserTests` | pointer-display default and fallback, single-display skip, screenshot `-D` arguments per mode, chooser highlight wrapping, cancel without capture, recording pointer default |
 
 ## Provider conformance harness
 
@@ -102,6 +103,15 @@ resign-key auto-hide is ignored so clicking elsewhere cannot break a flow.
 Typing and `key=` steps call the controller directly, so they need no key
 window. The app logs `Script mode: … shown without activation` for every quiet
 presentation, and `assert=appActive=false` proves it from inside the app.
+
+Capture display chooser steps: `capture_displays=<count|name@WxH|name@WxH|…>`
+overrides the enumerated displays for the run (a count makes that many fake
+displays, a `|`-separated list gives names and optional sizes); `shot` opens
+the chooser when the list has more than one display; `capture_chooser_select=<displayIndex>`
+moves the highlight, `capture_chooser_snapshot=<path>` writes its content view,
+`capture_chooser_confirm` is Return, and `capture_chooser_cancel` is Escape.
+`key=` also routes arrows, Tab, Return and Escape to an open chooser. The dump
+exposes `captureChooserOpen` and `captureChooserSelection`.
 
 Other hooks: `PALETTE_QUERY`, `PALETTE_SHOW_ON_LAUNCH`,
 `PALETTE_SNAPSHOT`, `PALETTE_SNAPSHOT_DELAY`, `PALETTE_EXIT_AFTER_SNAPSHOT`,
@@ -182,6 +192,7 @@ controller and file state instead of a screenshot.
 | `panel-geometry-capture` | the real `NSPanel` is at the configured size inside the active screen's visible frame (`panelGeometryOK`), and a capture request that CI cannot grant TCC for leaves it visible |
 | `quit-intercepted` | with the panel open, a terminate request (⌘Q) hides it instead of quitting; reaching `dump`/`exit` proves the process survived |
 | `cold-launch-script` | a cold launch with nothing but an isolated home accepts the script grammar and writes a parseable dump |
+| `capture-display-chooser` | with a faked two-display list, `shot` opens the non-activating chooser, select moves the highlight to display 2, its content view snapshots, and cancel closes it without a capture |
 | `no-surviving-children` | quitting reaps the PTY child the embedded terminal started (a `sleep 4242` launched into the panel) instead of orphaning it |
 
 The capture flow asserts panel visibility only: a real capture needs Screen
