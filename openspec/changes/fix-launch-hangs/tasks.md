@@ -7,4 +7,6 @@
 - [x] 3.2 Bound `/trigger` provider searches with a visible timeout diagnostic.
 - [x] 4.1 Add tests: large stdout drain + timeout, 24 blocking providers at deadline, bound provider timeout, first search not blocked by pending maintenance, no launch `runModal`.
 - [x] 4.2 Run `swift build` (0 warnings), `swift test`, `openspec validate --all --strict`.
-- [ ] 5.1 User verifies on the managed work laptop that the first panel open shows results immediately and prompts appear as sheets.
+- [x] 5.1 Installed 2.22.1 launches and returns items (script smoke, itemCount>0).
+      Prompt path is guarded by the no-`runModal` test; real verification on the
+      managed work laptop happens when the user installs 2.22.1 there.

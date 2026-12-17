@@ -1,5 +1,32 @@
 # Changelog
 
+## 2.22.1 — 2026-12-17
+
+### Fixed
+
+- **Palette no longer opens with no results.** Launch prompts (missing tools,
+  home indexing) are queued and shown on the panel without a modal loop
+  blocking search; login-item reconciliation and `lsregister` run off the main
+  thread with a bounded, concurrently-drained `sfltool`; launch database
+  maintenance waits for the first search; provider deadlines no longer depend
+  on the cooperative pool; and bound `/trigger` searches have a deadline.
+- **Selection is visible in every palette.** Selection background now has at
+  least 2:1 contrast against the background (wallpaper palettes and bundled
+  themes, repaired on load), with text still at 4.5:1; fish search matches use
+  the selection pair; 86 curated themes were repaired.
+- **Screen recording preview is immediate.** MP4 is produced by a passthrough
+  remux (tens of milliseconds instead of seconds of re-encoding, with the old
+  `avconvert` path kept as fallback); the preview opens on the `.mov` as soon
+  as recording stops and swaps to the mp4 when ready; the stop poll is 25 ms.
+  Copy Path in the recording preview now shows the same in-window toast and
+  closes the window like the screenshot preview.
+
+### Changed
+
+- CI skips the app-level end-to-end job for docs-only pull requests; every
+  other change still runs the full suite, and the release workflow keeps its
+  own check and tests.
+
 ## 2.22.0 — 2026-12-17
 
 ### Added
