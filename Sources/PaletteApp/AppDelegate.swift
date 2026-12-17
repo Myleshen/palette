@@ -117,6 +117,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     private var recordingDevices: RecordingDeviceSnapshot?
     private var recordingDevicesTask: Task<Void, Never>?
+    private let regionSelector = RegionSelectorController()
+    private let recordingBoundaryCoordinator = RecordingBoundaryCoordinator()
+    private let recordingBoundaryOverlay = RecordingBoundaryOverlay()
     private var lastCaptureURL: URL?
     private var lastRecordingURL: URL?
     private var lastScreenshotURL: URL?
@@ -400,8 +403,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         captureService.onStatus = { [weak self] message in
             self?.captureFeedback(message)
         }
+        recordingBoundaryCoordinator.present = { [weak self] options in
+            guard let self else { return }
+            if let options {
+                self.recordingBoundaryOverlay.show(options: options)
+            } else {
+                self.recordingBoundaryOverlay.hide()
+            }
+        }
         captureService.onFailure = { [weak self] message in
             guard let self else { return }
+            self.recordingBoundaryCoordinator.failed()
             self.captureService.annotateNextCapture = false
             self.statusPanel?.refreshSoon()
             self.captureFeedback(message)
@@ -422,6 +434,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         captureService.onRecordingStopped = { [weak self] stopped in
             guard let self else { return }
+            self.recordingBoundaryCoordinator.stopped()
             self.rememberCapture(stopped.url, recording: true)
             guard self.configuration.capture.previewRecording else { return }
             self.openMediaPreview(stopped.url, conversionPending: stopped.conversionPending)
@@ -715,8 +728,92 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.writeSnapshot(to: value)
                 } else if let value = step.dropPrefix("probe=") {
                     self.scriptProbeResult = self.probeShortcut(value)
-                } else if step == "record_options" {
+                } else if step == "record_options" || step == "recording_options" {
                     self.presentRecordingOptions()
+                } else if let value = step.dropPrefix("recording_area=") {
+                    guard let panel = self.recordingOptionsPanel else {
+                        self.recordScriptFailure("recording_area: options panel is not open")
+                        continue
+                    }
+                    switch value.lowercased() {
+                    case "screen", "full": panel.scriptSetTarget(.screen)
+                    case "display": panel.scriptSetTarget(.display)
+                    case "selection", "region": panel.scriptSetTarget(.region)
+                    default: self.recordScriptFailure("recording_area: unknown area '\(value)'")
+                    }
+                } else if let value = step.dropPrefix("recording_display=") {
+                    if let panel = self.recordingOptionsPanel, let display = Int(value) {
+                        panel.scriptSetDisplay(display)
+                    } else {
+                        self.recordScriptFailure("recording_display: options panel is not open")
+                    }
+                } else if let value = step.dropPrefix("recording_region=") {
+                    if let panel = self.recordingOptionsPanel {
+                        panel.scriptSetRegion(value)
+                    } else {
+                        self.recordScriptFailure("recording_region: options panel is not open")
+                    }
+                } else if let value = step.dropPrefix("recording_options_snapshot=") {
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    if let view = self.recordingOptionsPanel?.snapshotView {
+                        view.layoutSubtreeIfNeeded()
+                        self.write(view: view, to: value)
+                    } else {
+                        self.recordScriptFailure("recording_options_snapshot: options panel is not open")
+                    }
+                } else if step == "region_selector" {
+                    self.regionSelector.showScripted(
+                        existing: self.recordingOptionsPanel?.scriptOptions.parsedRegion
+                    )
+                } else if let value = step.dropPrefix("region_selector_drag=") {
+                    let numbers = value.split(separator: ",").compactMap { Double($0) }
+                    if numbers.count == 4 {
+                        self.regionSelector.scriptDrag(
+                            from: CGPoint(x: numbers[0], y: numbers[1]),
+                            to: CGPoint(x: numbers[2], y: numbers[3])
+                        )
+                    } else {
+                        self.recordScriptFailure("region_selector_drag: expected x1,y1,x2,y2")
+                    }
+                } else if let value = step.dropPrefix("region_selector_snapshot=") {
+                    if let view = self.regionSelector.snapshotView {
+                        view.layoutSubtreeIfNeeded()
+                        self.write(view: view, to: value)
+                    } else {
+                        self.recordScriptFailure("region_selector_snapshot: selector is not open")
+                    }
+                } else if step == "region_selector_confirm" {
+                    if let region = self.regionSelector.scriptedRegion, let panel = self.recordingOptionsPanel {
+                        panel.scriptSetRegion(region.formatted)
+                    } else {
+                        self.recordScriptFailure("region_selector_confirm: no selection")
+                    }
+                    self.regionSelector.scriptCancel()
+                } else if step == "region_selector_cancel" {
+                    self.regionSelector.scriptCancel()
+                } else if let value = step.dropPrefix("recording_boundary_snapshot=") {
+                    let options = self.recordingOptionsPanel?.scriptOptions
+                        ?? RecordingOptions(capture: self.captureService.config)
+                    let screens = NSScreen.screens.map { screen in
+                        BoundaryScreen(
+                            frame: screen.frame,
+                            displayID: (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?
+                                .uint32Value
+                        )
+                    }
+                    let mainHeight = CGDisplayBounds(CGMainDisplayID()).height
+                    let views = self.recordingBoundaryOverlay.scriptViews(
+                        options: options,
+                        screens: screens,
+                        mainDisplayHeight: mainHeight,
+                        selectedDisplayID: screens.first?.displayID
+                    )
+                    if let view = views.first {
+                        view.layoutSubtreeIfNeeded()
+                        self.write(view: view, to: value)
+                    } else {
+                        self.recordScriptFailure("recording_boundary_snapshot: no boundary for target")
+                    }
                 } else if let value = step.dropPrefix("capture_displays=") {
                     if value.isEmpty {
                         self.scriptCaptureDisplays = nil
@@ -1510,6 +1607,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        // Hide the boundary first so it can never linger after the recorder.
+        recordingBoundaryCoordinator.quit()
+        recordingBoundaryOverlay.hide()
         // A raw screencapture child outlives us unless we stop it here; SIGINT
         // lets it finalise the file before the app disappears.
         captureService.stopRecordingOnQuit()
@@ -2211,6 +2311,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.captureFeedback("Recording cancelled")
             }
         )
+        controller.chooseRegion = { [weak self] existing in
+            guard let self else { return nil }
+            return await self.regionSelector.select(existing: existing)
+        }
         recordingOptionsPanel = controller
         // The launcher shares the screen with whatever is about to be recorded.
         panel?.hide(activatePrevious: false)
@@ -2262,6 +2366,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try? await Task.sleep(nanoseconds: 200_000_000)
             do {
                 try self.captureService.startRecording()
+                self.recordingBoundaryCoordinator.started(options)
             } catch {
                 Log.shared.error("Recording failed: \(error.localizedDescription)", source: "capture")
                 self.captureFeedback("Recording failed: \(error.localizedDescription)")
@@ -2284,6 +2389,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             do {
                 _ = try await self.captureService.stopRecording()
             } catch {
+                self.recordingBoundaryCoordinator.stopped()
                 Log.shared.error("Recording failed: \(error.localizedDescription)", source: "capture")
                 self.captureFeedback("Recording failed: \(error.localizedDescription)")
             }

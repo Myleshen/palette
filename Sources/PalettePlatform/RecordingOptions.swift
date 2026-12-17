@@ -40,6 +40,19 @@ public struct RecordingOptions: Equatable, Sendable {
         self.region = region
     }
 
+    public var parsedRegion: CaptureRegion? {
+        CaptureRegion.parse(region)
+    }
+
+    /// Selection cannot start until a valid area has been chosen.
+    public var canRecord: Bool {
+        target != .region || parsedRegion != nil
+    }
+
+    public var recordDisabledReason: String? {
+        target == .region && parsedRegion == nil ? "Choose an area to record" : nil
+    }
+
     public func apply(to capture: inout CaptureConfig) {
         capture.recordingAudio = audio
         capture.recordingMicrophone = microphone
