@@ -103,6 +103,34 @@ final class ThemingReloadTests: XCTestCase {
         XCTAssertTrue(message.contains("Neovide keeps the old colours"))
     }
 
+    func testAllowedSessionsKeepsEverySessionWithoutTheTestOverride() {
+        let names = ["Palette", "Work", "palette-testing-local"]
+        XCTAssertEqual(
+            ZellijThemeReload.allowedSessions(names, environment: [:]),
+            names,
+            "the shipping path still switches every running session"
+        )
+        XCTAssertEqual(
+            ZellijThemeReload.allowedSessions(
+                names,
+                environment: ["PALETTE_ZELLIJ_SESSIONS": "palette-testing-local"]
+            ),
+            ["palette-testing-local"],
+            "the live harness allowlist must never touch the user's sessions"
+        )
+        XCTAssertEqual(
+            ZellijThemeReload.allowedSessions(
+                names,
+                environment: ["PALETTE_ZELLIJ_SESSIONS": "palette-testing-local, Work"]
+            ),
+            ["Work", "palette-testing-local"]
+        )
+        XCTAssertEqual(
+            ZellijThemeReload.allowedSessions(names, environment: ["PALETTE_ZELLIJ_SESSIONS": ""]),
+            []
+        )
+    }
+
     // MARK: - Remote control with a real executable
 
     func testNoSocketIsReportedAsARestartWithoutSendingACommand() async throws {

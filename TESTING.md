@@ -77,7 +77,10 @@ Supported steps: `show`, `hide`, `toggle`, `actions`, `settings`, `exit`,
 `chatopen=<index>`, `ask_cancel`, `asktoggle`, `askclose`,
 `palette_menu=<probe|picker|engine_browser>`, `palettemenu_probe`,
 `wait=<seconds>`, `dump=<path>`, `assert=<cond>`,
-`wait_until=<cond>[;timeout=<s>]`, and
+`wait_until=<cond>[;timeout=<s>]`, `wait_file=<path>[;timeout=<s>]`,
+`theming_wallpaper=<faithful|vivid>[@<fixture>]`,
+`live_capture_screen=<path>`,
+`live_capture_window=<owner|pid:N|pidfile:<pid-path>>|<title>|<path>`, and
 `key=<token>` where token is `up`, `down`, `enter`, `esc`, `tab`, `space`,
 `comma`, `k`, `r`, `w`, `1`…`9`, optionally prefixed with `cmd+`, `opt+`, or
 `shift+` (for example `key=cmd+k`). `snapshot` writes the panel content without
@@ -220,6 +223,127 @@ Three steps make a script verifiable: `dump=<path>` writes the observable
 state as JSON, `assert=<condition>` records a failure when the condition is
 false, and `wait_until=<condition>;timeout=<seconds>` polls until it holds
 (5 s default). Any failure makes the process exit non-zero.
+
+## Live verification harness (local-only)
+
+```sh
+make e2e-live     # Scripts/e2e-live.sh; builds build/Palette.app if stale
+```
+
+This is the offline, opt-in companion to `make e2e` for this Mac's real GUI
+apps. One scripted Palette launch applies two themes, wallpaper Faithful and
+wallpaper Vivid in sequence while real kitty, Neovim/Neovide, fish/Starship and
+a dedicated zellij session are running. It is not part of CI.
+
+Prerequisites: macOS arm64 with Homebrew `zellij`, `kitty`, `neovide`, `nvim`,
+`fish`, `starship` in `/opt/homebrew/bin`, plus the Swift toolchain for the
+small checker. Screen Recording permission is optional: Palette is launched
+through LaunchServices (`open -n --stdout … --stderr …`), so its own
+`screencapture` child is attributed to Palette. A plain shell `screencapture`
+stays denied; the harness never uses it. When the build's Screen Recording
+grant is not effective, `screencapture` can return an all-black frame (or the
+hook writes `.tcc-blocked` when preflight denies it); the checker detects the
+blank frame and the harness reports an explicit
+`SKIP pixels.capture — TCC-BLOCKED` while still verifying the palette files,
+contrast contracts and live application state. (On this Mac the installed
+`/Applications/Palette.app` has the screen grant, while a fresh worktree build
+launched via `open` returns black frames, so the pixel step reports TCC-BLOCKED
+and the deterministic checks carry the run.)
+
+Everything is sandboxed under `${TMPDIR}/palette-e2e-live` (override with
+`PALETTE_E2E_LIVE_DIR`): `home/.config/palette` (config + generated theme +
+managed includes for kitty, Ghostty, zellij, nvim, fish, zsh and Starship),
+sandbox `tmp/` for the kitty listener, state/cache/support, and a stable
+`run/` for the persistent Neovim socket. Real user configs are hashed before
+and after and the user's zellij sessions (`Palette`, `Work`, `Scratchpad`, …)
+are listed before and after to prove they were untouched. Palette's zellij
+child is wrapped to use the real HOME/TMPDIR, and runtime theme switching is
+restricted with `PALETTE_ZELLIJ_SESSIONS=palette-testing-local`; unset, the
+shipping behaviour still switches every running session.
+
+### The persistent session: `palette-testing-local`
+
+The harness creates/reuses one zellij session named `palette-testing-local`
+inside the shared zellij server space so `zellij ls` shows it normally. Its tab
+`live` holds a fish + Starship prompt pane and a Neovim pane loading
+`Tests/Fixtures/e2e-live/test_buffer.c` with syntax highlighting, a Visual-Line
+selection and error/warning diagnostics; zellij's Bars serve as the tab/bar.
+Neovim listens on `run/nvim-zj.sock`. Each run opens a fresh sandbox kitty
+window that attaches to the session (and resolves its own managed listener in
+the sandbox `tmp/`), plus a sandbox Neovide window; both are closed at the end
+while the zellij session persists for the next run. If the session is unhealthy
+(missing socket or listener) only `palette-testing-local` is recreated.
+
+Reset the harness completely:
+
+```sh
+zellij delete-session --force palette-testing-local
+rm -rf "${TMPDIR:-/tmp/}palette-e2e-live"
+```
+
+### What it checks
+
+- **Palette files & includes**: `palette.json`, `kitty.conf`, `nvim.lua`,
+  `fish.fish`, `zellij.kdl`, `starship-theme.toml` (and snippet) agree on the
+  applied palette; each sandbox config has one managed block; `palette.json`
+  records source/theme/variant correctly.
+- **Contrast contract**: selection background vs body background ≥ 2.0:1,
+  selection foreground vs band ≥ 4.5:1, body text ≥ 4.5:1, curated/Vivid ANSI
+  slots clear the readability floor and ≥ 10 of 14 normal/bright slots are
+  distinct.
+- **Live apps**: Neovim highlights queried over `--listen` (`Normal`, `Visual`,
+  `VisualNOS`, `Comment`, `String`, `Number`, `Keyword`, `Type`, `Function`,
+  `DiagnosticError`, `DiagnosticWarn`), kitty `@ get-colors`, fish sourced
+  colour variables with `STARSHIP_CONFIG`, Starship's own `module character`
+  truecolor, and the zellij prompt/session.
+- **Live reload**: a second theme is applied while the same Neovim/Neovide,
+  kitty and fish processes stay alive; PIDs are compared and the live states
+  must match the new palette.
+- **Wallpaper Vivid**: fixture Faithful then Vivid; `palette.json` records the
+  variant; Vivid is compared against Faithful for higher mean saturation,
+  contrast not lower than Faithful, ≥ 4.4:1 ANSI contrast, ≥ 10 distinct
+  slots, dark background and no pastel-white washout. No exact hex set is
+  pinned.
+- **Real window pixels** (when Screen Recording is effective): the harness
+  takes full-screen captures through Palette's own `screencapture -x` child at
+  the key phases and the checker crops each launched window's bounds by PID,
+  sampling the dominant background, presence of the selection band and its
+  measured contrast, syntax colours, and Vivid washout. On this macOS build a
+  worktree bundle without an effective grant gets an all-black frame from
+  `-x` (while `-l<windowid>` and `-R<x,y,w,h>` are refused); the checker
+  detects the blank frames and the harness reports TCC-BLOCKED instead of
+  false failures. `live_capture_window` remains available and tries window
+  mode before a rect fallback.
+- **Provider smoke matrix**: `Scripts/e2e-live/providers.sh` drives queries in
+  the same Palette launch and checks dumps for apps, files/edit, clip route,
+  emoji, calc, atlas, theme, bookmarks, cheatsheets, web, port and zj.
+  `/gh` is skipped (auth/network) and `prts` is skipped (no such trigger in
+  this tree; `/port` is checked instead).
+
+Each check prints `PASS`, `FAIL`, or `SKIP`; the run ends with counts and exits
+non-zero on any failure. The run directory is a temp dir deleted on exit
+(`E2E_LIVE_KEEP=1` keeps it for debugging).
+
+### Live-harness script hooks
+
+These test-only hooks are added to `PALETTE_SCRIPT` (inert outside script
+mode):
+
+- `wait_file=<path>[;timeout=<s>]` waits until the harness creates a sync file
+  (default 120 s) and records a failure on timeout.
+- `theming_wallpaper=<faithful|vivid>[@<fixture path>]` applies the wallpaper
+  variant through the palette engine, optionally overriding the wallpaper
+  picture with a fixture (no desktop-picture change).
+- `live_capture_screen=<path>` runs Palette's `/usr/sbin/screencapture -x`.
+- `live_capture_window=<owner|pid:N|pidfile:<path>>|<title>|<path>` captures
+  the first matching on-screen window; `pidfile:` reads the PID the harness
+  wrote, and window-id capture falls back to a screen rectangle. The live
+  harness itself captures the screen and crops by PID because window/rect
+  capture is refused on this macOS build even with Screen Recording granted.
+- If Screen Recording is denied, the capture hooks write `<path>.tcc-blocked`,
+  log a warning and do not fail the script.
+- `PALETTE_ZELLIJ_SESSIONS=<comma-separated names>` restricts zellij's runtime
+  theme switch to those sessions (unset keeps switching all sessions).
 
 ## Performance budgets
 
