@@ -1,7 +1,12 @@
 import AppKit
+import Combine
 import PaletteCore
 import PalettePlatform
 import SwiftUI
+
+private func recordingOptionsHeight(for target: RecordingOptions.Target) -> CGFloat {
+    target == .display ? 430 : 300
+}
 
 /// The state the options panel edits. A class so SwiftUI pickers mutate one
 /// copy that the controller reads back on Record.
@@ -34,6 +39,7 @@ final class RecordingOptionsPanelController: NSWindowController, NSWindowDelegat
     var onRecord: ((RecordingOptions) -> Void)?
     var onCancel: (() -> Void)?
     private var finished = false
+    private var targetCancellable: AnyCancellable?
 
     init(
         options: RecordingOptions,
@@ -53,8 +59,9 @@ final class RecordingOptionsPanelController: NSWindowController, NSWindowDelegat
         self.onRecord = onRecord
         self.onCancel = onCancel
         let theme = themeManager.theme
+        let height = recordingOptionsHeight(for: options.target)
         let window = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 300),
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: height),
             styleMask: [.titled, .closable, .utilityWindow],
             backing: .buffered,
             defer: false
@@ -83,10 +90,26 @@ final class RecordingOptionsPanelController: NSWindowController, NSWindowDelegat
             cancel: { [weak self] in self?.cancel() }
         ))
         window.center()
+        targetCancellable = model.$options
+            .map(\.target)
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] target in
+                self?.resize(for: target)
+            }
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    private func resize(for target: RecordingOptions.Target) {
+        guard let window else { return }
+        let height = recordingOptionsHeight(for: target)
+        guard abs(window.frame.height - height) > 0.5 else { return }
+        let frame = window.frame
+        let origin = NSPoint(x: frame.minX, y: frame.maxY - height)
+        window.setFrame(NSRect(origin: origin, size: NSSize(width: frame.width, height: height)), display: true)
     }
 
     func show() {
@@ -149,15 +172,17 @@ private struct RecordingOptionsView: View {
         return choices
     }
 
-    private var displayChoices: [PaletteMenuChoice<Int>] {
-        var choices = model.displays.map { PaletteMenuChoice(value: $0.index, label: $0.label) }
-        if !model.displays.contains(where: { $0.index == model.options.display }) {
-            choices.append(PaletteMenuChoice(
-                value: model.options.display,
-                label: "Display \(model.options.display) (missing)"
+    private var displayEntries: [CaptureDisplay] {
+        var entries = model.displays
+        if !entries.contains(where: { $0.index == model.options.display }) {
+            entries.append(CaptureDisplay(
+                index: model.options.display,
+                name: "Display \(model.options.display) (missing)",
+                width: 0,
+                height: 0
             ))
         }
-        return choices
+        return entries
     }
 
     var body: some View {
@@ -210,15 +235,21 @@ private struct RecordingOptionsView: View {
             }
 
             if model.options.target == .display {
-                HStack {
+                VStack(alignment: .leading, spacing: 6) {
                     Text("Display")
-                    Spacer()
-                    PaletteMenuPicker(
-                        selection: $model.options.display,
-                        choices: displayChoices,
-                        theme: theme
-                    )
-                    .frame(width: 220)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(displayEntries) { display in
+                                RecordingDisplayCard(
+                                    display: display,
+                                    selected: display.index == model.options.display,
+                                    theme: theme,
+                                    action: { model.options.display = display.index }
+                                )
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
                 }
             }
 
@@ -246,7 +277,11 @@ private struct RecordingOptionsView: View {
         .font(.system(size: 12))
         .foregroundStyle(theme.color(theme.palette.fg))
         .padding(16)
-        .frame(width: 420, height: 300, alignment: .topLeading)
+        .frame(
+            width: 420,
+            height: recordingOptionsHeight(for: model.options.target),
+            alignment: .topLeading
+        )
         .background(theme.color(theme.palette.bg))
         .accessibilityIdentifier("recording-options")
     }
@@ -260,6 +295,78 @@ private struct RecordingOptionsView: View {
         case .region:
             let region = model.options.region.trimmingCharacters(in: .whitespaces)
             return region.isEmpty ? "selection" : "selection \(region)"
+        }
+    }
+}
+
+private struct RecordingDisplayCard: View {
+    let display: CaptureDisplay
+    let selected: Bool
+    let theme: Theme
+    let action: () -> Void
+
+    private var primary: Color {
+        theme.color(selected ? theme.palette.selectionFg : theme.palette.fg)
+    }
+
+    private var secondary: Color {
+        theme.color(selected ? theme.palette.selectionFg : theme.palette.fgMuted)
+    }
+
+    private var fill: Color {
+        selected
+            ? theme.color(theme.palette.selectionBg)
+            : theme.color(theme.palette.elevated).opacity(0.35)
+    }
+
+    private var stroke: Color {
+        selected ? theme.color(theme.palette.accent) : theme.color(theme.palette.border)
+    }
+
+    var body: some View {
+        cardContent
+            .padding(8)
+            .frame(width: 180, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(fill))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(stroke, lineWidth: selected ? 2 : 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .onTapGesture(perform: action)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(display.name))
+            .accessibilityValue(Text(selected ? "Selected" : ""))
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { action() }
+    }
+
+    private var cardContent: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            DisplayThumbnailView(
+                display: display,
+                theme: theme,
+                highlighted: selected,
+                width: 160,
+                height: 90
+            )
+            HStack(spacing: 4) {
+                Text(display.name)
+                    .font(theme.font(size: 12, weight: .semibold))
+                    .foregroundStyle(primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(primary)
+                }
+            }
+            Text(display.width > 0 ? "\(display.width) × \(display.height)" : "Not connected")
+                .font(.system(size: 10))
+                .foregroundStyle(secondary)
+                .lineLimit(1)
         }
     }
 }

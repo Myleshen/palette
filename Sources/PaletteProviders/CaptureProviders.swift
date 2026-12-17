@@ -19,17 +19,20 @@ public final class ShotProvider: PaletteProvider, @unchecked Sendable {
     private let bridge: HostBridge
     private let lastScreenshot: @MainActor () -> URL?
     private let beforeCapture: @MainActor () -> Void
+    private let chooseDisplay: @MainActor () async -> CaptureDisplayPlan
 
     public init(
         service: CaptureService,
         bridge: HostBridge,
         lastScreenshot: @escaping @MainActor () -> URL?,
-        beforeCapture: @escaping @MainActor () -> Void
+        beforeCapture: @escaping @MainActor () -> Void,
+        chooseDisplay: @escaping @MainActor () async -> CaptureDisplayPlan
     ) {
         self.service = service
         self.bridge = bridge
         self.lastScreenshot = lastScreenshot
         self.beforeCapture = beforeCapture
+        self.chooseDisplay = chooseDisplay
     }
 
     public func search(_ request: SearchRequest) async throws -> [PaletteItem] {
@@ -77,7 +80,12 @@ public final class ShotProvider: PaletteProvider, @unchecked Sendable {
         if hide { await beforeCapture() }
         // Give the panel a beat to leave the screen before capturing.
         try? await Task.sleep(nanoseconds: 180_000_000)
-        _ = try await service.screenshot(mode)
+        let plan = await chooseDisplay()
+        guard case .capture(let display) = plan else {
+            await bridge.notify("Screenshot cancelled")
+            return
+        }
+        _ = try await service.screenshot(mode, display: display)
     }
 
     private func readLastScreenshot(openLink: Bool) async {

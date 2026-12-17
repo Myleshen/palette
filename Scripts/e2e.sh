@@ -170,6 +170,12 @@ run_flow cold-launch-script \
   'show; wait=0.7; query=session; wait=0.5; dump=%DIR%/state.json; exit' \
   '%DIR%/state.json' check_dump
 
+# With a faked two-display list, shot opens the non-activating chooser, the
+# highlight can move, its content view snapshots, and Escape closes it cleanly.
+run_flow capture-display-chooser \
+  'capture_displays=2; shot; wait_until=captureChooserOpen=true;timeout=5; wait=0.4; assert=captureChooserSelection>0; capture_chooser_select=2; assert=captureChooserSelection=2; capture_chooser_snapshot=%DIR%/chooser.png; capture_chooser_cancel; wait=0.3; assert=captureChooserOpen=false; exit' \
+  '%DIR%/chooser.png'
+
 if [ "$failed" -ne 0 ]; then
   echo "e2e failed"
   exit 1

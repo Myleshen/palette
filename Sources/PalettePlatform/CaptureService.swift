@@ -255,7 +255,36 @@ public final class CaptureService {
 
     // MARK: - Screenshots
 
-    public func screenshot(_ mode: CaptureMode) async throws -> CaptureResult {
+    /// The exact `screencapture` arguments for a screenshot. Pure so the
+    /// display flag is testable without running a capture.
+    public nonisolated static func screenshotArguments(
+        mode: CaptureMode,
+        display: Int? = nil,
+        format: String = "png",
+        captureCursor: Bool = false,
+        delay: Double = 0,
+        path: String
+    ) -> [String] {
+        var arguments = ["-x"]
+        switch mode {
+        case .screen:
+            break
+        case .region:
+            arguments.append("-i")
+        case .window:
+            arguments.append(contentsOf: ["-i", "-w"])
+        }
+        if let display {
+            arguments.append(contentsOf: ["-D", String(max(1, display))])
+        }
+        if captureCursor { arguments.append("-C") }
+        if delay > 0 { arguments.append(contentsOf: ["-T", String(delay)]) }
+        arguments.append(contentsOf: ["-t", format])
+        arguments.append(path)
+        return arguments
+    }
+
+    public func screenshot(_ mode: CaptureMode, display: Int? = nil) async throws -> CaptureResult {
         // A cancelled capture must not leave "annotate next" armed for a plain
         // shot days later. onScreenshot still sees the flag inside this call.
         let annotate = annotateNextCapture
@@ -268,19 +297,14 @@ public final class CaptureService {
         let temp = FileManager.default.temporaryDirectory
             .appendingPathComponent("palette-shot-\(UUID().uuidString).\(format)")
 
-        var arguments = ["-x"]
-        switch mode {
-        case .screen:
-            break
-        case .region:
-            arguments.append("-i")
-        case .window:
-            arguments.append(contentsOf: ["-i", "-w"])
-        }
-        if config.captureCursor { arguments.append("-C") }
-        if config.delay > 0 { arguments.append(contentsOf: ["-T", String(config.delay)]) }
-        arguments.append(contentsOf: ["-t", format])
-        arguments.append(temp.path)
+        let arguments = Self.screenshotArguments(
+            mode: mode,
+            display: display,
+            format: format,
+            captureCursor: config.captureCursor,
+            delay: config.delay,
+            path: temp.path
+        )
 
         let result = try await ProcessRunner.run([toolPath] + arguments, timeout: 120)
         guard result.status == 0 else {

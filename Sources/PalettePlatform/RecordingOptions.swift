@@ -16,11 +16,13 @@ public struct RecordingOptions: Equatable, Sendable {
     public var display: Int
     public var region: String
 
-    public init(capture: CaptureConfig) {
+    /// `defaultDisplay` lets the options panel start on the pointer display
+    /// instead of the remembered/main display.
+    public init(capture: CaptureConfig, defaultDisplay: Int? = nil) {
         audio = capture.recordingAudio
         microphone = capture.recordingMicrophone
         target = Target(rawValue: capture.recordingTarget) ?? .screen
-        display = max(1, capture.recordingDisplay)
+        display = max(1, defaultDisplay ?? capture.recordingDisplay)
         region = capture.recordingRegion
     }
 

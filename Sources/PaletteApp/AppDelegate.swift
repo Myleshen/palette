@@ -103,6 +103,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Bindable catalogue, rebuilt with the registry so provider ids never lie.
     private var catalogCommands: [CatalogCommand] = []
     private var recordingOptionsPanel: RecordingOptionsPanelController?
+    private lazy var captureDisplayChooser = CaptureDisplayChooserController()
+    /// Script-only fake display list so the multi-display chooser can be
+    /// rendered and driven on a single-display machine.
+    private var scriptCaptureDisplays: [CaptureDisplay]?
     /// Last device lists handed to the options panel. AVFoundation discovery is
     /// what makes the first press slow, so a recent list is reused for a few
     /// seconds and a stale one is filled in off-main.
@@ -694,6 +698,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.scriptProbeResult = self.probeShortcut(value)
                 } else if step == "record_options" {
                     self.presentRecordingOptions()
+                } else if let value = step.dropPrefix("capture_displays=") {
+                    if value.isEmpty {
+                        self.scriptCaptureDisplays = nil
+                    } else {
+                        let displays = self.parseScriptCaptureDisplays(value)
+                        if displays.isEmpty {
+                            self.recordScriptFailure("capture_displays: empty list")
+                        }
+                        self.scriptCaptureDisplays = displays
+                    }
+                } else if let value = step.dropPrefix("capture_chooser_snapshot=") {
+                    if let view = self.captureDisplayChooser.snapshotView {
+                        self.write(view: view, to: value)
+                    } else {
+                        self.recordScriptFailure("capture_chooser_snapshot: chooser is not open")
+                    }
+                } else if let value = step.dropPrefix("capture_chooser_select=") {
+                    if let index = Int(value), self.captureDisplayChooser.scriptSelect(displayIndex: index) {
+                        // Highlight moved.
+                    } else {
+                        self.recordScriptFailure("capture_chooser_select: no display \(value) in open chooser")
+                    }
+                } else if step == "capture_chooser_confirm" {
+                    if !self.captureDisplayChooser.scriptConfirm() {
+                        self.recordScriptFailure("capture_chooser_confirm: chooser is not open")
+                    }
+                } else if step == "capture_chooser_cancel" {
+                    if !self.captureDisplayChooser.scriptCancel() {
+                        self.recordScriptFailure("capture_chooser_cancel: chooser is not open")
+                    }
                 } else if let value = step.dropPrefix("last_capture=") {
                     let url = URL(fileURLWithPath: value)
                     self.rememberCapture(
@@ -813,10 +847,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
                 } else if let value = step.dropPrefix("key=") {
                     if let event = self.syntheticKey(value) {
-                        // A menu or the status panel owns the keyboard while it
-                        // is open, exactly as the real non-activating panels do.
-                        let handled = (PaletteMenuController.shared.isOpen
-                            && PaletteMenuController.shared.scriptKey(event))
+                        // A menu, chooser or the status panel owns the keyboard
+                        // while open, like the real non-activating panels do.
+                        let handled = (self.captureDisplayChooser.isOpen
+                            && self.captureDisplayChooser.scriptKey(event))
+                            || (PaletteMenuController.shared.isOpen
+                                && PaletteMenuController.shared.scriptKey(event))
                             || (self.statusPanel?.isOpen == true
                                 && self.statusPanel.scriptKey(event))
                             || (self.themeGallery?.isOpen == true
@@ -986,6 +1022,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var statusPanelHighlight: String
         var themeMenuRows: Int
         var themeMenuRendered: Int
+        var captureChooserOpen: Bool
+        var captureChooserSelection: Int
         var thumbsReady: Bool
         var thumbsLoaded: Int
         var thumbsTotal: Int
@@ -1015,6 +1053,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         "paletteMenuRows", "paletteMenuHighlight",
         "statusPanelOpen", "statusPanelRows", "statusPanelHighlight",
         "themeMenuRows", "themeMenuRendered",
+        "captureChooserOpen", "captureChooserSelection",
         "thumbsReady", "thumbsLoaded", "thumbsTotal",
         "panelHeight", "providerCount", "providerBarMode", "panelWidth",
         "panelGeometryOK", "registeredHotkeys",
@@ -1055,6 +1094,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             statusPanelHighlight: statusPanel?.scriptHighlightedTitle ?? "",
             themeMenuRows: ThemeBrowserRenderProbe.catalogSize,
             themeMenuRendered: ThemeBrowserRenderProbe.rows,
+            captureChooserOpen: captureDisplayChooser.isOpen,
+            captureChooserSelection: captureDisplayChooser.selectedDisplayIndex ?? 0,
             thumbsReady: themeGallery?.scriptThumbsReady ?? false,
             thumbsLoaded: themeGallery?.scriptThumbsLoaded ?? 0,
             thumbsTotal: themeGallery?.scriptThumbsTotal ?? 0,
@@ -1117,6 +1158,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "statusPanelHighlight": return observation.statusPanelHighlight
         case "themeMenuRows": return String(observation.themeMenuRows)
         case "themeMenuRendered": return String(observation.themeMenuRendered)
+        case "captureChooserOpen": return String(observation.captureChooserOpen)
+        case "captureChooserSelection": return String(observation.captureChooserSelection)
         case "thumbsReady": return String(observation.thumbsReady)
         case "thumbsLoaded": return String(observation.thumbsLoaded)
         case "thumbsTotal": return String(observation.thumbsTotal)
@@ -1148,7 +1191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let actual = scriptValue(key, observation)
 
         switch key {
-        case "panelVisible", "appActive", "actionsMode", "previewEnabled", "scratchpadActive", "terminalActive", "terminalExited", "paletteMenuOpen", "statusPanelOpen", "panelGeometryOK", "thumbsReady":
+        case "panelVisible", "appActive", "actionsMode", "previewEnabled", "scratchpadActive", "terminalActive", "terminalExited", "paletteMenuOpen", "statusPanelOpen", "panelGeometryOK", "thumbsReady", "captureChooserOpen":
             guard let want = Bool(expected) else {
                 return "\(key) expects true/false, got '\(expected)'"
             }
@@ -1158,7 +1201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case "!=": return have != want ? nil : "\(key)=\(actual), expected != \(want)"
             default: return "'\(op)' is not supported for \(key)"
             }
-        case "selectionIndex", "itemCount", "paletteMenuProbe", "paletteMenuRows", "statusPanelRows", "themeMenuRows", "themeMenuRendered", "thumbsLoaded", "thumbsTotal", "registeredHotkeys":
+        case "selectionIndex", "itemCount", "paletteMenuProbe", "paletteMenuRows", "statusPanelRows", "themeMenuRows", "themeMenuRendered", "captureChooserSelection", "thumbsLoaded", "thumbsTotal", "registeredHotkeys":
             guard let want = Int(expected), let have = Int(actual) else {
                 return "\(key) expects a number, got '\(expected)'"
             }
@@ -1523,7 +1566,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             service: captureService,
             bridge: hostProxy,
             lastScreenshot: { [weak self] in self?.lastScreenshotURL },
-            beforeCapture: hideForCapture
+            beforeCapture: hideForCapture,
+            chooseDisplay: { [weak self] in
+                await self?.chooseCaptureDisplay() ?? .cancelled
+            }
         ))
         providers.append(RecProvider(
             service: captureService,
@@ -1964,21 +2010,120 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.captureKeepingPanel {
-                do {
-                    let result = try await self.captureService.screenshot(mode)
-                    // The service reports a saved file itself; a copy-only shot
-                    // has nothing on disk to name.
-                    if !FileManager.default.fileExists(atPath: result.url.path) {
-                        self.captureFeedback("Screenshot copied")
+                let displays = self.availableCaptureDisplays()
+                let pointer = CaptureDisplays.pointerDefault(in: displays)
+                let captured = await CaptureDisplayPlan.run(
+                    displays: displays,
+                    pointerDisplayIndex: pointer,
+                    choose: { [weak self] displays, pointer in
+                        guard let self else { return nil }
+                        return await self.presentCaptureDisplayChooser(
+                            displays: displays,
+                            pointerDisplayIndex: pointer
+                        )
+                    },
+                    capture: { [weak self] display in
+                        guard let self else { return }
+                        do {
+                            let result = try await self.captureService.screenshot(mode, display: display)
+                            // The service reports a saved file itself; a
+                            // copy-only shot has nothing on disk to name.
+                            if !FileManager.default.fileExists(atPath: result.url.path) {
+                                self.captureFeedback("Screenshot copied")
+                            }
+                        } catch CaptureError.cancelled {
+                            self.captureFeedback("Screenshot cancelled")
+                        } catch {
+                            Log.shared.error("Screenshot failed: \(error.localizedDescription)", source: "capture")
+                            self.captureFeedback("Screenshot failed: \(error.localizedDescription)")
+                        }
                     }
-                } catch CaptureError.cancelled {
+                )
+                if !captured {
                     self.captureFeedback("Screenshot cancelled")
-                } catch {
-                    Log.shared.error("Screenshot failed: \(error.localizedDescription)", source: "capture")
-                    self.captureFeedback("Screenshot failed: \(error.localizedDescription)")
                 }
             }
         }
+    }
+
+    private func availableCaptureDisplays() -> [CaptureDisplay] {
+        if isScriptMode, let scriptCaptureDisplays { return scriptCaptureDisplays }
+        return CaptureDisplays.active()
+    }
+
+    private func chooseCaptureDisplay() async -> CaptureDisplayPlan {
+        let displays = availableCaptureDisplays()
+        let pointer = CaptureDisplays.pointerDefault(in: displays)
+        return await CaptureDisplayPlan.resolve(
+            displays: displays,
+            pointerDisplayIndex: pointer,
+            choose: { [weak self] displays, pointer in
+                guard let self else { return nil }
+                return await self.presentCaptureDisplayChooser(
+                    displays: displays,
+                    pointerDisplayIndex: pointer
+                )
+            }
+        )
+    }
+
+    /// Hides the launcher while the chooser is up and restores it afterwards,
+    /// as the capture flow expects; the chooser itself is gone before capture.
+    private func presentCaptureDisplayChooser(
+        displays: [CaptureDisplay],
+        pointerDisplayIndex: Int
+    ) async -> Int? {
+        let wasVisible = panel?.isVisible == true
+        if wasVisible { panel?.hide(activatePrevious: false) }
+        let selected = await captureDisplayChooser.show(
+            displays: displays,
+            pointerDisplayIndex: pointerDisplayIndex,
+            theme: themeManager.theme
+        )
+        // Let the window server remove the chooser before the capture or restore.
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        if wasVisible { panel?.show() }
+        return selected
+    }
+
+    private func parseScriptCaptureDisplays(_ value: String) -> [CaptureDisplay] {
+        if let count = Int(value), count > 0 {
+            let real = CaptureDisplays.active()
+            return (0..<count).map { position in
+                let index = position + 1
+                let template = position < real.count ? real[position] : nil
+                return CaptureDisplay(
+                    index: index,
+                    name: template?.name ?? (index == 1 ? "Main display" : "Display \(index)"),
+                    width: template?.width ?? (index == 1 ? 1728 : 1440),
+                    height: template?.height ?? (index == 1 ? 1117 : 900),
+                    displayID: template?.displayID
+                )
+            }
+        }
+        return value.split(separator: "|")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .enumerated()
+            .map { position, raw in
+                let fields = raw.split(separator: "@", maxSplits: 1).map(String.init)
+                let name = fields.first ?? raw
+                var width = 1440
+                var height = 900
+                if fields.count == 2 {
+                    let dims = fields[1].lowercased().split(separator: "x").compactMap { Int($0) }
+                    if dims.count == 2 {
+                        width = dims[0]
+                        height = dims[1]
+                    }
+                }
+                return CaptureDisplay(
+                    index: position + 1,
+                    name: name,
+                    width: width,
+                    height: height
+                )
+            }
     }
 
     /// One place every capture action reports through: the panel when it is
@@ -2030,9 +2175,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let capture = captureService.config
         let cached = recordingDevices
+        let displays = availableCaptureDisplays()
+        let pointerDisplay = CaptureDisplays.pointerDefault(in: displays)
         let controller = RecordingOptionsPanelController(
-            options: RecordingOptions(capture: capture),
-            displays: cached?.displays ?? [],
+            options: RecordingOptions(capture: capture, defaultDisplay: pointerDisplay),
+            displays: displays,
             microphones: cached?.microphones ?? [],
             format: capture.recordingFormat,
             themeManager: themeManager,
@@ -2054,7 +2201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// is what used to stall the hotkey.
     private func refreshRecordingDevices(cached: RecordingDeviceSnapshot?) {
         if let cached, Date().timeIntervalSince(cached.loadedAt) < 5 { return }
-        let displays = CaptureDisplays.active()
+        let displays = availableCaptureDisplays()
         recordingOptionsPanel?.updateDevices(
             displays: displays,
             microphones: cached?.microphones ?? []

@@ -537,6 +537,13 @@ window from anywhere (they replace the macOS keys), `⌘⇧5` records, and a
 menu-bar **Stop recording · m:ss** item shows while a recording runs. All four
 live in Settings → **Shortcuts** and can be cleared or rebound.
 
+With more than one display, a screenshot asks which display first in a small
+chooser showing each display's thumbnail and name, with the display under the
+pointer pre-selected. **Return** captures it, **Escape** cancels, arrow keys
+and **Tab** move, and clicking a row captures that display. A single display
+skips the chooser; nothing is remembered between captures. The same display
+thumbnails and pointer-display default appear in the recording options panel.
+
 A capture plays a shutter sound and shows a thumbnail for a couple of seconds
 (both toggles in Settings → **Screenshots**), so it is obvious that it worked. `/shots`
 lists everything in the capture directory, newest first and grouped by day —
@@ -551,8 +558,9 @@ Recordings can target the whole screen, a single display, or a fixed region, and
 optionally include audio from the system default input or a chosen microphone
 (`[capture] recording_microphone`), set under Settings → **Recordings**. Every
 start — the hotkey, `/rec` and the menu — asks first in a compact options panel
-(audio, microphone, display, area) that remembers the last choice, so the
-recording never includes the panel that asked.
+(audio, microphone, display, area) that remembers the audio, microphone and
+area choices; its display cards show thumbnails and names and start on the
+display under the pointer. The recording never includes the panel that asked.
 `[capture] gallery = "all" | "palette"` decides whether `/shots` lists everything
 in the folder or only Palette's own `shot-*` and `rec-*` files.
 
