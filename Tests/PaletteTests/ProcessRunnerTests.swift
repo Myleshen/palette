@@ -77,6 +77,33 @@ final class ProcessRunnerTests: XCTestCase {
         XCTAssertEqual(errno, ESRCH)
     }
 
+    /// `sfltool dumpbtm` can write more than a pipe buffer. Draining while the
+    /// child runs is what keeps this from deadlocking.
+    func testLargeStdoutChildDrainsWithoutDeadlock() async throws {
+        let started = Date()
+        let result = try await ProcessRunner.run(
+            ["/bin/sh", "-c", "dd if=/dev/zero bs=1024 count=512 2>/dev/null; sleep 0.1"],
+            timeout: 5
+        )
+        let elapsed = Date().timeIntervalSince(started)
+        XCTAssertFalse(result.timedOut)
+        XCTAssertEqual(result.status, 0)
+        XCTAssertEqual(result.stdout.count, 512 * 1024)
+        XCTAssertLessThan(elapsed, 3.0)
+    }
+
+    /// The same large output path times out a child that stalls after writing.
+    func testLargeStdoutTimeoutKillsAStalledChild() async throws {
+        let started = Date()
+        let result = try await ProcessRunner.run(
+            ["/bin/sh", "-c", "dd if=/dev/zero bs=1024 count=512 2>/dev/null; sleep 30"],
+            timeout: 0.5
+        )
+        let elapsed = Date().timeIntervalSince(started)
+        XCTAssertTrue(result.timedOut)
+        XCTAssertLessThan(elapsed, 3.0)
+    }
+
     /// fzf or a provider can close stdin while Palette is still writing. The
     /// helper must stop at the short write instead of spinning; SIGPIPE is
     /// ignored at startup, and the injected writer proves the loop without

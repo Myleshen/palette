@@ -90,6 +90,9 @@ public final class SearchController: ObservableObject, HostBridge {
     public var onOpenSettingsAnchor: ((String) -> Void)?
     public var onOpenProviders: (() -> Void)?
     public var onQuit: (() -> Void)?
+    /// Fired once after the first search has rows ready, so launch maintenance
+    /// can stay off the store until the first query's reads are done.
+    public var onFirstSearchCompleted: (() -> Void)?
 
     private(set) var registry: ProviderRegistry
     private(set) var configuration: PaletteConfig
@@ -107,6 +110,7 @@ public final class SearchController: ObservableObject, HostBridge {
     private var promptContinuation: CheckedContinuation<String?, Never>?
     private var resetting = false
     private var hasShown = false
+    private var hasCompletedFirstSearch = false
 
     public init(
         registry: ProviderRegistry,
@@ -389,6 +393,7 @@ public final class SearchController: ObservableObject, HostBridge {
             }
             actionIndex = 0
             isSearching = false
+            noteFirstSearchCompleted()
             return
         }
         let result: RegistrySearchResult
@@ -515,7 +520,14 @@ public final class SearchController: ObservableObject, HostBridge {
             reportedSlowProviders = true
             setStatus("Some sources are still loading — use a /trigger for the slow one", duration: 5)
         }
+        noteFirstSearchCompleted()
         fillPreview()
+    }
+
+    private func noteFirstSearchCompleted() {
+        guard !hasCompletedFirstSearch else { return }
+        hasCompletedFirstSearch = true
+        onFirstSearchCompleted?()
     }
 
     /// A preview that costs a process call (git status, a file digest) is
