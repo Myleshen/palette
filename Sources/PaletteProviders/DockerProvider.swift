@@ -17,19 +17,28 @@ public final class DockerProvider: PaletteProvider, @unchecked Sendable {
     private let launcher: LauncherService
     private let terminalApp: String
     private let bridge: HostBridge?
+    private let resolveTool: @Sendable () -> String?
     /// `docker ps -a` measured ~330 ms, so one listing serves every keystroke
     /// inside a short window and a container change clears it.
-    private let psCache = ShortCache<String>(ttl: 5)
+    private let psCache: StaleCache<String>
     /// Re-runs the current search after a container changes state.
     public var onRefresh: (() -> Void)?
 
-    public init(launcher: LauncherService, terminalApp: String, bridge: HostBridge? = nil) {
+    public init(
+        launcher: LauncherService,
+        terminalApp: String,
+        bridge: HostBridge? = nil,
+        resolveTool: @escaping @Sendable () -> String? = { ToolLocator.shared.path(for: "docker") },
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
         self.launcher = launcher
         self.terminalApp = terminalApp
         self.bridge = bridge
+        self.resolveTool = resolveTool
+        self.psCache = StaleCache(ttl: 5, now: now)
     }
 
-    private var dockerPath: String? { ToolLocator.shared.path(for: "docker") }
+    private var dockerPath: String? { resolveTool() }
 
     public func search(_ request: SearchRequest) async throws -> [PaletteItem] {
         let query = request.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -54,28 +63,29 @@ public final class DockerProvider: PaletteProvider, @unchecked Sendable {
         }
 
         let stdout: String
-        if let cached = await psCache.get("ps") {
-            stdout = cached
-        } else {
-            guard let result = try? await ProcessRunner.run(
-                [docker, "ps", "-a", "--format", "{{.Names}}\t{{.State}}\t{{.Image}}\t{{.Status}}"],
-                timeout: 8
-            ), result.status == 0 else {
-                return [PaletteItem(
-                    id: "docker-down",
-                    title: "Docker is not running",
-                    subtitle: "Start Docker Desktop or the daemon, then reload",
-                    icon: .symbol("shippingbox"),
-                    badge: "SETUP",
-                    group: "Docker",
-                    score: 1_000,
-                    actions: [PaletteAction(id: "open-app", title: "Open Docker", kind: .custom, value: .text("open-app"))],
-                    providerID: descriptor.id,
-                    providerName: descriptor.name
-                )]
+        do {
+            stdout = try await psCache.value(for: "ps") {
+                guard let result = try? await ProcessRunner.run(
+                    [docker, "ps", "-a", "--format", "{{.Names}}\t{{.State}}\t{{.Image}}\t{{.Status}}"],
+                    timeout: 8
+                ), result.status == 0 else {
+                    throw ProviderError.failed("docker ps failed")
+                }
+                return result.stdoutString
             }
-            stdout = result.stdoutString
-            await psCache.set(stdout, key: "ps")
+        } catch {
+            return [PaletteItem(
+                id: "docker-down",
+                title: "Docker is not running",
+                subtitle: "Start Docker Desktop or the daemon, then reload",
+                icon: .symbol("shippingbox"),
+                badge: "SETUP",
+                group: "Docker",
+                score: 1_000,
+                actions: [PaletteAction(id: "open-app", title: "Open Docker", kind: .custom, value: .text("open-app"))],
+                providerID: descriptor.id,
+                providerName: descriptor.name
+            )]
         }
 
         let containers = stdout
@@ -164,7 +174,7 @@ public final class DockerProvider: PaletteProvider, @unchecked Sendable {
             } else {
                 await bridge?.notify("docker \(command) \(name) done")
             }
-            await psCache.invalidate()
+            await psCache.invalidate("ps")
             await MainActor.run { onRefresh?() }
         }
     }

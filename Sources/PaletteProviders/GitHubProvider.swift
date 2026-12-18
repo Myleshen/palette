@@ -165,12 +165,16 @@ public final class GitHubProvider: PaletteProvider, @unchecked Sendable {
         var message: String
     }
 
+    private struct FailedFetch: Error {
+        var items: [PaletteItem]
+    }
+
     private let launcher: LauncherService
     private let bridge: HostBridge
     private let terminalApp: String
     private let terminal: String
     private let run: CommandRunner
-    private let cache = ResultCache()
+    private let cache: StaleCache<[PaletteItem]>
 
     /// Custom action ids `activate` routes; the host owns the embedded panel.
     static let handledCustomActions: Set<String> = [
@@ -178,31 +182,14 @@ public final class GitHubProvider: PaletteProvider, @unchecked Sendable {
     ]
     static let hostHandledCustomActions: Set<String> = ["cmd-run-panel"]
 
-    /// `gh` is spawned per keystroke otherwise. Results live for 20 s, and a
-    /// cancelled search kills its child through `ProcessRunner`, so a newer
-    /// query simply replaces the in-flight one.
-    private actor ResultCache {
-        private var entries: [String: (items: [PaletteItem], at: Date)] = [:]
-        private let ttl: TimeInterval = 20
-
-        func cached(_ key: String) -> [PaletteItem]? {
-            guard let entry = entries[key], Date().timeIntervalSince(entry.at) < ttl else { return nil }
-            return entry.items
-        }
-
-        func store(_ items: [PaletteItem], key: String) {
-            if entries.count > 40 { entries.removeAll() }
-            entries[key] = (items, Date())
-        }
-    }
-
     public init(
         kind: GitHubKind = .context,
         launcher: LauncherService,
         bridge: HostBridge,
         terminalApp: String = "kitty",
         terminal: String = "kitty",
-        run: @escaping CommandRunner = { try await ProcessRunner.run($0, cwd: $1, timeout: $2) }
+        run: @escaping CommandRunner = { try await ProcessRunner.run($0, cwd: $1, timeout: $2) },
+        now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.kind = kind
         self.launcher = launcher
@@ -210,6 +197,9 @@ public final class GitHubProvider: PaletteProvider, @unchecked Sendable {
         self.terminalApp = terminalApp
         self.terminal = terminal
         self.run = run
+        // `gh` is spawned per keystroke otherwise. Results live for 20 s and a
+        // stale listing answers immediately while one refresh runs.
+        self.cache = StaleCache(ttl: 20, maxEntries: 40, now: now)
         self.descriptor = ProviderDescriptor(
             id: kind.id,
             name: kind.name,
@@ -244,18 +234,33 @@ public final class GitHubProvider: PaletteProvider, @unchecked Sendable {
         // it stays part of the key; partial phrases reuse the listing.
         let repo = GitHubRepoRef.slug(from: query) ?? ""
         let key = "\(kind.rawValue)|\(FileManager.default.currentDirectoryPath)|\(repo)"
-        if let cached = await cache.cached(key) { return locallyFiltered(cached, query: query) }
-        let items: [PaletteItem]
-        switch kind {
-        case .context: items = await contextItems(gh, query: query)
-        case .repos: items = await repositoryItems(gh)
-        case .pulls: items = await pullRequestItems(gh)
-        case .issues: items = await issueItems(gh)
-        case .actions: items = await actionRunItems(gh, query: query)
-        case .notifications: items = await notificationItems(gh)
+        do {
+            let items = try await cache.value(for: key) { [weak self] in
+                guard let self else { throw FailedFetch(items: []) }
+                let items = await self.fetchItems(gh, query: query)
+                if Self.isFailureRow(items) { throw FailedFetch(items: items) }
+                return items
+            }
+            return locallyFiltered(items, query: query)
+        } catch let failure as FailedFetch {
+            return locallyFiltered(failure.items, query: query)
         }
-        await cache.store(items, key: key)
-        return locallyFiltered(items, query: query)
+    }
+
+    private func fetchItems(_ gh: String, query: String) async -> [PaletteItem] {
+        switch kind {
+        case .context: return await contextItems(gh, query: query)
+        case .repos: return await repositoryItems(gh)
+        case .pulls: return await pullRequestItems(gh)
+        case .issues: return await issueItems(gh)
+        case .actions: return await actionRunItems(gh, query: query)
+        case .notifications: return await notificationItems(gh)
+        }
+    }
+
+    private static func isFailureRow(_ items: [PaletteItem]) -> Bool {
+        guard items.count == 1, let id = items.first?.id else { return false }
+        return id == "gh-error" || id == "gha-error" || id == "ghn-error"
     }
 
     /// Filtering happens after the cache so the entry always holds the full
@@ -301,6 +306,7 @@ public final class GitHubProvider: PaletteProvider, @unchecked Sendable {
                 placeholder: "Only the failed jobs run again."
             ) != nil else { return }
             await runGh(gh, ["run", "rerun", id, "--repo", repo, "--failed"], done: "Re-run started")
+            await cache.invalidateAll()
         case "cancel":
             guard let gh = ghPath,
                   let id = action.value.object?["id"],
@@ -311,9 +317,11 @@ public final class GitHubProvider: PaletteProvider, @unchecked Sendable {
                 placeholder: "The running jobs are stopped."
             ) != nil else { return }
             await runGh(gh, ["run", "cancel", id, "--repo", repo], done: "Run cancelled")
+            await cache.invalidateAll()
         case "mark-done":
             guard let gh = ghPath, let id = action.value.text else { return }
             await runGh(gh, ["api", "-X", "DELETE", "notifications/threads/\(id)"], done: "Marked done")
+            await cache.invalidateAll()
         default:
             if let raw = action.value.text,
                raw.hasPrefix("url:"),
