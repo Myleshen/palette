@@ -25,6 +25,36 @@ final class RecordingOptionsModel: ObservableObject {
         self.microphones = microphones
         self.format = format.uppercased()
     }
+
+    static func resolvedDisplay(
+        keeping current: Int,
+        previousDisplayID: UInt32?,
+        in displays: [CaptureDisplay],
+        pointerDisplayIndex: Int
+    ) -> Int {
+        guard !displays.isEmpty else { return current }
+        if let previousDisplayID {
+            if let match = displays.first(where: { $0.displayID == previousDisplayID }) {
+                return match.index
+            }
+        } else if displays.contains(where: { $0.index == current }) {
+            return current
+        }
+        if displays.contains(where: { $0.index == pointerDisplayIndex }) { return pointerDisplayIndex }
+        return displays[0].index
+    }
+
+    func refreshDisplays(_ displays: [CaptureDisplay], pointerDisplayIndex: Int) {
+        let previous = self.displays.first { $0.index == options.display }
+        let resolved = Self.resolvedDisplay(
+            keeping: options.display,
+            previousDisplayID: previous?.displayID,
+            in: displays,
+            pointerDisplayIndex: pointerDisplayIndex
+        )
+        self.displays = displays
+        options.display = resolved
+    }
 }
 
 /// Asked once per recording: audio, microphone, display and area. The bar is
@@ -41,6 +71,8 @@ final class RecordingOptionsPanelController: NSWindowController, NSWindowDelegat
     private var finished = false
     private var choosingArea = false
     private var targetCancellable: AnyCancellable?
+    private var screenObserver: NSObjectProtocol?
+    var displayProvider: () -> [CaptureDisplay] = { CaptureDisplays.active() }
 
     var isOpen: Bool { window?.isVisible == true }
 
@@ -141,6 +173,7 @@ final class RecordingOptionsPanelController: NSWindowController, NSWindowDelegat
     func show() {
         guard let window else { return }
         layoutPanel()
+        startObservingScreenChanges()
         if WindowPresentation.isScripted {
             window.level = .normal
             window.orderBack(nil)
@@ -162,9 +195,35 @@ final class RecordingOptionsPanelController: NSWindowController, NSWindowDelegat
         layoutPanel()
     }
 
+    private func startObservingScreenChanges() {
+        guard screenObserver == nil else { return }
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.refreshDisplaysFromSystem() }
+        }
+    }
+
+    private func stopObservingScreenChanges() {
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+        }
+        screenObserver = nil
+    }
+
+    func refreshDisplaysFromSystem() {
+        let displays = displayProvider()
+        let pointer = CaptureDisplays.pointerDefault(in: displays)
+        model.refreshDisplays(displays, pointerDisplayIndex: pointer)
+        layoutPanel()
+    }
+
     private func record() {
         guard !finished, model.options.canRecord else { return }
         finished = true
+        stopObservingScreenChanges()
         let choice = model.options
         onRecord?(choice)
     }
@@ -186,6 +245,7 @@ final class RecordingOptionsPanelController: NSWindowController, NSWindowDelegat
     /// Close without reporting Cancel: used when a new panel replaces this one.
     func discard() {
         finished = true
+        stopObservingScreenChanges()
         window?.orderOut(nil)
         close()
     }
@@ -193,6 +253,7 @@ final class RecordingOptionsPanelController: NSWindowController, NSWindowDelegat
     private func cancel() {
         guard !finished else { return }
         finished = true
+        stopObservingScreenChanges()
         window?.orderOut(nil)
         onCancel?()
     }
@@ -248,6 +309,7 @@ final class RecordingOptionsPanelController: NSWindowController, NSWindowDelegat
 
     /// The red button counts as Cancel, never as "record with the old values".
     func windowWillClose(_ notification: Notification) {
+        stopObservingScreenChanges()
         guard !finished else { return }
         finished = true
         onCancel?()

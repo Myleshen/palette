@@ -8,6 +8,7 @@ import PalettePlatform
 final class RecordingBoundaryCoordinator {
     private(set) var active: RecordingOptions?
     var present: ((RecordingOptions?) -> Void)?
+    private var screenObserver: NSObjectProtocol?
 
     var isShowing: Bool { active != nil }
 
@@ -17,12 +18,14 @@ final class RecordingBoundaryCoordinator {
 
     func started(_ options: RecordingOptions) {
         active = options
+        startObservingScreenChanges()
         present?(options)
     }
 
     func stopped() {
         guard active != nil else { return }
         active = nil
+        stopObservingScreenChanges()
         present?(nil)
     }
 
@@ -32,6 +35,31 @@ final class RecordingBoundaryCoordinator {
 
     func quit() {
         stopped()
+    }
+
+    private func startObservingScreenChanges() {
+        guard screenObserver == nil else { return }
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.screenParametersChanged() }
+        }
+    }
+
+    private func stopObservingScreenChanges() {
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+        }
+        screenObserver = nil
+    }
+
+    /// Re-publishes the active options so the overlay recomputes its boundary
+    /// pieces against the new screen list.
+    func screenParametersChanged() {
+        guard let active else { return }
+        present?(active)
     }
 }
 

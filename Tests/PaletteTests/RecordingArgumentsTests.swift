@@ -2,6 +2,7 @@ import Foundation
 import XCTest
 @testable import PaletteCore
 @testable import PalettePlatform
+@testable import PaletteApp
 
 /// The recording options are pure arguments to `screencapture -v`; this pins
 /// them without needing Screen Recording permission to actually capture.
@@ -103,5 +104,51 @@ final class RecordingArgumentsTests: XCTestCase {
         XCTAssertEqual(config.recordingTarget, "region")
         XCTAssertEqual(config.recordingRegion, "5,5,100,100")
         XCTAssertEqual(config.recordingDisplay, 3, "an unchanged picker keeps its value")
+    }
+
+    @MainActor
+    func testRecordingOptionsRefreshKeepsConnectedDisplayOrFallsBack() {
+        let one = CaptureDisplay(index: 1, name: "Built-in", width: 1728, height: 1117, displayID: 10)
+        let two = CaptureDisplay(index: 2, name: "Studio Display", width: 2560, height: 1440, displayID: 20)
+        let three = CaptureDisplay(index: 3, name: "Sidecar", width: 1920, height: 1080, displayID: 30)
+        let model = RecordingOptionsModel(
+            options: RecordingOptions(target: .display, display: 2),
+            displays: [one, two],
+            microphones: [],
+            format: "mov"
+        )
+
+        model.refreshDisplays([one, three], pointerDisplayIndex: 3)
+        XCTAssertEqual(model.options.display, 3, "removed selection falls back to the pointer display")
+        XCTAssertEqual(model.displays.map(\.index), [1, 3])
+
+        model.refreshDisplays([one, two, three], pointerDisplayIndex: 99)
+        XCTAssertEqual(model.options.display, 3, "a still-connected selection is kept")
+
+        model.refreshDisplays([one, two], pointerDisplayIndex: 99)
+        XCTAssertEqual(model.options.display, 1, "unknown pointer falls back to the first display")
+
+        model.refreshDisplays([], pointerDisplayIndex: 1)
+        XCTAssertEqual(model.options.display, 1, "an empty list keeps the last display until one returns")
+
+        let movedTwo = CaptureDisplay(
+            index: 3,
+            name: "Studio Display",
+            width: 2560,
+            height: 1440,
+            displayID: 20
+        )
+        let reindexed = RecordingOptionsModel(
+            options: RecordingOptions(target: .display, display: 2),
+            displays: [one, two],
+            microphones: [],
+            format: "mov"
+        )
+        reindexed.refreshDisplays([one, three, movedTwo], pointerDisplayIndex: 1)
+        XCTAssertEqual(
+            reindexed.options.display,
+            3,
+            "a still-connected selection follows its display ID when -D indexes shift"
+        )
     }
 }
