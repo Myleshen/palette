@@ -94,12 +94,7 @@ accept `all` or `palette`; `palette` SHALL list only Palette's own `shot-*` and
 
 ### Requirement: Recording options
 
-Every recording start SHALL show a compact options panel for audio, microphone,
-display and area, remember the last audio, microphone and area choice, and keep
-the panel out of the recording. `recording_target` SHALL accept `screen`,
-`display` or `region`. For display recordings the panel SHALL list each display
-with a thumbnail and name and SHALL preselect the pointer display instead of
-main, per recording.
+Recording starts SHALL show a borderless non-activating bottom-center glass bar for target, audio, microphone and area, remember the last choices, and stay out of the recording. Targets SHALL be labelled Full Screen, Display and Selection icons with keyboard control. Display SHALL show thumbnail cards preselecting the pointer display. Selection SHALL show its region with Choose/Change and disable Record with a reason until valid. `recording_target` SHALL be `screen`, `display` or `region`.
 
 #### Scenario: Recording a display
 
@@ -108,13 +103,28 @@ main, per recording.
 
 #### Scenario: Pointer display default
 
-- **WHEN** the pointer is on display 2 and the recording options panel opens on a display target
+- **WHEN** the pointer is on display 2 and the recording options bar opens on a display target
 - **THEN** display 2 is preselected and shown with its thumbnail and name
 
 #### Scenario: Microphone choice
 
 - **WHEN** audio is on and the user picks an input
 - **THEN** that microphone is used and remembered next time
+
+#### Scenario: Selection requires an area
+
+- **WHEN** Selection is chosen and no valid rectangle has been chosen
+- **THEN** the bar says no area is selected, Record is disabled with a reason, and Choose area opens the region selector
+
+#### Scenario: Chosen rectangle reaches capture
+
+- **WHEN** the user confirms a dragged rectangle and starts recording
+- **THEN** the stored `x,y,w,h` string is passed to `screencapture -R`
+
+#### Scenario: Keyboard controls the bar
+
+- **WHEN** the bar is open and the user presses arrow keys, Return or Escape
+- **THEN** arrows change the target, Return records when allowed, and Escape cancels
 
 ### Requirement: Recording completion
 
@@ -257,15 +267,17 @@ display the chooser SHALL be skipped and that display captured directly.
 
 ### Requirement: Capture display scope and memory
 
-The chooser SHALL apply to full-screen, region, window and command-driven
-screenshots. The launcher SHALL stay hidden while the chooser is shown and
-restore afterwards. No display choice SHALL be remembered between captures, and
-no setting or config key SHALL store an always-use display.
+Full-screen screenshots, including command-driven ones, SHALL ask for a display when more than one is active. Region and window screenshots SHALL skip the chooser and call the capture engine directly with no display flag so the system interactive selection runs where the user drags or clicks. The launcher SHALL stay hidden while the chooser is shown and restore afterwards. No display choice SHALL be remembered between captures, and no setting or config key SHALL store an always-use display.
 
 #### Scenario: Region and window captures ask too
 
 - **WHEN** more than one display is active and a region or window capture is triggered
-- **THEN** the chooser appears before the capture and the chosen display is passed to the capture engine
+- **THEN** the chooser is skipped and the capture engine runs directly with no display flag so the system drag or click happens where the user is pointing
+
+#### Scenario: Full-screen capture still asks
+
+- **WHEN** more than one display is active and a full-screen capture is triggered
+- **THEN** the chooser appears and the chosen display is passed to the capture engine
 
 #### Scenario: Choice is not remembered
 
@@ -318,3 +330,116 @@ capture feedback.
 - **WHEN** the user clicks Copy Path in the recording preview
 - **THEN** the displayed file's path is copied, an in-window "Path copied" toast
   shows, and the window closes after the toast delay without global feedback
+
+### Requirement: Recording area selector
+
+Recording area selection SHALL use an on-screen drag selector instead of
+coordinate text. It SHALL cover each display with a non-activating dimmed
+overlay, show a crosshair and live size readout, clamp drags to the dragged
+display, reject drags below the minimum size, pre-fill an existing region,
+confirm on Return or a valid mouse-up, and cancel on Escape leaving the stored
+region unchanged. The options panel SHALL be ordered out while selecting and
+return with the result.
+
+#### Scenario: Dragging a region
+
+- **WHEN** the user chooses Selection, drags a rectangle on screen and releases
+- **THEN** the selector closes and the options panel returns showing the rectangle's size and position
+
+#### Scenario: Cancel keeps the previous region
+
+- **WHEN** the selector is open and the user presses Escape
+- **THEN** the options panel returns and the previously stored region is unchanged
+
+#### Scenario: Tiny drag is ignored
+
+- **WHEN** the user releases a drag smaller than the minimum size
+- **THEN** the selector stays open and does not confirm a region
+
+#### Scenario: Existing region is pre-filled
+
+- **WHEN** a region is already stored and the user opens the selector again
+- **THEN** the existing rectangle is highlighted and Return confirms it
+
+### Requirement: Recording boundary overlay
+
+While a recording runs, Palette SHALL show a click-through outline with a small
+REC marker around the selected region, split across intersecting displays, or
+around the selected display's full frame. Whole-screen recordings SHALL show no
+boundary. The outline SHALL not dim or cover its interior and SHALL be excluded
+from the recording.
+
+#### Scenario: Region boundary stays visible
+
+- **WHEN** a region recording starts
+- **THEN** an outline with a REC marker appears around the chosen rectangle and remains until the recording stops
+
+#### Scenario: Display boundary
+
+- **WHEN** a recording starts for display 2
+- **THEN** the outline covers display 2's full frame
+
+#### Scenario: Overlay excluded from recording
+
+- **WHEN** the boundary overlay is on screen while `screencapture` records
+- **THEN** the overlay window is excluded from window sharing so it does not appear in the video
+
+### Requirement: Recording boundary lifecycle
+
+The boundary SHALL appear only after recording starts successfully and SHALL be
+dismissed when the recording stops, fails, or the app quits. Scripted runs
+SHALL never show it. Recordings adopted after relaunch have no in-process
+boundary.
+
+#### Scenario: Boundary hides on stop
+
+- **WHEN** a recording stops normally
+- **THEN** the boundary overlay is dismissed
+
+#### Scenario: Boundary hides on failure or quit
+
+- **WHEN** the recorder fails or Palette quits during a recording
+- **THEN** the boundary overlay is dismissed before the app exits
+
+### Requirement: Recording control bar
+
+While a recording runs, Palette SHALL show a borderless, non-activating glass control bar bottom-center on the pointer display. It SHALL show a red recording indicator, elapsed time as m:ss, and a Stop control; it SHALL NOT offer a Pause control. The bar SHALL be clickable and excluded from the capture, and SHALL be dismissed on stop, failure or quit. Scripted runs SHALL not paint it over the desktop.
+
+#### Scenario: Control bar appears when recording starts
+
+- **WHEN** a recording starts successfully
+- **THEN** the glass control bar appears bottom-center with the red indicator, elapsed timer and Stop button, with no Pause control
+
+#### Scenario: Stop from the control bar
+
+- **WHEN** the user clicks Stop in the control bar
+- **THEN** the recording stops through the normal completion path
+
+#### Scenario: Control bar is excluded from the recording
+
+- **WHEN** the control bar is visible while screencapture records
+- **THEN** its window is excluded from sharing so it never appears in the video
+
+#### Scenario: Control bar hides on stop, failure or quit
+
+- **WHEN** the recording stops, the recorder fails, or Palette quits
+- **THEN** the control bar is dismissed
+
+### Requirement: Menu bar recording control
+
+While a recording runs, the menu-bar status item SHALL show a red recording indicator and elapsed time as m:ss, refreshing at least once per second. Left-clicking the status item while recording SHALL stop the recording directly. Right-clicking while recording and any click while idle SHALL open the status panel as before, and the status panel SHALL keep its Stop Recording row.
+
+#### Scenario: Menu bar shows elapsed time while recording
+
+- **WHEN** a recording has run for twelve seconds
+- **THEN** the status item shows a red indicator with 0:12 and refreshes every second
+
+#### Scenario: Left click stops the recording
+
+- **WHEN** the user left-clicks the status item while recording
+- **THEN** the recording stops without opening the status panel
+
+#### Scenario: Right click keeps the panel
+
+- **WHEN** the user right-clicks the status item while recording
+- **THEN** the status panel opens as before with its Stop Recording row available

@@ -360,3 +360,200 @@ drained while the child runs and the command SHALL be bounded by a timeout.
 
 - **WHEN** a login-item or LaunchServices command stalls past its timeout
 - **THEN** its process group is terminated and launch continues unaffected
+
+### Requirement: Result selection follows query and scope
+
+Changing the effective query text or the rail scope SHALL reset the result
+selection to the first row and scroll the result list to the top. The bang
+search path SHALL follow the same rule. An unchanged query and scope SHALL keep
+the selected row when results refresh, including cache or provider refresh, a
+same-query re-run and returning from actions mode.
+
+#### Scenario: Backspace re-ranks the list
+
+- **WHEN** `blogs` is showing with `src` selected and the query is backspaced to `blog`
+- **THEN** the selection moves to the first row of the new ranking and the preview follows it
+
+#### Scenario: Typing forward resets selection
+
+- **WHEN** the user has moved the selection down and edits the query
+- **THEN** the selection returns to the first result immediately and stays there when results arrive
+
+#### Scenario: Same-query refresh keeps the row
+
+- **WHEN** the selection is moved down and results refresh for the same query and scope
+- **THEN** the same row stays selected
+
+#### Scenario: Scope switch resets selection
+
+- **WHEN** the user switches to another provider rail scope
+- **THEN** the selection returns to the first result
+
+#### Scenario: Bang query changes reset selection
+
+- **WHEN** a bang query is edited
+- **THEN** the selection returns to the first bang row
+- **AND** refreshing the same bang query keeps the selected row
+
+#### Scenario: Actions mode keeps the owner row
+
+- **WHEN** the user opens actions for a row, filters or closes them
+- **THEN** filtering does not move the result selection and closing returns to the same selected row
+
+### Requirement: Below-list preview
+
+In below mode the preview card SHALL align to the same column as the list card
+and SHALL size its height to the selected content between a compact minimum
+and a cap derived from panel height that keeps the list usable. Toggling
+preview focus SHALL expand the card to the focused maximum and return to its
+content height. Images SHALL scale to fit the available area, stay centred and
+clip with rounded corners. Text previews SHALL scroll with uniform inner
+padding on every side including the bottom.
+
+#### Scenario: Content-aware height
+
+- **WHEN** a short text entry is selected in the below preview
+- **THEN** the preview card hugs the content instead of taking a fixed tall box
+- **AND** a long entry grows the card up to the cap while the list keeps room
+
+#### Scenario: Image fit
+
+- **WHEN** an image entry is selected in the below preview
+- **THEN** the image scales to fit the preview area by width and height and is centred with rounded clipping
+
+#### Scenario: Text padding
+
+- **WHEN** a long text or markdown entry is selected in the below preview
+- **THEN** the text scrolls with inset on every side and the last line never touches the card edge
+
+#### Scenario: Alignment
+
+- **WHEN** the preview is shown below the list
+- **THEN** the preview card and the list card share the same horizontal column
+
+#### Scenario: Focus toggle
+
+- **WHEN** preview focus is toggled in below mode
+- **THEN** the card expands to the focused maximum and returns to its content height without changing the panel frame
+
+### Requirement: Shell-out provider snapshots
+
+Cached shell-out provider listings (git repositories, GitHub listings,
+listening ports, Zellij sessions, Docker containers, system stats and projects)
+SHALL answer a request within their freshness window from the cached snapshot
+without running the underlying commands. After that window expires, a request
+SHALL return the stale snapshot immediately and start at most one background
+refresh; concurrent requests SHALL share that refresh and a later request SHALL
+see the refreshed rows.
+
+#### Scenario: Fresh snapshot hit
+
+- **WHEN** a provider has answered within its freshness window and the user queries it again
+- **THEN** the rows are returned from the snapshot without spawning the underlying command
+
+#### Scenario: Stale snapshot served immediately
+
+- **WHEN** the freshness window has expired and the user queries the provider
+- **THEN** the previous rows are returned immediately while one refresh runs in the background
+- **AND** the next query after the refresh completes shows the fresh rows
+
+#### Scenario: Concurrent stale requests
+
+- **WHEN** several queries arrive after the freshness window expires
+- **THEN** they all return the stale snapshot and together start exactly one refresh
+
+#### Scenario: First request has no snapshot
+
+- **WHEN** a provider is queried for the first time
+- **THEN** the request waits for the build and returns its rows
+
+#### Scenario: Filtering and ordering preserved
+
+- **WHEN** a query filters or ranks cached provider rows
+- **THEN** the rows use the same local matching and order as an uncached response
+
+### Requirement: Stale fallback and invalidation
+
+A failed background refresh SHALL keep serving the previous snapshot and SHALL
+wait for a backoff period before retrying. A mutating provider action that
+clears a cache SHALL discard both fresh and stale snapshots so the next request
+builds fresh rows. Background refreshes SHALL be bounded by their command
+timeouts and SHALL NOT block the search deadline.
+
+#### Scenario: Refresh fails
+
+- **WHEN** a background refresh errors while a stale snapshot exists
+- **THEN** the stale snapshot stays available
+- **AND** another refresh is not attempted until the backoff period ends
+
+#### Scenario: Retry after backoff
+
+- **WHEN** the backoff period has passed and the provider is queried again
+- **THEN** the stale snapshot is returned while a new refresh is attempted
+
+#### Scenario: Mutation clears the snapshot
+
+- **WHEN** a Git, Docker, GitHub, port or project action changes the data behind a cached listing
+- **THEN** the next query rebuilds fresh rows instead of serving or refreshing the old snapshot
+
+#### Scenario: Background refresh misses the search deadline
+
+- **WHEN** the global search deadline passes while a stale snapshot was already shown
+- **THEN** the search returns the stale rows and the refresh finishes on its own without holding the list
+
+### Requirement: Selectable result rows
+
+The host SHALL let a provider mark individual result rows as selectable. Only
+selectable rows SHALL show a checkbox with a checked and unchecked state; rows
+from providers that do not mark them SHALL render unchanged. The host SHALL
+own the set of selected row ids and pass it to the provider when refreshing the
+list.
+
+#### Scenario: Non-selectable providers are unchanged
+
+- **WHEN** a provider returns rows without marking them selectable
+- **THEN** no checkbox is drawn and Space in list focus does not toggle a row
+
+#### Scenario: Toggling with Space
+
+- **WHEN** the list has focus, the highlighted row is selectable, and the user presses Space
+- **THEN** that row toggles checked or unchecked, the action list does not run, and the panel stays open
+
+#### Scenario: Toggling with the mouse
+
+- **WHEN** the user clicks the checkbox on a selectable row
+- **THEN** that row toggles checked or unchecked without activating the row
+
+#### Scenario: Live count update
+
+- **WHEN** the user toggles a selectable row
+- **THEN** the provider is re-queried with the updated selection ids and any selection-count rows refresh without clearing the list or moving focus off the toggled row
+
+### Requirement: Selection lifecycle
+
+Selection SHALL persist across list refreshes and filter typing while the
+selected rows remain present, SHALL drop rows that disappear from the results,
+and SHALL clear when leaving the selecting scope, changing to a query outside
+that scope, hiding the panel, or completing a bulk action. A cancelled
+confirmation SHALL keep the selection.
+
+#### Scenario: Filter hides a selected row
+
+- **WHEN** two rows are selected and a filter leaves only one visible
+- **THEN** only the visible row stays selected
+
+#### Scenario: Leaving the scope
+
+- **WHEN** the query changes to another provider, a plain query, or a
+  non-selectable scope
+- **THEN** the selection clears
+
+#### Scenario: Panel hide clears selection
+
+- **WHEN** the panel hides while rows are selected
+- **THEN** the selection is empty on the next open
+
+#### Scenario: Cancelled confirmation keeps selection
+
+- **WHEN** a bulk action asks for confirmation and the user cancels
+- **THEN** the selection and list stay as they were and nothing runs
