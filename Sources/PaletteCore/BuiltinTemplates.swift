@@ -87,9 +87,7 @@ local p = {
   ansi = { "{{ansi0}}", "{{ansi1}}", "{{ansi2}}", "{{ansi3}}", "{{ansi4}}", "{{ansi5}}", "{{ansi6}}", "{{ansi7}}", "{{ansi8}}", "{{ansi9}}", "{{ansi10}}", "{{ansi11}}", "{{ansi12}}", "{{ansi13}}", "{{ansi14}}", "{{ansi15}}" },
 }
 
-local groups = {
-{{nvim_highlights}}
-}
+{{nvim_groups}}
 
 -- Groups Palette does not paint would keep the colorscheme it
 -- replaced; point them at painted groups instead.

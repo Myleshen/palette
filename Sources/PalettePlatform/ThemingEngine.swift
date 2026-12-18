@@ -175,10 +175,10 @@ public final class ThemingEngine: ObservableObject {
     }
 
     /// `auto` reads the user's real config; `on` and `off` override it.
-    static func transparency(for config: ThemingConfig, home: String) -> TransparencyDetection.Result {
+    static func transparency(for config: ThemingConfig, home: String) -> TransparencyProfile {
         switch config.transparent {
-        case .on: return TransparencyDetection.Result(isTransparent: true, reason: "transparent = on")
-        case .off: return TransparencyDetection.Result(isTransparent: false)
+        case .on: return TransparencyProfile.from(home: home, forced: true)
+        case .off: return .opaque
         case .auto: return TransparencyDetection.detect(home: home)
         }
     }
@@ -281,7 +281,8 @@ public final class ThemingEngine: ObservableObject {
             appearance: palette.appearance,
             themeID: id,
             targets: value.targets,
-            transparentBackgrounds: transparency.isTransparent
+            terminalTransparent: transparency.stripsInTerminal,
+            neovideTransparent: transparency.stripsInNeovide
         )
         Log.shared.info(
             "Applying '\(loaded.theme.name)' (\(id)) · bg \(palette.background) fg \(palette.foreground)",
@@ -298,11 +299,13 @@ public final class ThemingEngine: ObservableObject {
         defer { busy = false }
         var value = config.normalized()
         value.source = .wallpaper
+        let transparency = Self.transparency(for: value, home: includes.home)
         guard let palette = await extractWallpaperPalette(
             appearance: value.darkMode,
             saturation: value.saturation,
             contrast: value.contrast,
-            variant: variant
+            variant: variant,
+            backdropOpacity: transparency.blendOpacity
         ) else {
             let message = Self.missingWallpaperMessage(
                 path: wallpaperURLs.first.map { includes.shortPath($0.path) }
@@ -316,13 +319,13 @@ public final class ThemingEngine: ObservableObject {
             lastResult = result
             return result
         }
-        let transparency = Self.transparency(for: value, home: includes.home)
         let metadata = PaletteMetadata(
             source: "wallpaper",
             theme: "Wallpaper",
             appearance: palette.appearance,
             targets: value.targets,
-            transparentBackgrounds: transparency.isTransparent,
+            terminalTransparent: transparency.stripsInTerminal,
+            neovideTransparent: transparency.stripsInNeovide,
             wallpaperVariant: variant
         )
         // Pywal parity: the picture owns Palette's colours even when nothing is
@@ -348,11 +351,13 @@ public final class ThemingEngine: ObservableObject {
         variant: WallpaperVariant = .faithful
     ) async -> PalettePalette? {
         let value = config.normalized()
+        let transparency = Self.transparency(for: value, home: includes.home)
         let palette = await extractWallpaperPalette(
             appearance: value.darkMode,
             saturation: value.saturation,
             contrast: value.contrast,
-            variant: variant
+            variant: variant,
+            backdropOpacity: transparency.blendOpacity
         )
         previewPalette = palette
         return palette
@@ -365,11 +370,13 @@ public final class ThemingEngine: ObservableObject {
     ) async -> [WallpaperVariant: PalettePalette] {
         let value = config.normalized()
         guard let url = wallpaperURLs.first else { return [:] }
+        let transparency = Self.transparency(for: value, home: includes.home)
         let palettes = await Self.wallpaperPalettes(
             from: url,
             appearance: value.darkMode,
             saturation: value.saturation,
-            contrast: value.contrast
+            contrast: value.contrast,
+            backdropOpacity: transparency.blendOpacity
         )
         if let faithful = palettes[.faithful] { previewPalette = faithful }
         return palettes
@@ -492,6 +499,9 @@ public final class ThemingEngine: ObservableObject {
             }
             if metadata.transparentBackgrounds, config.targets.contains(ThemingTarget.nvim.rawValue) {
                 notes.append("nvim: transparent background (\(transparency.reason))")
+            } else if transparency.isTransparent,
+                      config.targets.contains(ThemingTarget.nvim.rawValue) {
+                notes.append("nvim: palette background kept for translucent Neovide (\(transparency.reason))")
             }
             if succeeded, config.systemAppearance == .auto {
                 let dark = palette.appearance != "light"
@@ -993,7 +1003,8 @@ public final class ThemingEngine: ObservableObject {
         appearance: String,
         saturation: Double,
         contrast: Double,
-        variant: WallpaperVariant = .faithful
+        variant: WallpaperVariant = .faithful,
+        backdropOpacity: Double? = nil
     ) async -> PalettePalette? {
         guard let url = wallpaperURLs.first else { return nil }
         guard let palette = await Self.wallpaperPalette(
@@ -1001,7 +1012,8 @@ public final class ThemingEngine: ObservableObject {
             appearance: appearance,
             saturation: saturation,
             contrast: contrast,
-            variant: variant
+            variant: variant,
+            backdropOpacity: backdropOpacity
         ) else {
             Log.shared.warn("Could not read wallpaper at \(url.path)", source: "theming")
             return nil
@@ -1019,19 +1031,30 @@ public final class ThemingEngine: ObservableObject {
         saturation: Double,
         contrast: Double,
         variant: WallpaperVariant = .faithful,
+        backdropOpacity: Double? = nil,
         readPixels: @escaping @Sendable (URL) -> WallpaperPixels? = { ThemingEngine.readWallpaperPixels($0) }
     ) async -> PalettePalette? {
         await Task.detached(priority: .userInitiated) {
             guard let pixels = readPixels(url) else { return nil }
+            let backdrop = backdropOpacity.map {
+                WallpaperPalette.transparencyBackdrop(pixels: pixels, opacity: $0)
+            }
             let resolved = appearance == "auto"
-                ? WallpaperPalette.suggestedAppearance(pixels: pixels)
+                ? WallpaperPalette.suggestedAppearance(
+                    pixels: pixels,
+                    variant: variant,
+                    saturation: saturation,
+                    contrast: contrast,
+                    backdrop: backdrop
+                )
                 : appearance
             return WallpaperPalette.extract(
                 pixels: pixels,
                 appearance: resolved,
                 saturation: saturation,
                 contrast: contrast,
-                variant: variant
+                variant: variant,
+                backdrop: backdrop
             )
         }.value
     }
@@ -1050,21 +1073,32 @@ public final class ThemingEngine: ObservableObject {
         saturation: Double,
         contrast: Double,
         variants: [WallpaperVariant] = WallpaperVariant.allCases,
+        backdropOpacity: Double? = nil,
         readPixels: @escaping @Sendable (URL) -> WallpaperPixels? = { ThemingEngine.readWallpaperPixels($0) }
     ) async -> [WallpaperVariant: PalettePalette] {
         await Task.detached(priority: .userInitiated) {
             guard let pixels = readPixels(url) else { return [:] }
-            let resolved = appearance == "auto"
-                ? WallpaperPalette.suggestedAppearance(pixels: pixels)
-                : appearance
+            let backdrop = backdropOpacity.map {
+                WallpaperPalette.transparencyBackdrop(pixels: pixels, opacity: $0)
+            }
             var palettes: [WallpaperVariant: PalettePalette] = [:]
             for variant in variants {
+                let resolved = appearance == "auto"
+                    ? WallpaperPalette.suggestedAppearance(
+                        pixels: pixels,
+                        variant: variant,
+                        saturation: saturation,
+                        contrast: contrast,
+                        backdrop: backdrop
+                    )
+                    : appearance
                 palettes[variant] = WallpaperPalette.extract(
                     pixels: pixels,
                     appearance: resolved,
                     saturation: saturation,
                     contrast: contrast,
-                    variant: variant
+                    variant: variant,
+                    backdrop: backdrop
                 )
             }
             return palettes

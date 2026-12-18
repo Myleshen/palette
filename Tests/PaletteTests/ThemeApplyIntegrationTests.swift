@@ -174,7 +174,9 @@ final class ThemeApplyIntegrationTests: XCTestCase {
         XCTAssertEqual(published, 1, "one palette pass, no double apply")
         XCTAssertTrue(result.written.isEmpty, "cross-app theming is off")
         XCTAssertEqual(result.source, "wallpaper")
-        XCTAssertEqual(result.appearance, "dark")
+        // The sandbox kitty has opacity 0.95, so auto appearance compares the
+        // blended backdrop and picks light for this bright fixture.
+        XCTAssertEqual(result.appearance, "light")
         XCTAssertTrue(
             result.status.contains("Cross-app theming is off"),
             "the report says why no files were written: \(result.status)"
