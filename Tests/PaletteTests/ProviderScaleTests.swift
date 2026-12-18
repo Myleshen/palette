@@ -55,12 +55,11 @@ private func withFakeBin<T>(_ bin: URL, _ body: () async throws -> T) async reth
 
 final class ProviderScaleTests: XCTestCase {
     override func setUpWithError() throws {
-        // The synthetic 1000-entry fixtures are a local performance suite (see
-        // `make e2e-scale` / `make test-scale`); running them on the shared CI
-        // runners only inflates PR pipeline time.
-        if ProcessInfo.processInfo.environment["CI"] != nil,
-           ProcessInfo.processInfo.environment["PALETTE_SCALE"] != "1" {
-            throw XCTSkip("provider scale tests are local-only (set PALETTE_SCALE=1 to force)")
+        // The synthetic 1000-entry fixtures run in the normal local `swift test`
+        // gate before a PR; the shared CI runners skip them so pipeline time
+        // stays down.
+        if ProcessInfo.processInfo.environment["CI"] != nil {
+            throw XCTSkip("provider scale tests are local-only")
         }
     }
     override class func tearDown() {
