@@ -2348,7 +2348,7 @@ struct SettingsView: View {
 
                     pickerRow(
                         "Terminal transparency",
-                        help: "Auto keeps Neovim see-through when kitty, Ghostty or Neovide already has an opacity below 1. On drops Normal's background; off always paints the palette background."
+                        help: "Auto reads kitty/Ghostty opacity (drops terminal backgrounds) and Neovide opacity separately: Neovide normal_opacity keeps Normal's background so Neovide blends the palette colour. On forces stripping everywhere; off always paints the palette background."
                     ) {
                         Picker("Terminal transparency", selection: $config.theming.transparent) {
                             Text("Auto").tag(ThemingTransparency.auto)
