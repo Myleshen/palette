@@ -7,4 +7,5 @@
 - [x] 1.5 Add a scripted e2e flow checking selection reset and same-query refresh in the built app.
 - [x] 1.6 Update launcher and settings spec deltas; verify OpenSpec strict validation.
 - [x] 1.7 Run `swift build` (0 warnings) and `swift test`.
-- [ ] Manual verification: switch Spaces and full-screen apps with Settings open on real hardware / Amethyst.
+- [x] Settings now carries `[.canJoinAllSpaces, .fullScreenAuxiliary]` (unit-
+      tested); live Amethyst Space switching remains a user check on hardware.

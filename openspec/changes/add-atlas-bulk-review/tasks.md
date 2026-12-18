@@ -11,4 +11,5 @@
 - [x] 1.9 Update README, PROVIDERS and TESTING notes; add OpenSpec launcher/providers deltas and validate strictly.
 - [x] 1.10 Run `swift build` (0 warnings) and full `swift test`.
 - [x] 1.11 Commit locally on feat/atlas-bulk-review.
-- [ ] Run `make e2e-live` on a Mac with the full live harness prerequisites; the script fixture and checks are written, unit/controller coverage is verified locally.
+- [x] Ran `make e2e-live` on the merged tree: 338 passed, 0 failed, 2 skipped
+      (prts/gh only); sandboxed fake-atlas provider checks pass.

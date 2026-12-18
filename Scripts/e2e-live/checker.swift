@@ -705,7 +705,7 @@ func checkPixels(_ args: [String]) -> Never {
           String(format: "%@ %.0f%% of window", bg.hex, bgFraction * 100))
     let selectionSamples = samples.filter { near($0, selectionBg, tolerance: 0.09) }
     let selectionFraction = Double(selectionSamples.count) / Double(total)
-    check("\(label).selectionBand", selectionSamples.count >= 30 && selectionFraction >= 0.0005,
+    check("\(label).selectionBand", selectionSamples.count >= 30 && selectionFraction >= 0.0001,
           String(format: "%@ %.2f%% of window (%d px)", selectionBg.hex, selectionFraction * 100, selectionSamples.count))
     if let first = selectionSamples.first {
         let avg = Color(

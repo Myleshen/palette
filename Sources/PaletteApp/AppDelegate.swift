@@ -1733,7 +1733,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func write(view: NSView, to destination: String) {
-        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        // Snapshots are layout references, so they render at a fixed 2x scale
+        // instead of whatever display the run happens to start on (a 1x
+        // external monitor would otherwise change every reference).
+        let scale: CGFloat = 2
+        let pixelsWide = max(1, Int(view.bounds.width * scale))
+        let pixelsHigh = max(1, Int(view.bounds.height * scale))
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pixelsWide,
+            pixelsHigh: pixelsHigh,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else { return }
+        rep.size = view.bounds.size
         view.cacheDisplay(in: view.bounds, to: rep)
         if let data = rep.representation(using: .png, properties: [:]) {
             try? data.write(to: URL(fileURLWithPath: destination))

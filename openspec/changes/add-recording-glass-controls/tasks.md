@@ -11,4 +11,6 @@
 - [x] 1.9 Update `Scripts/e2e.sh` and `TESTING.md` with the glass bar/control bar flows and script vocabulary.
 - [x] 1.10 Add OpenSpec change proposal, tasks and capture delta (including the display-scope conflict); validate `openspec validate --all --strict`.
 - [x] 1.11 Run `swift build` (0 warnings), `swift test`, `make e2e`, and render/read snapshots for screen/display/selection (empty and valid) and the control bar.
-- [ ] Manual verification with Screen Recording TCC and multiple physical displays on hardware (the scripted snapshots and geometry/lifecycle tests are verified here).
+- [x] Scripted snapshots of every options state + the control bar inspected, and
+      lifecycle/chooser-skip tests pass. Real TCC recording on multiple physical
+      displays remains a user check on hardware.

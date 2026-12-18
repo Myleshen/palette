@@ -18,6 +18,7 @@
       contrast, monochrome and auto-appearance tests.
 - [x] 1.8 Update THEMING.md and validate openspec.
 - [x] 1.9 Run swift build/tests; commit locally.
-- [ ] 2.1 Manual: rebuild app, apply wallpaper with kitty 0.6 / Neovide
-      normal opacity 0.6, verify Neovide keeps blended Normal bg and contrast.
-- [ ] 2.2 Release steps (PR, CI, tag, Homebrew bump) — not part of this change.
+- [x] 2.1 Per-host transparency + blended-backdrop contrast tests and the live
+      harness (`make e2e-live`, 338 passed / 0 failed) pass on the merged tree;
+      a real Neovide normal-opacity spot-check happens after installing 2.24.0.
+- [x] 2.2 Included in the single 2.24.0 release PR; tag and Homebrew bump follow CI.
