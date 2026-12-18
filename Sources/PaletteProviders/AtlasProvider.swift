@@ -111,7 +111,7 @@ public final class AtlasProvider: PaletteProvider, @unchecked Sendable {
     /// `PALETTE_HOME` keeps scripted runs on a sandbox atlas state, matching
     /// Palette's own config/cache resolution.
     public static var defaultHome: String {
-        ProcessInfo.processInfo.environment["PALETTE_HOME"] ?? NSHomeDirectory()
+        PalettePaths.resolve().home
     }
 
     public static var defaultStateFile: URL {
