@@ -13,7 +13,7 @@ public final class GitProvider: PaletteProvider, @unchecked Sendable {
         icon: "symbol:arrow.triangle.branch"
     )
 
-    private struct Repo {
+    private struct Repo: Sendable {
         var path: String
         var name: String
         var branch: String
@@ -27,14 +27,7 @@ public final class GitProvider: PaletteProvider, @unchecked Sendable {
     }
 
     private actor Cache {
-        var repos: [Repo] = []
-        var at = Date.distantPast
         var output: Output?
-
-        func update(_ repos: [Repo]) {
-            self.repos = repos
-            at = Date()
-        }
 
         func setOutput(_ output: Output?) {
             self.output = output
@@ -44,6 +37,7 @@ public final class GitProvider: PaletteProvider, @unchecked Sendable {
     private let launcher: LauncherService
     private let bridge: HostBridge
     private let cache = Cache()
+    private let reposCache = StaleCache<[Repo]>(ttl: 15)
 
     public init(launcher: LauncherService, bridge: HostBridge) {
         self.launcher = launcher
@@ -67,15 +61,9 @@ public final class GitProvider: PaletteProvider, @unchecked Sendable {
                 providerName: descriptor.name
             )]
         }
-        let cached = await cache.repos
-        let at = await cache.at
-        let repos: [Repo]
-        if Date().timeIntervalSince(at) < 15, !cached.isEmpty {
-            repos = cached
-        } else {
-            repos = await Self.repositories()
-            await cache.update(repos)
-        }
+        let repos = (try? await reposCache.value(for: "repos") {
+            try await Self.repositories()
+        }) ?? []
         let query = request.text.trimmingCharacters(in: .whitespacesAndNewlines)
         var items: [PaletteItem] = []
         if let output = await cache.output,
@@ -107,6 +95,7 @@ public final class GitProvider: PaletteProvider, @unchecked Sendable {
             await run(["log", "--oneline", "-30"], path: path, title: "Recent Log · \(repo)", timeout: 20)
         case "stage":
             await run(["add", "-A"], path: path, title: "Stage All · \(repo)", timeout: 20)
+            await reposCache.invalidate()
         case "commit":
             guard let message = await bridge.prompt(
                 kind: .text,
@@ -114,10 +103,13 @@ public final class GitProvider: PaletteProvider, @unchecked Sendable {
                 placeholder: "Describe the change"
             ), !message.isEmpty else { return }
             await run(["commit", "-m", message], path: path, title: "Commit · \(repo)", timeout: 60)
+            await reposCache.invalidate()
         case "pull":
             await run(["pull", "--ff-only"], path: path, title: "Pull · \(repo)", timeout: 120)
+            await reposCache.invalidate()
         case "push":
             await run(["push"], path: path, title: "Push · \(repo)", timeout: 120)
+            await reposCache.invalidate()
         case "lazygit":
             try await MainActor.run {
                 try launcher.openTerminal(command: "cd \(Self.shellQuote(path)) && lazygit", app: "kitty")
@@ -197,7 +189,7 @@ public final class GitProvider: PaletteProvider, @unchecked Sendable {
         )
     }
 
-    private static func repositories() async -> [Repo] {
+    private static func repositories() async throws -> [Repo] {
         let home = NSHomeDirectory()
         let roots = ["\(home)/dev", "\(home)/dot-files"]
         var paths: [String] = []
@@ -223,7 +215,7 @@ public final class GitProvider: PaletteProvider, @unchecked Sendable {
             }
         }
         let unique = Array(Set(paths)).sorted().prefix(60)
-        return await withTaskGroup(of: Repo?.self) { group in
+        let repos = await withTaskGroup(of: Repo?.self) { group in
             for path in unique {
                 group.addTask { await inspect(path: path) }
             }
@@ -231,8 +223,14 @@ public final class GitProvider: PaletteProvider, @unchecked Sendable {
             for await repo in group {
                 if let repo { repos.append(repo) }
             }
-            return repos.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            return repos
         }
+        // Every candidate failing is a transient error, not an empty workspace:
+        // let the cache keep its stale snapshot and back off.
+        if !unique.isEmpty, repos.isEmpty {
+            throw ProviderError.failed("git status failed for every repository")
+        }
+        return repos.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
     private static func inspect(path: String) async -> Repo? {

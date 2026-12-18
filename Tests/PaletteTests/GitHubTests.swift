@@ -40,6 +40,22 @@ private final class CallLog: @unchecked Sendable {
     }
 }
 
+private actor GitHubFetchState {
+    private var version = 0
+    private var callCount = 0
+
+    func beginRun() -> Int {
+        callCount += 1
+        return version
+    }
+
+    func setVersion(_ value: Int) {
+        version = value
+    }
+
+    var calls: Int { callCount }
+}
+
 final class GitHubTests: XCTestCase {
     private static let prJSON = #"[{"number":1,"title":"PR one","state":"OPEN","isDraft":false,"url":"https://github.com/o/r/pull/1"}]"#
     private static let issueJSON = #"[{"number":2,"title":"Issue two","state":"OPEN","url":"https://github.com/o/r/issues/2"}]"#
@@ -68,6 +84,57 @@ final class GitHubTests: XCTestCase {
         XCTAssertEqual(ends.count, 2)
         // The second call starts before the first one finishes.
         XCTAssertLessThan(starts[1], ends[0])
+    }
+
+    func testStaleListingServesImmediatelyAndRefreshesOnce() async throws {
+        let clock = StaleTestClock()
+        let state = GitHubFetchState()
+        let gate = StaleTestGate()
+        let provider = GitHubProvider(
+            kind: .context,
+            launcher: await MainActor.run { LauncherService() },
+            bridge: GitHubTestBridge(),
+            run: { args, _, _ in
+                let version = await state.beginRun()
+                if version > 0 { await gate.wait() }
+                let title = version == 0 ? "PR one" : "PR two"
+                let payload = args.contains("pr")
+                    ? #"[{"number":1,"title":"\#(title)","state":"OPEN","isDraft":false,"url":"https://github.com/o/r/pull/1"}]"#
+                    : Self.issueJSON
+                return ProcessResult(status: 0, stdout: Data(payload.utf8), stderr: Data())
+            },
+            now: { clock.now }
+        )
+        let request = SearchRequest(text: "o/r", limit: 20, isBound: true)
+
+        let first = try await provider.search(request)
+        XCTAssertEqual(first.first?.title, "PR one")
+        let calls = await state.calls
+        XCTAssertEqual(calls, 2)
+
+        clock.advance(21)
+        await state.setVersion(1)
+        let stale = try await withThrowingTaskGroup(of: [PaletteItem].self) { group in
+            for _ in 0..<5 {
+                group.addTask { try await provider.search(request) }
+            }
+            var all: [[PaletteItem]] = []
+            for try await items in group { all.append(items) }
+            return all
+        }
+        XCTAssertEqual(stale.map { $0.first?.title }, Array(repeating: "PR one", count: 5))
+        // One refresh (the PR + issue pair), not one per stale request.
+        await waitUntilEventually { await state.calls == 4 }
+        await gate.open()
+        await waitUntilEventually {
+            let items = try? await provider.search(request)
+            return items?.first?.title == "PR two"
+        }
+        let fresh = try await provider.search(request)
+        XCTAssertEqual(fresh.map(\.id), ["pr:1", "issue:2"])
+        XCTAssertEqual(fresh.first?.title, "PR two")
+        let finalCalls = await state.calls
+        XCTAssertEqual(finalCalls, 4)
     }
 
     func testFailedIssueCallStillReturnsPullRequests() async throws {

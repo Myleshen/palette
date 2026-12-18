@@ -83,7 +83,7 @@ public final class ProjectProvider: PaletteProvider, @unchecked Sendable {
         icon: "symbol:folder.badge.gearshape"
     )
 
-    private struct Project {
+    private struct Project: Sendable {
         var name: String
         var path: String
         var isWorktree: Bool
@@ -111,13 +111,7 @@ public final class ProjectProvider: PaletteProvider, @unchecked Sendable {
     private let launcher: LauncherService
     private let bridge: HostBridge
     private let terminal: String
-    private actor Cache {
-        var projects: [Project] = []
-        var at = Date.distantPast
-        func update(_ projects: [Project]) { self.projects = projects; at = Date() }
-        func invalidate() { at = .distantPast }
-    }
-    private let cache = Cache()
+    private let cache = StaleCache<[Project]>(ttl: 60)
 
     /// Custom action ids `activate` routes; `term-here` belongs to the host.
     static let handledCustomActions: Set<String> = [
@@ -184,15 +178,9 @@ public final class ProjectProvider: PaletteProvider, @unchecked Sendable {
     }
 
     public func search(_ request: SearchRequest) async throws -> [PaletteItem] {
-        let cached = await cache.projects
-        let at = await cache.at
-        let projects: [Project]
-        if Date().timeIntervalSince(at) < 60, !cached.isEmpty {
-            projects = cached
-        } else {
-            projects = await Self.projects()
-            await cache.update(projects)
-        }
+        let projects = (try? await cache.value(for: "projects") {
+            await Self.projects()
+        }) ?? []
         let query = request.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let candidates = projects.map { "\($0.name) \($0.path)" }
         let indices = await RowFilter.matchingIndices(query: query, candidates: candidates)

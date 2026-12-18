@@ -17,7 +17,7 @@ public final class StatsProvider: PaletteProvider, @unchecked Sendable {
 
     private let bridge: HostBridge
     /// Five shell calls per search; a few seconds of reuse keeps typing cheap.
-    private let rowsCache = ShortCache<[PaletteItem]>(ttl: 3)
+    private let rowsCache = StaleCache<[PaletteItem]>(ttl: 3)
 
     public init(bridge: HostBridge) {
         self.bridge = bridge
@@ -40,21 +40,26 @@ public final class StatsProvider: PaletteProvider, @unchecked Sendable {
     }
 
     private func rows() async -> [PaletteItem] {
-        if let cached = await rowsCache.get("rows") { return cached }
-        let items = await withTaskGroup(of: PaletteItem?.self) { group in
-            group.addTask { await Self.diskRow() }
-            group.addTask { await Self.memoryRow() }
-            group.addTask { await Self.loadRow() }
-            group.addTask { await Self.batteryRow() }
-            group.addTask { await Self.uptimeRow() }
-            var items: [PaletteItem] = []
-            for await item in group {
-                if let item { items.append(item) }
+        do {
+            return try await rowsCache.value(for: "rows") {
+                let items = await withTaskGroup(of: PaletteItem?.self) { group in
+                    group.addTask { await Self.diskRow() }
+                    group.addTask { await Self.memoryRow() }
+                    group.addTask { await Self.loadRow() }
+                    group.addTask { await Self.batteryRow() }
+                    group.addTask { await Self.uptimeRow() }
+                    var items: [PaletteItem] = []
+                    for await item in group {
+                        if let item { items.append(item) }
+                    }
+                    return items.sorted { $0.score > $1.score }
+                }
+                guard !items.isEmpty else { throw ProviderError.failed("stats commands failed") }
+                return items
             }
-            return items.sorted { $0.score > $1.score }
+        } catch {
+            return []
         }
-        await rowsCache.set(items, key: "rows")
-        return items
     }
 
     // MARK: - Rows

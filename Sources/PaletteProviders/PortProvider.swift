@@ -15,7 +15,7 @@ public final class PortProvider: PaletteProvider, @unchecked Sendable {
         icon: "symbol:network"
     )
 
-    private struct Listener {
+    private struct Listener: Sendable {
         var port: Int
         var pid: Int
         var command: String
@@ -25,12 +25,7 @@ public final class PortProvider: PaletteProvider, @unchecked Sendable {
 
     private let launcher: LauncherService
     private let bridge: HostBridge
-    private actor Cache {
-        var listeners: [Listener] = []
-        var at = Date.distantPast
-        func update(_ listeners: [Listener]) { self.listeners = listeners; at = Date() }
-    }
-    private let cache = Cache()
+    private let cache = StaleCache<[Listener]>(ttl: 3)
 
     public init(launcher: LauncherService, bridge: HostBridge) {
         self.launcher = launcher
@@ -38,14 +33,8 @@ public final class PortProvider: PaletteProvider, @unchecked Sendable {
     }
 
     public func search(_ request: SearchRequest) async throws -> [PaletteItem] {
-        let cached = await cache.listeners
-        let at = await cache.at
-        let listeners: [Listener]
-        if Date().timeIntervalSince(at) < 3, !cached.isEmpty {
-            listeners = cached
-        } else {
-            listeners = try await Self.listeners()
-            await cache.update(listeners)
+        let listeners = try await cache.value(for: "listeners") {
+            try await Self.listeners()
         }
         guard !listeners.isEmpty else {
             guard request.isBound else { return [] }
@@ -78,6 +67,7 @@ public final class PortProvider: PaletteProvider, @unchecked Sendable {
         case "kill-term":
             guard await bridge.prompt(kind: .confirm, title: "Send SIGTERM to \(item.title)?", placeholder: nil) != nil else { return }
             if kill(pid_t(pid), SIGTERM) == 0 {
+                await cache.invalidate("listeners")
                 await bridge.notify("Sent SIGTERM to PID \(pid)")
             } else {
                 await bridge.notify("Could not signal PID \(pid)")
@@ -85,6 +75,7 @@ public final class PortProvider: PaletteProvider, @unchecked Sendable {
         case "kill-force":
             guard await bridge.prompt(kind: .confirm, title: "Force kill \(item.title)? Unsaved work will be lost.", placeholder: nil) != nil else { return }
             if kill(pid_t(pid), SIGKILL) == 0 {
+                await cache.invalidate("listeners")
                 await bridge.notify("Force killed PID \(pid)")
             } else {
                 await bridge.notify("Could not kill PID \(pid)")
