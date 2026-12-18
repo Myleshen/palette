@@ -181,8 +181,10 @@ start_flow panel-geometry-capture \
 
 # Editing the query resets the selected row to the top; a same-query refresh
 # keeps a row the user moved to.
+# A bound emoji query is deterministic on every runner (the empty-query app
+# index can stay empty on a bare CI machine).
 start_flow search-selection-reset \
-  'show; wait_until=itemCount>1;timeout=20; key=down; assert=selectionIndex=1; refresh; wait=0.5; assert=selectionIndex=1; query=s; assert=selectionIndex=0; wait=0.5; assert=selectionIndex=0; exit'
+  'show; query=/emoji face; wait_until=itemCount>1;timeout=15; key=down; assert=selectionIndex=1; refresh; wait=0.5; assert=selectionIndex=1; query=/emoji fac; assert=selectionIndex=0; wait=0.5; assert=selectionIndex=0; exit'
 
 # Spotlight is off for these users, so a stray ⌘Q must dismiss, not quit.
 # Reaching dump/exit proves the process survived the terminate request.
