@@ -512,6 +512,9 @@ struct ResultRow: View {
     var pill: Bool = false
     var titleLineLimit: Int = 1
     var rowHeight: CGFloat? = nil
+    var selectedForReview: Bool = false
+    var onActivate: (() -> Void)? = nil
+    var onToggleSelection: (() -> Void)? = nil
 
     /// Armed hover: a parked or jittery pointer must not light a row, so the
     /// highlight waits until the pointer has moved more than a few points
@@ -535,45 +538,64 @@ struct ResultRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            if theme.list.showIcons {
-                ItemIconView(item: item, theme: theme)
+            if item.isSelectable, let onToggleSelection {
+                Button(action: onToggleSelection) {
+                    Image(systemName: selectedForReview ? "checkmark.square.fill" : "square")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundColor(theme.color(
+                            selectedForReview
+                                ? theme.palette.accent
+                                : (selected ? selectedBase : theme.palette.fgMuted)
+                        ))
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(selectedForReview ? "Deselect \(item.title)" : "Select \(item.title)")
             }
-            VStack(alignment: .leading, spacing: 2) {
-                HighlightedText(
-                    text: item.title,
-                    terms: terms,
-                    theme: theme,
-                    size: theme.typography.size,
-                    base: selected ? selectedBase : theme.palette.fg,
-                    match: selected ? selectedMatch : nil,
-                    weight: selected ? .medium : .regular,
-                    lineLimit: titleLineLimit
-                )
-                if theme.list.showSubtitles, let subtitle = item.subtitle ?? item.trouble?.detail, !subtitle.isEmpty {
-                    HStack(spacing: 3) {
-                        if item.trouble != nil {
-                            Image(systemName: "exclamationmark.triangle.fill")
+            HStack(spacing: 10) {
+                if theme.list.showIcons {
+                    ItemIconView(item: item, theme: theme)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    HighlightedText(
+                        text: item.title,
+                        terms: terms,
+                        theme: theme,
+                        size: theme.typography.size,
+                        base: selected ? selectedBase : theme.palette.fg,
+                        match: selected ? selectedMatch : nil,
+                        weight: selected ? .medium : .regular,
+                        lineLimit: titleLineLimit
+                    )
+                    if theme.list.showSubtitles, let subtitle = item.subtitle ?? item.trouble?.detail, !subtitle.isEmpty {
+                        HStack(spacing: 3) {
+                            if item.trouble != nil {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: theme.typography.subtitleSize))
+                            }
+                            Text(subtitle)
                                 .font(.system(size: theme.typography.subtitleSize))
+                                .foregroundColor(theme.color(subtitleColor))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
                         }
-                        Text(subtitle)
-                            .font(.system(size: theme.typography.subtitleSize))
-                            .foregroundColor(theme.color(subtitleColor))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
                     }
                 }
+                Spacer(minLength: 8)
+                if let badge = item.badge {
+                    BadgeView(text: badge, theme: theme, pill: pill)
+                }
+                if showProvider, let name = item.providerName, !name.isEmpty, item.providerID != "apps" {
+                    Text(name)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundColor(theme.color(selected ? selectedBase : theme.palette.fgMuted))
+                        .opacity(selected ? 1 : 0.8)
+                        .lineLimit(1)
+                }
             }
-            Spacer(minLength: 8)
-            if let badge = item.badge {
-                BadgeView(text: badge, theme: theme, pill: pill)
-            }
-            if showProvider, let name = item.providerName, !name.isEmpty, item.providerID != "apps" {
-                Text(name)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundColor(theme.color(selected ? selectedBase : theme.palette.fgMuted))
-                    .opacity(selected ? 1 : 0.8)
-                    .lineLimit(1)
-            }
+            .contentShape(Rectangle())
+            .onTapGesture { onActivate?() }
         }
         .padding(.horizontal, LauncherMetrics.innerPadding)
         .frame(height: rowHeight ?? CGFloat(theme.effectiveRowHeight))
@@ -1332,10 +1354,14 @@ struct LauncherRootView: View {
                                     theme: theme,
                                     pill: isPill,
                                     titleLineLimit: wraps ? 2 : 1,
-                                    rowHeight: CGFloat(theme.effectiveRowHeight) + (wraps ? 16 : 0)
+                                    rowHeight: CGFloat(theme.effectiveRowHeight) + (wraps ? 16 : 0),
+                                    selectedForReview: controller.isSelected(item),
+                                    onActivate: { controller.activate(index) },
+                                    onToggleSelection: item.isSelectable
+                                        ? { controller.toggleSelection(at: index) }
+                                        : nil
                                 )
                                 .id(item.stableID)
-                                .onTapGesture { controller.activate(index) }
                                 .overlay {
                                     RightClickMenuArea { point in
                                         showRowActions(item, at: point)
@@ -1344,7 +1370,19 @@ struct LauncherRootView: View {
                                 .accessibilityElement(children: .combine)
                                 .accessibilityAddTraits(.isButton)
                                 .accessibilityLabel(rowAccessibilityLabel(item))
+                                .accessibilityValue(
+                                    item.isSelectable
+                                        ? (controller.isSelected(item) ? "Selected" : "Not selected")
+                                        : ""
+                                )
                                 .accessibilityAction { controller.activate(index) }
+                                .selectableAccessibilityAction(
+                                    item.isSelectable
+                                        ? (controller.isSelected(item) ? "Deselect" : "Select")
+                                        : nil
+                                ) {
+                                    controller.toggleSelection(at: index)
+                                }
                             }
                         }
                         .padding(.horizontal, LauncherMetrics.innerPadding)
@@ -2480,5 +2518,16 @@ struct TerminalSurface: NSViewRepresentable {
         }
         terminal.processDelegate = nil
         terminal.terminate()
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func selectableAccessibilityAction(_ title: String?, _ action: @escaping () -> Void) -> some View {
+        if let title {
+            self.accessibilityAction(named: Text(title), action)
+        } else {
+            self
+        }
     }
 }

@@ -64,7 +64,7 @@ Where each headline feature landed. Every fix, and everything before 1.8, is in
 | Web app shortcuts registered by Palette, in-app | 2.14.0 |
 | Ask model list mirrors the live endpoint (31 models) | 2.14.0 |
 | Answer sound, Dock bounce and dock badge; ⌘Q dismisses instead of quitting | 2.14.0 |
-| Atlas — fuzzy `/atlas <query>` search, review badge clears on ack | 2.14.0 |
+| Atlas — fuzzy `/atlas <query>` search, review badge clears on ack, bulk `/atlas review` | 2.14.0 |
 | Default search allowlist — the `Plain queries` column in Settings → Providers | 2.13.0 |
 | `app_mode` for `!` bangs — open a search in a web app | 2.13.0 |
 | Ask reliability — 120 s timeout, empty replies fall back to the next model | 2.13.0 – 2.13.1 |
@@ -631,6 +631,15 @@ pane, and **Mark Reviewed** in `⌘K` runs `atlas review <path>`. The provider
 only reads atlas's data and derives the marker, modification time and preview
 path the same way atlas does, so atlas itself needs no change. Tick **Plain queries**
 in Settings → Providers to let it answer unprefixed queries too.
+
+`/atlas review` (optionally `/atlas review <filter>`) switches to the inbox-only
+bulk view. Inbox documents get a checkbox: in list focus (Tab) Space toggles the
+highlighted row, or click the checkbox, and the top row live-counts **Review N
+selected**. Confirming that row runs one `atlas review <paths...>` call for just
+the ticked documents; **Mark all M reviewed** confirms and runs `atlas review
+--all`. Both keep the panel open, notify how many documents were reviewed, and
+clear the selection; pressing Escape on the confirmation keeps the selection.
+`⏎` on a document still opens it.
 
 ### Bitwarden
 

@@ -42,6 +42,15 @@ case "${1:-}" in
         printf 'query=%s; wait=0.8; dump=%s/%s.json; ' "$query" "$DIR" "$label"
       fi
     done
+    # Atlas bulk review: tick both sandbox inbox docs with Space, confirm the
+    # batch row, and dump the selection and post-review state.
+    printf 'query=/atlas review; wait=0.8; focus=list; key=down; key=space; wait=0.8;'
+    printf 'key=down; key=space; wait=0.8; dump=%s/atlas-review-selected.json;' "$DIR"
+    printf 'assert=selectedCount=2; assert=firstTitle~=^Review 2 selected$;'
+    printf 'key=up; key=up; key=up; key=enter; wait=0.4;'
+    printf 'assert=promptTitle~=Mark 2 documents; key=enter; wait=1.2;'
+    printf 'dump=%s/atlas-review-done.json; assert=selectedCount=0;' "$DIR"
+    printf 'assert=firstTitle=Mark all 2 reviewed; assert=statusMessage~=Reviewed 2 documents; '
     printf 'hide; '
     ;;
   check)
@@ -61,6 +70,18 @@ case "${1:-}" in
         fi
       fi
     done
+    "$CHECKER" provider "$DIR/atlas-review-selected.json" atlas \
+      --title-regex '^Review 2 selected$' --label provider.atlasReviewSelected || rc=1
+    "$CHECKER" provider "$DIR/atlas-review-done.json" atlas \
+      --title-regex '^Mark all 2 reviewed$' --label provider.atlasReviewDone || rc=1
+    "$CHECKER" selection "$DIR/atlas-review-selected.json" 2 2 provider.atlasReviewSelection || rc=1
+    "$CHECKER" selection "$DIR/atlas-review-done.json" 0 2 provider.atlasReviewReset || rc=1
+    if [ -n "${ATLAS_REVIEW_LOG:-}" ] && [ -n "${ATLAS_FIXTURE_DIR:-}" ]; then
+      "$CHECKER" argv "$ATLAS_REVIEW_LOG" provider.atlasReviewArgv \
+        CALL review "$ATLAS_FIXTURE_DIR/atlas-alpha.md" "$ATLAS_FIXTURE_DIR/atlas beta.md" || rc=1
+    else
+      echo "SKIP provider.atlasReviewArgv — ATLAS_REVIEW_LOG/ATLAS_FIXTURE_DIR not set"
+    fi
     for entry in "${SKIPPED[@]}"; do
       IFS='|' read -r label reason <<<"$entry"
       echo "SKIP provider.$label — $reason"

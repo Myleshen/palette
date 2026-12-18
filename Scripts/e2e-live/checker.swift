@@ -771,21 +771,23 @@ func checkProvider(_ args: [String]) -> Never {
     let provider = args[2]
     var titleRegex = ""
     var allowEmpty = false
+    var label = "provider.\(provider)"
     var i = 3
     while i < args.count {
         if args[i] == "--title-regex", i + 1 < args.count { titleRegex = args[i + 1]; i += 2 }
         else if args[i] == "--allow-empty" { allowEmpty = true; i += 1 }
+        else if args[i] == "--label", i + 1 < args.count { label = args[i + 1]; i += 2 }
         else { i += 1 }
     }
     guard let data = FileManager.default.contents(atPath: dump),
           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
           let items = object["items"] as? [[String: Any]] else {
-        check("provider.\(provider)", false, "unreadable dump \(dump)")
+        check(label, false, "unreadable dump \(dump)")
         finish()
     }
     let matching = items.filter { ($0["providerID"] as? String) == provider }
     if matching.isEmpty && allowEmpty {
-        check("provider.\(provider)", true, "empty state (0 rows) accepted")
+        check(label, true, "empty state (0 rows) accepted")
         finish()
     }
     var candidates = matching
@@ -796,8 +798,48 @@ func checkProvider(_ args: [String]) -> Never {
         }
     }
     let firstTitle = candidates.first?["title"] as? String ?? ""
-    check("provider.\(provider)", !candidates.isEmpty,
+    check(label, !candidates.isEmpty,
           candidates.isEmpty ? "no matching row in \(dump) (\(matching.count) rows for provider)" : "row '\(firstTitle)'")
+    finish()
+}
+
+func checkSelection(_ args: [String]) -> Never {
+    guard args.count >= 5, let expectedSelected = Int(args[2]), let expectedSelectable = Int(args[3]) else {
+        print("selection: missing dump/counts/label")
+        exit(2)
+    }
+    let dump = args[1]
+    let label = args[4]
+    guard let data = FileManager.default.contents(atPath: dump),
+          let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let items = object["items"] as? [[String: Any]] else {
+        check(label, false, "unreadable dump \(dump)")
+        finish()
+    }
+    let selected = items.filter { ($0["selected"] as? Bool) == true }
+    let selectable = items.filter { ($0["selectable"] as? Bool) == true }
+    let selectedCount = object["selectedCount"] as? Int ?? -1
+    let onlySelectableSelected = selected.allSatisfy { ($0["selectable"] as? Bool) == true }
+    let ok = selectedCount == expectedSelected
+        && selected.count == expectedSelected
+        && selectable.count == expectedSelectable
+        && onlySelectableSelected
+    let top = items.first?["title"] as? String ?? ""
+    check(label, ok, "selected=\(selected.count) selectable=\(selectable.count) top='\(top)'")
+    finish()
+}
+
+func checkArgv(_ args: [String]) -> Never {
+    guard args.count >= 4 else { print("argv: missing log/label/expected"); exit(2) }
+    let log = args[1]
+    let label = args[2]
+    let expected = Array(args.dropFirst(3))
+    guard let text = try? String(contentsOfFile: log, encoding: .utf8) else {
+        check(label, false, "missing log \(log)")
+        finish()
+    }
+    let lines = text.split(separator: "\n", omittingEmptySubsequences: false).dropLast().map(String.init)
+    check(label, lines == expected, lines.joined(separator: " "))
     finish()
 }
 
@@ -872,7 +914,7 @@ func checkBlank(_ args: [String]) -> Never {
 
 let argv = CommandLine.arguments
 guard argv.count >= 2 else {
-    print("usage: checker.swift <palette|nvim|kitty|fish|pixels|provider|scope> ...")
+    print("usage: checker.swift <palette|nvim|kitty|fish|pixels|provider|selection|argv|scope> ...")
     exit(2)
 }
 switch argv[1] {
@@ -882,6 +924,8 @@ case "kitty": checkKitty(Array(argv.dropFirst()))
 case "fish": checkFish(Array(argv.dropFirst()))
 case "pixels": checkPixels(Array(argv.dropFirst()))
 case "provider": checkProvider(Array(argv.dropFirst()))
+case "selection": checkSelection(Array(argv.dropFirst()))
+case "argv": checkArgv(Array(argv.dropFirst()))
 case "scope": checkScope(Array(argv.dropFirst()))
 case "changed": checkChanged(Array(argv.dropFirst()))
 case "blank": checkBlank(Array(argv.dropFirst()))

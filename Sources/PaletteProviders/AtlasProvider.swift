@@ -94,7 +94,7 @@ public final class AtlasProvider: PaletteProvider, @unchecked Sendable {
         bridge: HostBridge? = nil,
         stateFile: URL = AtlasProvider.defaultStateFile,
         previewDirectory: URL = AtlasProvider.defaultPreviewDirectory,
-        home: String = NSHomeDirectory(),
+        home: String = AtlasProvider.defaultHome,
         toolPath: @escaping () -> String? = { ToolLocator.shared.path(for: "atlas") }
     ) {
         self.bridge = bridge
@@ -108,16 +108,22 @@ public final class AtlasProvider: PaletteProvider, @unchecked Sendable {
         )
     }
 
+    /// `PALETTE_HOME` keeps scripted runs on a sandbox atlas state, matching
+    /// Palette's own config/cache resolution.
+    public static var defaultHome: String {
+        ProcessInfo.processInfo.environment["PALETTE_HOME"] ?? NSHomeDirectory()
+    }
+
     public static var defaultStateFile: URL {
-        URL(fileURLWithPath: PathExpansion.expand("~/.config/atlas/state.json"))
+        URL(fileURLWithPath: PathExpansion.expand("~/.config/atlas/state.json", home: defaultHome))
     }
 
     public static var defaultPreviewDirectory: URL {
-        URL(fileURLWithPath: PathExpansion.expand("~/.cache/atlas/preview"), isDirectory: true)
+        URL(fileURLWithPath: PathExpansion.expand("~/.cache/atlas/preview", home: defaultHome), isDirectory: true)
     }
 
     public static var indexFile: String {
-        PathExpansion.expand("~/atlas.html")
+        PathExpansion.expand("~/atlas.html", home: defaultHome)
     }
 
     public func search(_ request: SearchRequest) async throws -> [PaletteItem] {
@@ -128,6 +134,9 @@ public final class AtlasProvider: PaletteProvider, @unchecked Sendable {
             return request.isBound ? [setupItem()] : []
         }
         let query = request.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let filter = Self.reviewFilter(query: query, isBound: request.isBound) {
+            return await reviewItems(snapshot, filter: filter, selectedIDs: request.selectedIDs)
+        }
         let candidates = snapshot.entries.map(\.haystack)
         let indices = await RowFilter.matchingIndices(query: query, candidates: candidates)
         let matched = indices.map { index -> (entry: Entry, score: Double) in
@@ -154,18 +163,62 @@ public final class AtlasProvider: PaletteProvider, @unchecked Sendable {
 
     public func activate(_ item: PaletteItem, action: PaletteAction) async throws {
         // open, reveal, copy-path and open-index are host-side action kinds;
-        // only the review round trip runs here.
-        guard action.id == "review",
-              let value = action.value.text,
-              value.hasPrefix("review:") else { return }
-        let path = String(value.dropFirst("review:".count))
+        // only the review round trips run here.
+        if action.id == "review" {
+            guard let value = action.value.text,
+                  value.hasPrefix("review:") else { return }
+            let path = String(value.dropFirst("review:".count))
+            try await runReview(arguments: ["review", path], successMessage: "Reviewed \(item.title)")
+            return
+        }
+        guard action.id == "review-selected" || action.id == "review-all" else { return }
+        let arguments: [String]
+        let count: Int
+        let title: String
+        if action.id == "review-selected" {
+            guard let paths = action.value.list, !paths.isEmpty else { return }
+            count = paths.count
+            let noun = count == 1 ? "document" : "documents"
+            title = "Mark \(count) \(noun) reviewed?"
+            arguments = ["review"] + paths
+        } else {
+            let snapshot = await cache.load(config)
+            let inboxCount = snapshot.entries.filter(\.isInbox).count
+            guard inboxCount > 0 else { return }
+            count = inboxCount
+            title = "Mark all \(inboxCount) reviewed?"
+            arguments = ["review", "--all"]
+        }
         guard let tool = toolPath() else {
+            await bridge?.notify("atlas is not installed")
+            throw ProviderError.toolMissing("atlas")
+        }
+        let noun = count == 1 ? "document" : "documents"
+        let placeholder = action.id == "review-all"
+            ? "Removes the review marker from every document in the inbox."
+            : "Removes the review marker from \(count) \(noun)."
+        guard await bridge?.prompt(kind: .confirm, title: title, placeholder: placeholder) != nil else {
+            throw ProviderError.cancelled
+        }
+        try await runReview(
+            tool: tool,
+            arguments: arguments,
+            successMessage: "Reviewed \(count) \(noun)"
+        )
+    }
+
+    private func runReview(
+        tool resolvedTool: String? = nil,
+        arguments: [String],
+        successMessage: String
+    ) async throws {
+        guard let tool = resolvedTool ?? toolPath() else {
             await bridge?.notify("atlas is not installed")
             throw ProviderError.toolMissing("atlas")
         }
         let result: ProcessResult
         do {
-            result = try await ProcessRunner.run([tool, "review", path], timeout: 30)
+            result = try await ProcessRunner.run([tool] + arguments, timeout: 60)
         } catch {
             await bridge?.notify("atlas review failed: \(error.localizedDescription)")
             throw error
@@ -176,12 +229,93 @@ public final class AtlasProvider: PaletteProvider, @unchecked Sendable {
             await bridge?.notify("atlas review failed: \(message.isEmpty ? "exit \(result.status)" : message)")
             throw ProviderError.failed(message.isEmpty ? "atlas review failed" : message)
         }
-        await bridge?.notify("Reviewed \(item.title)")
+        await bridge?.notify(successMessage)
     }
 
     // MARK: - Rows
 
-    private func item(_ entry: Entry, score: Double) async -> PaletteItem {
+    /// `review` or `review <filter>` is the inbox-only selection scope; nil
+    /// leaves the bound provider on its normal document search.
+    static func reviewFilter(query: String, isBound: Bool) -> String? {
+        guard isBound else { return nil }
+        let parts = query.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        guard let first = parts.first, first.lowercased() == "review" else { return nil }
+        return parts.count > 1
+            ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+            : ""
+    }
+
+    private func reviewItems(
+        _ snapshot: Snapshot,
+        filter: String,
+        selectedIDs: Set<String>
+    ) async -> [PaletteItem] {
+        let inbox = snapshot.entries.filter(\.isInbox)
+        guard !inbox.isEmpty else { return [] }
+        let candidates = inbox.map(\.haystack)
+        let indices = await RowFilter.matchingIndices(query: filter, candidates: candidates)
+        let matched = indices.map { index -> (entry: Entry, score: Double) in
+            let entry = inbox[index]
+            let score = filter.isEmpty ? 0 : (Ranking.score(query: filter, candidate: candidates[index]) ?? 0)
+            return (entry, score)
+        }
+        let sorted = matched.sorted { lhs, rhs in
+            if lhs.score != rhs.score { return lhs.score > rhs.score }
+            if lhs.entry.lastSeen != rhs.entry.lastSeen { return lhs.entry.lastSeen > rhs.entry.lastSeen }
+            if lhs.entry.mtime != rhs.entry.mtime { return lhs.entry.mtime > rhs.entry.mtime }
+            return lhs.entry.path < rhs.entry.path
+        }
+        let selected = sorted.map(\.entry.path).filter { selectedIDs.contains($0) }
+        var items: [PaletteItem] = []
+        if !selected.isEmpty {
+            let title = "Review \(selected.count) selected"
+            items.append(reviewActionItem(
+                id: "atlas:review-selected",
+                title: title,
+                subtitle: "Mark selected documents reviewed",
+                icon: "checkmark.circle",
+                action: PaletteAction(
+                    id: "review-selected",
+                    title: title,
+                    kind: .custom,
+                    value: .list(selected)
+                )
+            ))
+        }
+        let allTitle = "Mark all \(inbox.count) reviewed"
+        items.append(reviewActionItem(
+            id: "atlas:review-all",
+            title: allTitle,
+            subtitle: "Ack every document in the review inbox",
+            icon: "checkmark.circle.fill",
+            action: PaletteAction(id: "review-all", title: allTitle, kind: .custom)
+        ))
+        for (entry, score) in sorted.prefix(100) {
+            items.append(await item(entry, score: score, selectable: true))
+        }
+        return items
+    }
+
+    private func reviewActionItem(
+        id: String,
+        title: String,
+        subtitle: String,
+        icon: String,
+        action: PaletteAction
+    ) -> PaletteItem {
+        PaletteItem(
+            id: id,
+            title: title,
+            subtitle: subtitle,
+            icon: .symbol(icon),
+            score: 20_000,
+            actions: [action],
+            providerID: descriptor.id,
+            providerName: descriptor.name
+        )
+    }
+
+    private func item(_ entry: Entry, score: Double, selectable: Bool = false) async -> PaletteItem {
         let path = entry.path
         var actions = [
             PaletteAction(id: "open", title: "Open", kind: .openPath, value: .text(path)),
@@ -208,6 +342,7 @@ public final class AtlasProvider: PaletteProvider, @unchecked Sendable {
             score: 1_000 + score,
             actions: actions,
             preview: preview(entry, previewPath: previewPath),
+            selectable: selectable ? true : nil,
             providerID: descriptor.id,
             providerName: descriptor.name
         )

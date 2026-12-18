@@ -120,6 +120,8 @@ public struct PaletteItem: Identifiable, Equatable, Sendable, Codable {
     public var preview: ItemPreview?
     /// Set when the row already knows it cannot work as usual.
     public var trouble: ItemTrouble?
+    /// Rows the host may multi-select with Space; nil/false shows no checkbox.
+    public var selectable: Bool?
     public var providerID: String
     public var providerName: String?
 
@@ -135,6 +137,7 @@ public struct PaletteItem: Identifiable, Equatable, Sendable, Codable {
         actions: [PaletteAction] = [],
         preview: ItemPreview? = nil,
         trouble: ItemTrouble? = nil,
+        selectable: Bool? = nil,
         providerID: String,
         providerName: String? = nil
     ) {
@@ -149,12 +152,15 @@ public struct PaletteItem: Identifiable, Equatable, Sendable, Codable {
         self.actions = actions
         self.preview = preview
         self.trouble = trouble
+        self.selectable = selectable
         self.providerID = providerID
         self.providerName = providerName
     }
 
     /// The id used for frecency and selection preservation across refreshes.
     public var stableID: String { "\(providerID):\(id)" }
+
+    public var isSelectable: Bool { selectable == true }
 
     public var primaryAction: PaletteAction? {
         actions.first
@@ -182,12 +188,21 @@ public struct SearchRequest: Sendable {
     public var terms: [String]
     public var limit: Int
     public var isBound: Bool
+    /// Provider-local row ids currently toggled on with Space.
+    public var selectedIDs: Set<String>
 
-    public init(text: String, terms: [String]? = nil, limit: Int = 20, isBound: Bool = true) {
+    public init(
+        text: String,
+        terms: [String]? = nil,
+        limit: Int = 20,
+        isBound: Bool = true,
+        selectedIDs: Set<String> = []
+    ) {
         self.text = text
         self.terms = terms ?? text.split(whereSeparator: \.isWhitespace).map(String.init)
         self.limit = limit
         self.isBound = isBound
+        self.selectedIDs = selectedIDs
     }
 }
 

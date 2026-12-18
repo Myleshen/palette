@@ -1140,6 +1140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var scopeLabel: String
         var selectionIndex: Int
         var itemCount: Int
+        var selectedCount: Int
         var actionsMode: Bool
         var previewEnabled: Bool
         var railFocused: Bool
@@ -1188,7 +1189,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private static let scriptKeys = [
         "panelVisible", "appActive", "query", "scopeLabel", "selectionIndex", "itemCount",
-        "actionsMode", "previewEnabled", "railFocused", "stripFocused",
+        "selectedCount", "actionsMode", "previewEnabled", "railFocused", "stripFocused",
         "focusZone", "railID",
         "scratchpadActive", "terminalActive", "terminalExited", "askWindows",
         "askStreaming", "askTurns", "askChats", "askBadge",
@@ -1212,6 +1213,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             scopeLabel: searchController?.scopeLabel ?? "",
             selectionIndex: searchController?.selectionIndex ?? 0,
             itemCount: searchController?.items.count ?? 0,
+            selectedCount: searchController?.selectedIDs.count ?? 0,
             actionsMode: searchController?.actionsMode ?? false,
             previewEnabled: searchController?.previewEnabled ?? false,
             railFocused: searchController?.railFocused ?? false,
@@ -1275,6 +1277,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "appActive": return String(observation.appActive)
         case "selectionIndex": return String(observation.selectionIndex)
         case "itemCount": return String(observation.itemCount)
+        case "selectedCount": return String(observation.selectedCount)
         case "actionsMode": return String(observation.actionsMode)
         case "previewEnabled": return String(observation.previewEnabled)
         case "railFocused": return String(observation.railFocused)
@@ -1346,7 +1349,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case "!=": return have != want ? nil : "\(key)=\(actual), expected != \(want)"
             default: return "'\(op)' is not supported for \(key)"
             }
-        case "selectionIndex", "itemCount", "paletteMenuProbe", "paletteMenuRows", "statusPanelRows", "themeMenuRows", "themeMenuRendered", "captureChooserSelection", "thumbsLoaded", "thumbsTotal", "registeredHotkeys":
+        case "selectionIndex", "itemCount", "selectedCount", "paletteMenuProbe", "paletteMenuRows", "statusPanelRows", "themeMenuRows", "themeMenuRendered", "captureChooserSelection", "thumbsLoaded", "thumbsTotal", "registeredHotkeys":
             guard let want = Int(expected), let have = Int(actual) else {
                 return "\(key) expects a number, got '\(expected)'"
             }
@@ -1528,6 +1531,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             "scopeLabel": observation.scopeLabel,
             "selectionIndex": observation.selectionIndex,
             "itemCount": observation.itemCount,
+            "selectedCount": observation.selectedCount,
             "actionsMode": observation.actionsMode,
             "previewEnabled": observation.previewEnabled,
             "railFocused": observation.railFocused,
@@ -1587,6 +1591,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     "providerID": $0.providerID,
                     "actions": $0.actions.map { "\($0.id):\($0.title)" },
                     "hasPreview": $0.preview != nil,
+                    "selectable": $0.isSelectable,
+                    "selected": searchController?.isSelected($0) ?? false,
                 ]
             },
             "firstTitle": observation.items.first?.title ?? "",
