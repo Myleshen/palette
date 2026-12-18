@@ -152,8 +152,10 @@ fi
 # A real NSPanel must land at the configured size inside the active screen's
 # visible frame, and a capture request (which needs Screen Recording TCC, not
 # granted on CI) must not take the panel down with it.
+# One display keeps the screenshot direct on every CI/local screen layout; the
+# two-display chooser path has its own flow below.
 run_flow panel-geometry-capture \
-  'show; wait=0.8; assert=panelGeometryOK=true; shot; wait=1.5; assert=panelVisible=true; exit'
+  'show; wait=0.8; assert=panelGeometryOK=true; capture_displays=1; shot; wait=1.5; assert=panelVisible=true; exit'
 
 # Editing the query resets the selected row to the top; a same-query refresh
 # keeps a row the user moved to.
