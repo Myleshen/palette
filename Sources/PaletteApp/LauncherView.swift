@@ -1358,6 +1358,12 @@ struct LauncherRootView: View {
                             proxy.scrollTo(stableID, anchor: .center)
                         }
                     }
+                    .onChange(of: controller.scrollToTopToken) { _, _ in
+                        guard let first = controller.items.first else { return }
+                        withAnimation(reduceMotion ? nil : theme.scrollAnimation) {
+                            proxy.scrollTo(first.stableID, anchor: .top)
+                        }
+                    }
                 }
             }
         }

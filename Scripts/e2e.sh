@@ -155,6 +155,11 @@ fi
 run_flow panel-geometry-capture \
   'show; wait=0.8; assert=panelGeometryOK=true; shot; wait=1.5; assert=panelVisible=true; exit'
 
+# Editing the query resets the selected row to the top; a same-query refresh
+# keeps a row the user moved to.
+run_flow search-selection-reset \
+  'show; wait_until=itemCount>1;timeout=5; key=down; assert=selectionIndex=1; refresh; wait=0.5; assert=selectionIndex=1; query=s; assert=selectionIndex=0; wait=0.5; assert=selectionIndex=0; exit'
+
 # Spotlight is off for these users, so a stray ⌘Q must dismiss, not quit.
 # Reaching dump/exit proves the process survived the terminate request.
 run_flow quit-intercepted \

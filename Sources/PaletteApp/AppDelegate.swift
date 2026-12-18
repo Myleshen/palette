@@ -4337,6 +4337,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Same space behaviour as the launcher and other Palette panels so Settings
+    /// follows the user across Spaces and full-screen apps.
+    static let settingsWindowCollectionBehavior: NSWindow.CollectionBehavior = [
+        .canJoinAllSpaces, .fullScreenAuxiliary,
+    ]
+
     private func showSettings() {
         panel?.hide(activatePrevious: false)
         if let settingsWindow {
@@ -4359,7 +4365,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.isReleasedWhenClosed = false
         window.isOpaque = false
         window.contentMinSize = NSSize(width: 820, height: 560)
-        window.collectionBehavior.insert(.fullScreenPrimary)
+        window.collectionBehavior = Self.settingsWindowCollectionBehavior
         // A scripted run must not persist a test frame into the user's prefs.
         if !isScriptMode { window.setFrameAutosaveName("PaletteSettings") }
         // A themed (not transparent) titlebar keeps AppKit's native window drag.
