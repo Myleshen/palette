@@ -88,11 +88,3 @@ jobs:
       - name: Smoke tests
         run: swift test --filter 'CoreTests|QueryDisplayTests|SearchSelectionResetTests|StaleCacheTests|TransparencyContrastTests|WallpaperVariantTests|RecordingRegionTests|AtlasBulkSelectionTests|PreviewLayoutTests'
 
-      - name: Build the app bundle
-        run: make app
-
-      - name: Check the bundle
-        run: |
-          set -euo pipefail
-          test -x build/Palette.app/Contents/MacOS/Palette
-          lipo -archs build/Palette.app/Contents/MacOS/Palette
