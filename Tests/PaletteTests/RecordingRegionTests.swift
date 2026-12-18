@@ -162,15 +162,17 @@ final class RecordingRegionTests: XCTestCase {
     }
 
     func testBoundaryForDisplayTargetAndWholeScreen() {
+        // IDs deliberately avoid a small real CGMainDisplayID(), which would
+        // win the unknown-display fallback on some machines.
         let screens = [
-            BoundaryScreen(frame: mainFrame, displayID: 1),
-            BoundaryScreen(frame: leftFrame, displayID: 2),
+            BoundaryScreen(frame: mainFrame, displayID: 101),
+            BoundaryScreen(frame: leftFrame, displayID: 102),
         ]
         let display = RecordingBoundary.windows(
             options: RecordingOptions(target: .display, display: 2),
             screens: screens,
             mainDisplayHeight: 900,
-            selectedDisplayID: 2
+            selectedDisplayID: 102
         )
         XCTAssertEqual(display.count, 1)
         XCTAssertEqual(display.first?.frame, leftFrame)
@@ -180,7 +182,7 @@ final class RecordingRegionTests: XCTestCase {
             options: RecordingOptions(target: .display, display: 9),
             screens: screens,
             mainDisplayHeight: 900,
-            selectedDisplayID: 99
+            selectedDisplayID: 999
         )
         XCTAssertEqual(unknownDisplay.first?.frame, mainFrame, "unknown display falls back to main")
 

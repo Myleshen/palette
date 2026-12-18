@@ -241,13 +241,13 @@ public final class ProviderRegistry: @unchecked Sendable {
         Set(globalProviders.map { $0.descriptor.id })
     }
 
-    public func search(raw: String) async -> RegistrySearchResult {
+    public func search(raw: String, selectedIDs: Set<String> = []) async -> RegistrySearchResult {
         let parsed = parser.parse(raw)
         var diagnostics: [Diagnostic] = []
 
         switch parsed.scope {
         case .provider(let id):
-            return await searchProvider(id, text: parsed.text, parsed: parsed)
+            return await searchProvider(id, text: parsed.text, parsed: parsed, selectedIDs: selectedIDs)
 
         case .global:
             let providers = globalProviders
@@ -307,9 +307,13 @@ public final class ProviderRegistry: @unchecked Sendable {
     }
 
     /// Search one provider without a trigger, for rail entries such as Apps.
-    public func search(providerID id: String, text: String) async -> RegistrySearchResult {
+    public func search(
+        providerID id: String,
+        text: String,
+        selectedIDs: Set<String> = []
+    ) async -> RegistrySearchResult {
         let parsed = ParsedQuery(raw: text, scope: .provider(id), text: text)
-        return await searchProvider(id, text: text, parsed: parsed)
+        return await searchProvider(id, text: text, parsed: parsed, selectedIDs: selectedIDs)
     }
 
     private struct BoundOutcome: Sendable {
@@ -317,7 +321,12 @@ public final class ProviderRegistry: @unchecked Sendable {
         var diagnostic: Diagnostic?
     }
 
-    private func searchProvider(_ id: String, text: String, parsed: ParsedQuery) async -> RegistrySearchResult {
+    private func searchProvider(
+        _ id: String,
+        text: String,
+        parsed: ParsedQuery,
+        selectedIDs: Set<String> = []
+    ) async -> RegistrySearchResult {
         guard let provider = byID[id] else {
             return RegistrySearchResult(
                 items: [],
@@ -327,7 +336,9 @@ public final class ProviderRegistry: @unchecked Sendable {
         }
         let outcome = await ProviderDeadline.race(timeout: boundDeadline) { [self] in
             do {
-                let items = try await provider.search(SearchRequest(text: text, limit: 5000, isBound: true))
+                let items = try await provider.search(
+                    SearchRequest(text: text, limit: 5000, isBound: true, selectedIDs: selectedIDs)
+                )
                 return BoundOutcome(items: Array(items.prefix(5000)), diagnostic: nil)
             } catch is CancellationError {
                 return BoundOutcome(items: [], diagnostic: nil)

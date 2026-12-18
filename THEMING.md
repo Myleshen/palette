@@ -353,7 +353,8 @@ the template file.
 | `{{ansi0}}` … `{{ansi15}}` | ANSI slots 0–15 |
 | `{{appearance}}` `{{theme_name}}` `{{theme_id}}` `{{generated_at}}` | palette metadata |
 | `{{chip_text_ansi0}}` … `{{chip_text_ansi15}}`, `{{chip_text_muted}}` | a readable text colour for that chip background |
-| `{{nvim_highlights}}` `{{nvim_links}}` | Neovim group/link rows (nvim template only) |
+| `{{nvim_groups}}` `{{nvim_links}}` | Neovim group tables/links (nvim template only); `nvim_groups` picks opaque vs transparent groups at runtime for Neovide vs terminals |
+| `{{nvim_highlights}}` | legacy Neovim row token kept for custom templates; only strips when terminal and Neovide both strip |
 | `{{zellij_roles}}` | zellij's contrast-corrected UI role block (zellij template only) |
 
 Hex values keep the target's real format: `#rrggbb` in kitty, Ghostty, the XML
@@ -407,9 +408,57 @@ slot so slots never collapse into near-duplicates; the collision pass then
 repairs any remaining collision inside the same band, and no slot is pushed
 toward near-white. Foreground, accent, selection, muted and border roles keep
 their existing readability floors, and an explicit `saturation` above the Vivid
-floor still wins; an explicit `contrast` affects Faithful only. The variant is
-picked per apply and is never stored; `palette.json` records it for diagnostics
-only.
+floor still wins; an explicit `contrast` affects Faithful only. On a truly
+greyscale picture Vivid no longer lets HLS hue 0 invent a red wash: neutral
+slots use the picture's dominant chromatic hue when it has one, otherwise a
+cool ~210° accent hue with varied hue/saturation/lightness so the twelve slots
+stay saturated, distinct and inside the contrast band. The variant is picked
+per apply and is never stored; `palette.json` records it for diagnostics only.
+
+### Transparency and backdrop contrast
+
+`transparent = "auto"` reads each host separately instead of one global bool:
+
+- kitty (`background_opacity`) and Ghostty (`background-opacity`) below 1 make
+  the terminal see-through: terminal Neovim drops panel backgrounds.
+- Neovide `neovide_normal_opacity < 1` with `neovide_opacity = 1` keeps
+  `Normal`/panel backgrounds, so Neovide blends the palette's background colour
+  over the wallpaper itself; it does not strip.
+- Neovide `neovide_opacity < 1` makes the whole editor see-through: Neovide
+  strips panel backgrounds.
+- `transparent = "on"` forces stripping in both hosts; `"off"` disables
+  detection. Forced transparency with no detected host opacity assumes a 0.6
+  blend for the contrast calculation.
+
+`nvim.lua` is shared between terminals and Neovide. When only one host strips,
+the generated file carries both `opaque_groups` and `transparent_groups` and
+selects at runtime on `vim.g.neovide`, so kitty's opacity never strips
+Neovide's background. When both host modes agree, the output is the single
+`groups` table as before. Custom nvim templates should use `{{nvim_groups}}`;
+older templates that still use `{{nvim_highlights}}` remain valid and only strip
+when both hosts strip.
+
+Wallpaper palettes are also checked against the **effective backdrop** the
+window actually shows: the average colour of the downsampled wallpaper
+composited under the palette background at the lowest active host opacity,
+`mix(paletteBg, wallpaperAverage, 1 - opacity)`. While transparency is active,
+body/foreground, muted, accent/cursor and ANSI 1–14 must clear 4.5:1 against
+both the opaque palette background and the blended backdrop (Vivid also stays
+at or below 12:1 against the opaque background); the selection band clears
+2:1 against both and selection text/cursor text clear 4.5:1 on their bands.
+Then the polarity of every failing colour moves only as far as needed.
+Opaque Faithful stays byte-identical to pywal's pipeline; transparent Faithful
+runs the same lightness-only adjustment only on slots that fail the new floor,
+leaving passing slots untouched. Theme-sourced palettes keep their curated
+colours.
+
+When `dark_mode = "auto"` and transparency is active, Palette extracts both the
+dark and light candidates against the blended backdrop and picks the one with
+the better worst-case contrast across foreground, muted, cursor and ANSI 1–14
+(mean contrast breaks a tie, then the old average-luminance rule). Explicit
+`dark`/`light` always wins. A mid-grey picture that the opaque luminance rule
+called dark can therefore become light when the blended backdrop makes the
+light palette more readable.
 
 ### Starship
 

@@ -1,5 +1,56 @@
 # Changelog
 
+## 2.24.0 — 2026-12-18
+
+### Added
+
+- **Glass recording UI.** The recording options are now a bottom-center
+  liquid-glass bar with Full Screen / Display / Selection targets, display
+  thumbnail cards, mic and audio controls, region summary + Choose area…, and
+  the Record button. While recording, a floating glass control bar shows the
+  elapsed time and Stop (no pause). The menu bar shows a red dot + elapsed and
+  a click stops the recording; right-click still opens the status panel.
+- **`/atlas` bulk review with checkboxes.** `/atlas review` lists inbox docs
+  with checkboxes; Space toggles a row, the top rows offer "Review N selected"
+  and "Mark all M reviewed", and one `atlas review <paths…>` (or `--all`) call
+  marks them reviewed, invalidates the cache and notifies.
+- **Stale-while-revalidate caches** for git, GitHub, ports, zellij, docker,
+  stats and projects: stale results return immediately while a single
+  background refresh updates them; failures keep stale data with backoff.
+- **1000-entry provider scale tests** (`ProviderScaleTests`, `make e2e-scale`)
+  covering every provider with 1000+ fake entries, plus registry deadline and
+  cache timing budgets.
+
+### Changed
+
+- **Region and window screenshots skip the display chooser** (⌘⇧4 is a direct
+  drag; no `-D`). The chooser remains for full-screen ⌘⇧3 and recording display
+  selection.
+- **Settings follows Spaces and full-screen apps** (`canJoinAllSpaces` +
+  `fullScreenAuxiliary`) instead of being left behind by Amethyst/space
+  switches.
+- **Search selection resets to the top result when the query changes**
+  (typing, backspace, paste, rail scope); selection is preserved only for
+  same-query background refreshes.
+- **Portrait preview**: below-list preview is content-aware (112–320 pt), text
+  gets proper inner padding without bottom clipping, and images fill the card
+  with rounded corners instead of floating tiny.
+- `screencapture -R` region selection and boundary overlay stay as-is (now
+  inside the recording flow).
+
+### Fixed
+
+- **Transparency-aware contrast.** Per-host transparency detection (kitty,
+  Ghostty, Neovide window vs Normal-bg opacity); Neovide `normal_opacity` keeps
+  and blends the palette bg instead of stripping it; nvim.lua chooses opaque or
+  transparent groups at runtime for Neovide vs terminal. Text, muted, accent,
+  ANSI, selection and cursor colours clear their contrast floors against the
+  **composited backdrop** (palette bg over the wallpaper average at the
+  detected opacity), and auto appearance picks the better-contrast side.
+- **Vivid on monochrome wallpapers** no longer invents a red hue from
+  greyscale; it derives the dominant chromatic hue or a cool default and keeps
+  a readable, distinct ANSI band.
+
 ## 2.23.0 — 2026-12-18
 
 ### Added

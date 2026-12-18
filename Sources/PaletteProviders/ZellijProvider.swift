@@ -15,7 +15,7 @@ public final class ZellijProvider: PaletteProvider, @unchecked Sendable {
     private let launcher: LauncherService
     private let bridge: HostBridge
     private let terminal: String
-    private let sessionsCache = ShortCache<[Session]>(ttl: 5)
+    private let sessionsCache = StaleCache<[Session]>(ttl: 5)
 
     /// Custom action ids `activate` routes.
     static let handledCustomActions: Set<String> = ["install", "create", "attach"]
@@ -199,33 +199,34 @@ public final class ZellijProvider: PaletteProvider, @unchecked Sendable {
         var current: Bool
     }
 
+
     private func listSessions() async -> [Session] {
-        if let cached = await sessionsCache.get("sessions") { return cached }
-        let sessions: [Session]
         do {
-            let result = try await ProcessRunner.run(
-                ["zellij", "list-sessions", "--no-formatting"],
-                timeout: 5
-            )
-            guard result.status == 0 else { return [] }
-            sessions = result.stdoutString.split(separator: "\n").compactMap { line in
-                let text = String(line)
-                guard !text.isEmpty, !text.hasPrefix("No active zellij sessions") else { return nil }
-                let current = text.contains("(current)")
-                var name = text
-                if let range = text.range(of: " [Created") {
-                    name = String(text[..<range.lowerBound])
-                } else if let range = text.range(of: " (current)") {
-                    name = String(text[..<range.lowerBound])
+            return try await sessionsCache.value(for: "sessions") {
+                let result = try await ProcessRunner.run(
+                    ["zellij", "list-sessions", "--no-formatting"],
+                    timeout: 5
+                )
+                guard result.status == 0 else {
+                    throw ProviderError.failed("zellij list-sessions failed")
                 }
-                name = name.trimmingCharacters(in: .whitespaces)
-                guard !name.isEmpty else { return nil }
-                return Session(name: name, current: current)
+                return result.stdoutString.split(separator: "\n").compactMap { line in
+                    let text = String(line)
+                    guard !text.isEmpty, !text.hasPrefix("No active zellij sessions") else { return nil }
+                    let current = text.contains("(current)")
+                    var name = text
+                    if let range = text.range(of: " [Created") {
+                        name = String(text[..<range.lowerBound])
+                    } else if let range = text.range(of: " (current)") {
+                        name = String(text[..<range.lowerBound])
+                    }
+                    name = name.trimmingCharacters(in: .whitespaces)
+                    guard !name.isEmpty else { return nil }
+                    return Session(name: name, current: current)
+                }
             }
         } catch {
             return []
         }
-        await sessionsCache.set(sessions, key: "sessions")
-        return sessions
     }
 }

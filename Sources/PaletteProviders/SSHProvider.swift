@@ -16,14 +16,13 @@ public final class SSHProvider: PaletteProvider, @unchecked Sendable {
 
     private let launcher: LauncherService
     private let terminalApp: String
+    private let configURL: URL
 
-    public init(launcher: LauncherService, terminalApp: String) {
+    public init(launcher: LauncherService, terminalApp: String, configURL: URL? = nil) {
         self.launcher = launcher
         self.terminalApp = terminalApp
-    }
-
-    private var configURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh/config")
+        self.configURL = configURL
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh/config")
     }
 
     public func search(_ request: SearchRequest) async throws -> [PaletteItem] {

@@ -202,7 +202,7 @@ public struct ThemingConfig: Sendable, Equatable {
         out.append("saturation = \(value.saturation)")
         out.append("# pywal --contrast: 0 disables; 1.5...4.5 guarantees readable ANSI colours.")
         out.append("contrast = \(value.contrast)")
-        out.append("# auto keeps terminal/Neovide transparency; on | off force the nvim background.")
+        out.append("# auto keeps terminal/Neovide transparency per host; on | off force stripping.")
         out.append("# auto matches the macOS appearance to the applied palette; off leaves it alone.")
         out.append("system_appearance = \"\(value.systemAppearance.rawValue)\"")
         out.append("transparent = \"\(value.transparent.rawValue)\"")
@@ -582,11 +582,13 @@ public struct PalettePalette: Equatable, Sendable {
         _ colors: [RGBA],
         background: RGBA,
         minimumContrast: Double = 2.5,
-        maximumContrast: Double? = nil
+        maximumContrast: Double? = nil,
+        contrastBackgrounds: [RGBA] = []
     ) -> [RGBA] {
         guard colors.count >= 16 else { return colors }
         let slots = [1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14]
         let contrastFloor = max(2.5, minimumContrast)
+        let backgrounds = contrastBackgrounds.isEmpty ? [background] : contrastBackgrounds
         var values = colors
         for _ in 0..<64 {
             guard let pair = firstANSICollision(values, slots: slots) else { return values }
@@ -595,6 +597,7 @@ public struct PalettePalette: Equatable, Sendable {
                 pair: pair,
                 slots: slots,
                 background: background,
+                backgrounds: backgrounds,
                 contrastFloor: contrastFloor,
                 maximumContrast: maximumContrast
             ) {
@@ -605,6 +608,7 @@ public struct PalettePalette: Equatable, Sendable {
                 pair: pair,
                 slots: slots,
                 background: background,
+                backgrounds: backgrounds,
                 contrastFloor: contrastFloor,
                 maximumContrast: nil
             ) {
@@ -623,6 +627,7 @@ public struct PalettePalette: Equatable, Sendable {
         pair: (Int, Int),
         slots: [Int],
         background: RGBA,
+        backgrounds: [RGBA],
         contrastFloor: Double,
         maximumContrast: Double?
     ) -> Bool {
@@ -631,7 +636,7 @@ public struct PalettePalette: Equatable, Sendable {
            let adjusted = lightnessAway(
             values[pair.1],
             otherSlots: slots.filter { $0 != pair.1 }.map { values[$0] },
-            background: background,
+            backgrounds: backgrounds,
             contrastFloor: contrastFloor,
             maximumContrast: maximumContrast
            ) {
@@ -643,7 +648,7 @@ public struct PalettePalette: Equatable, Sendable {
            let adjusted = lightnessAway(
             values[bright],
             otherSlots: slots.filter { $0 != bright }.map { values[$0] },
-            background: background,
+            backgrounds: backgrounds,
             contrastFloor: contrastFloor,
             maximumContrast: maximumContrast
            ) {
@@ -655,7 +660,7 @@ public struct PalettePalette: Equatable, Sendable {
                 if let adjusted = lightnessAway(
                     values[slot],
                     otherSlots: slots.filter { $0 != slot }.map { values[$0] },
-                    background: background,
+                    backgrounds: backgrounds,
                     contrastFloor: contrastFloor,
                     maximumContrast: maximumContrast
                 ) {
@@ -667,7 +672,7 @@ public struct PalettePalette: Equatable, Sendable {
         if let adjusted = rotatedAway(
             values[pair.1],
             otherSlots: slots.filter { $0 != pair.1 }.map { values[$0] },
-            background: background,
+            backgrounds: backgrounds,
             contrastFloor: contrastFloor,
             maximumContrast: maximumContrast
         ) {
@@ -677,7 +682,7 @@ public struct PalettePalette: Equatable, Sendable {
         if let adjusted = rotatedAway(
             values[pair.0],
             otherSlots: slots.filter { $0 != pair.0 }.map { values[$0] },
-            background: background,
+            backgrounds: backgrounds,
             contrastFloor: contrastFloor,
             maximumContrast: maximumContrast
         ) {
@@ -702,14 +707,17 @@ public struct PalettePalette: Equatable, Sendable {
     private static func lightnessAway(
         _ color: RGBA,
         otherSlots: [RGBA],
-        background: RGBA,
+        backgrounds: [RGBA],
         contrastFloor: Double,
         maximumContrast: Double? = nil
     ) -> RGBA? {
         let lab = ThemeContrastRepair.oklab(color)
         let chroma = (lab.a * lab.a + lab.b * lab.b).squareRoot()
         let hue = atan2(lab.b, lab.a)
-        let floor = min(contrastFloor, color.contrast(with: background))
+        let background = backgrounds[0]
+        let worst = backgrounds.map { color.contrast(with: $0) }.min() ?? 0
+        let margin = backgrounds.count > 1 ? 0.02 : 0
+        let floor = min(contrastFloor, worst) + margin
         // Away from the background keeps a dark theme's bright half brighter
         // and a light theme's darker.
         let away = lab.l < ThemeContrastRepair.oklab(background).l ? 1.0 : -1.0
@@ -720,9 +728,8 @@ public struct PalettePalette: Equatable, Sendable {
                     l: lightness, a: cos(hue) * chroma, b: sin(hue) * chroma
                 ))
                 let candidate = RGBA(hex: hex(mapped)) ?? mapped
-                let ratio = candidate.contrast(with: background)
-                guard ratio >= floor else { continue }
-                if let maximumContrast, ratio > maximumContrast { continue }
+                guard backgrounds.allSatisfy({ candidate.contrast(with: $0) >= floor }) else { continue }
+                if let maximumContrast, candidate.contrast(with: background) > maximumContrast { continue }
                 if otherSlots.allSatisfy({ deltaE(candidate, $0) >= 5 }) { return candidate }
             }
         }
@@ -732,14 +739,17 @@ public struct PalettePalette: Equatable, Sendable {
     private static func rotatedAway(
         _ color: RGBA,
         otherSlots: [RGBA],
-        background: RGBA,
+        backgrounds: [RGBA],
         contrastFloor: Double,
         maximumContrast: Double? = nil
     ) -> RGBA? {
         let lab = ThemeContrastRepair.oklab(color)
         let chroma = max((lab.a * lab.a + lab.b * lab.b).squareRoot(), 0.04)
         let hue = atan2(lab.b, lab.a)
-        let floor = min(contrastFloor, color.contrast(with: background))
+        let background = backgrounds[0]
+        let worst = backgrounds.map { color.contrast(with: $0) }.min() ?? 0
+        let margin = backgrounds.count > 1 ? 0.02 : 0
+        let floor = min(contrastFloor, worst) + margin
         for step in 1...36 {
             let offset = Double(step) * 5 * Double.pi / 180
             for direction in [1.0, -1.0] {
@@ -748,9 +758,8 @@ public struct PalettePalette: Equatable, Sendable {
                     l: lab.l, a: cos(angle) * chroma, b: sin(angle) * chroma
                 ))
                 let candidate = RGBA(hex: hex(mapped)) ?? mapped
-                let ratio = candidate.contrast(with: background)
-                guard ratio >= floor else { continue }
-                if let maximumContrast, ratio > maximumContrast { continue }
+                guard backgrounds.allSatisfy({ candidate.contrast(with: $0) >= floor }) else { continue }
+                if let maximumContrast, candidate.contrast(with: background) > maximumContrast { continue }
                 if otherSlots.allSatisfy({ deltaE(candidate, $0) >= 5 }) { return candidate }
             }
         }
@@ -863,7 +872,80 @@ public struct WallpaperPixels: Sendable, Equatable {
     }
 }
 
+/// The wallpaper itself as seen through a translucent window: the average
+/// colour behind the app and the most demanding active host opacity.
+public struct TransparencyBackdrop: Sendable, Equatable {
+    public var wallpaperAverage: RGBA
+    /// Opacity of the most transparent active host (0...1).
+    public var opacity: Double
+
+    public init(wallpaperAverage: RGBA, opacity: Double) {
+        self.wallpaperAverage = wallpaperAverage
+        self.opacity = min(1, max(0, opacity))
+    }
+
+    /// The colour actually visible where the palette paints its background.
+    public func effectiveBackground(for background: RGBA) -> RGBA {
+        WallpaperPalette.effectiveBackground(background, over: wallpaperAverage, opacity: opacity)
+    }
+}
+
+/// Readability floors applied when transparency is active. Every text role
+/// must clear its floor against both the opaque palette background and the
+/// blended backdrop.
+public struct WallpaperContrastFloors: Sendable, Equatable {
+    public var foreground: Double
+    public var muted: Double
+    public var accent: Double
+    public var cursor: Double
+    public var ansi: Double
+    public var selection: Double
+    public var selectionBackground: Double
+    public var ansiCeiling: Double?
+
+    public static let transparent = WallpaperContrastFloors(
+        foreground: 4.5,
+        muted: ThemeContrastThresholds.muted,
+        accent: ThemeContrastThresholds.accent,
+        cursor: ThemeContrastThresholds.accent,
+        ansi: WallpaperVariant.vividContrast,
+        selection: ThemeContrastThresholds.selection,
+        selectionBackground: ThemeContrastThresholds.selectionBackground,
+        ansiCeiling: nil
+    )
+
+    public func withANSICeiling(_ ceiling: Double?) -> WallpaperContrastFloors {
+        var copy = self
+        copy.ansiCeiling = ceiling
+        return copy
+    }
+}
+
 public enum WallpaperPalette {
+    /// Pure: compound the palette background over the wallpaper average at the
+    /// host opacity (`1 - opacity` wallpaper, `opacity` palette background).
+    public static func effectiveBackground(
+        _ background: RGBA,
+        over wallpaperAverage: RGBA,
+        opacity: Double
+    ) -> RGBA {
+        let clamped = min(1, max(0, opacity))
+        return background.mixed(with: wallpaperAverage, amount: 1 - clamped)
+    }
+
+    /// Average colour of the opaque pixels, the backdrop a translucent window
+    /// blends with.
+    public static func averageColor(of pixels: WallpaperPixels) -> RGBA {
+        average(pixels.pixels.filter { $0.alpha > 0.5 })
+    }
+
+    public static func transparencyBackdrop(
+        pixels: WallpaperPixels,
+        opacity: Double
+    ) -> TransparencyBackdrop {
+        TransparencyBackdrop(wallpaperAverage: averageColor(of: pixels), opacity: opacity)
+    }
+
     /// Downscales with AppKit so a 6K wallpaper costs the same as a thumbnail.
     public static func pixels(from image: NSImage, maxDimension: Int = 64) -> WallpaperPixels? {
         let size = image.size
@@ -919,7 +1001,8 @@ public enum WallpaperPalette {
         appearance: String = "dark",
         saturation: Double = 0,
         contrast: Double = 0,
-        variant: WallpaperVariant = .faithful
+        variant: WallpaperVariant = .faithful,
+        backdrop: TransparencyBackdrop? = nil
     ) -> PalettePalette? {
         guard let pixels = pixels(from: image) else { return nil }
         return extract(
@@ -927,7 +1010,8 @@ public enum WallpaperPalette {
             appearance: appearance,
             saturation: saturation,
             contrast: contrast,
-            variant: variant
+            variant: variant,
+            backdrop: backdrop
         )
     }
 
@@ -935,6 +1019,68 @@ public enum WallpaperPalette {
     /// ordering, a dark image the dark one. Average relative luminance over a
     /// sparse sample, so a 6K file costs a few thousand reads.
     public static func suggestedAppearance(pixels: WallpaperPixels) -> String {
+        luminanceAppearance(pixels: pixels)
+    }
+
+    /// `auto` appearance with transparency: compare the dark and light
+    /// palettes' worst-case contrast against the blended backdrop and pick the
+    /// stronger one (mean breaks a tie, then luminance). Explicit appearances
+    /// never call this.
+    public static func suggestedAppearance(
+        pixels: WallpaperPixels,
+        variant: WallpaperVariant,
+        saturation: Double,
+        contrast: Double,
+        backdrop: TransparencyBackdrop?
+    ) -> String {
+        guard let backdrop, backdrop.opacity < 1 else {
+            return luminanceAppearance(pixels: pixels)
+        }
+        let dark = extract(
+            pixels: pixels,
+            appearance: "dark",
+            saturation: saturation,
+            contrast: contrast,
+            variant: variant,
+            backdrop: backdrop
+        )
+        let light = extract(
+            pixels: pixels,
+            appearance: "light",
+            saturation: saturation,
+            contrast: contrast,
+            variant: variant,
+            backdrop: backdrop
+        )
+        guard let dark, let light else { return luminanceAppearance(pixels: pixels) }
+        let darkScore = worstCaseContrast(dark, backdrop: backdrop)
+        let lightScore = worstCaseContrast(light, backdrop: backdrop)
+        if abs(darkScore.worst - lightScore.worst) > 0.05 {
+            return darkScore.worst > lightScore.worst ? "dark" : "light"
+        }
+        if abs(darkScore.mean - lightScore.mean) > 0.05 {
+            return darkScore.mean > lightScore.mean ? "dark" : "light"
+        }
+        return luminanceAppearance(pixels: pixels)
+    }
+
+    /// The minimum contrast among the text roles and ANSI 1...14 against the
+    /// blended backdrop, plus their mean as a deterministic tie-break.
+    private static func worstCaseContrast(
+        _ palette: PalettePalette,
+        backdrop: TransparencyBackdrop
+    ) -> (worst: Double, mean: Double) {
+        guard let background = RGBA(hex: palette.background) else { return (0, 0) }
+        let effective = backdrop.effectiveBackground(for: background)
+        let colours = [palette.foreground, palette.muted, palette.cursor]
+            + palette.ansi[1...14]
+        let ratios = colours.compactMap { RGBA(hex: $0)?.contrast(with: effective) }
+        guard !ratios.isEmpty else { return (0, 0) }
+        let worst = ratios.min() ?? 0
+        return (worst, ratios.reduce(0, +) / Double(ratios.count))
+    }
+
+    private static func luminanceAppearance(pixels: WallpaperPixels) -> String {
         let stride = max(1, pixels.pixels.count / 512)
         var total = 0.0
         var count = 0
@@ -968,21 +1114,44 @@ public enum WallpaperPalette {
         appearance: String = "dark",
         saturation: Double = 0,
         contrast: Double = 0,
-        variant: WallpaperVariant = .faithful
+        variant: WallpaperVariant = .faithful,
+        backdrop: TransparencyBackdrop? = nil
     ) -> PalettePalette? {
         let opaque = pixels.pixels.filter { $0.alpha > 0.5 }
         let knobs = variant.resolve(saturation: saturation, contrast: contrast)
-        guard let scheme = pywalScheme(
+        // Vivid lifts achromatic slots with the picture's dominant chromatic
+        // hue (or a cool default when the picture is truly grey) instead of
+        // HLS hue 0's invented red. Faithful keeps pywal's exact behaviour.
+        let dominant = dominantHue(in: opaque)
+        let neutralHue: Double? = variant == .vivid
+            ? (dominant ?? 210.0 / 360.0)
+            : nil
+        guard var scheme = pywalScheme(
             opaque,
             light: appearance == "light",
             saturation: min(1, max(-1, knobs.saturation)),
-            contrast: (1...21).contains(knobs.contrast) ? knobs.contrast : 0
+            contrast: (1...21).contains(knobs.contrast) ? knobs.contrast : 0,
+            neutralHue: neutralHue
         ) else { return nil }
+        if variant == .vivid, dominant == nil {
+            scheme = seedCoolMonochromeScheme(scheme, explicitSaturation: saturation)
+        }
+        let background = scheme[0]
+
+        if let backdrop, backdrop.opacity < 1 {
+            return extractTransparent(
+                scheme: scheme,
+                background: background,
+                appearance: appearance,
+                variant: variant,
+                backdrop: backdrop
+            )
+        }
+
         let resolvedScheme = variant == .vivid
-            ? vividANSI(scheme, background: scheme[0])
+            ? vividANSI(scheme, background: background)
             : scheme
 
-        let background = scheme[0]
         let foreground = readable(resolvedScheme[15], on: background, minimum: 4.5)
         // pywal's `special.cursor` is the foreground. Palette draws its caret and
         // its whole UI accent from this slot, so it takes the most saturated
@@ -1018,6 +1187,75 @@ public enum WallpaperPalette {
         )
     }
 
+    /// Transparent extraction: every text role clears its floor against the
+    /// opaque palette background and the blended backdrop, so the palette
+    /// stays readable when the host shows the wallpaper through it.
+    private static func extractTransparent(
+        scheme: [RGBA],
+        background: RGBA,
+        appearance: String,
+        variant: WallpaperVariant,
+        backdrop: TransparencyBackdrop
+    ) -> PalettePalette {
+        let effective = backdrop.effectiveBackground(for: background)
+        let backgrounds = [background, effective]
+        let floors = WallpaperContrastFloors.transparent.withANSICeiling(
+            variant == .vivid ? WallpaperVariant.vividContrastCeiling : nil
+        )
+        var resolvedScheme = variant == .vivid
+            ? vividANSI(scheme, backgrounds: backgrounds, ceilingBackground: background)
+            : scheme
+        resolvedScheme = enforceANSIFloors(
+            resolvedScheme,
+            backgrounds: backgrounds,
+            minimum: floors.ansi,
+            ceilingBackground: floors.ansiCeiling == nil ? nil : background,
+            maximum: floors.ansiCeiling
+        )
+
+        let foreground = readable(resolvedScheme[15], on: backgrounds, minimum: floors.foreground)
+        let accent = readable(
+            accentColor(in: resolvedScheme, on: backgrounds) ?? foreground,
+            on: backgrounds,
+            minimum: floors.accent
+        )
+        let surface = background.mixed(with: foreground, amount: 0.06)
+        let elevated = background.mixed(with: foreground, amount: 0.12)
+        let border = readable(background.mixed(with: foreground, amount: 0.24), on: backgrounds, minimum: 1.8)
+        let muted = readable(foreground.mixed(with: background, amount: 0.32), on: backgrounds, minimum: floors.muted)
+        let selectionBackground = selectionBackground(
+            from: elevated,
+            toward: foreground,
+            on: backgrounds,
+            floor: floors.selectionBackground
+        )
+        let selectionForeground = readable(foreground, on: [selectionBackground], minimum: floors.selection)
+        let cursorText = readable(bestText(on: accent), on: [accent], minimum: 4.5)
+        let ansi = PalettePalette.distinctANSI(
+            resolvedScheme,
+            background: background,
+            minimumContrast: floors.ansi,
+            maximumContrast: floors.ansiCeiling,
+            contrastBackgrounds: backgrounds
+        ).map(hex)
+
+        return PalettePalette(
+            name: "Wallpaper",
+            appearance: appearance,
+            background: hex(background),
+            foreground: hex(foreground),
+            cursor: hex(accent),
+            cursorText: hex(cursorText),
+            selectionBackground: hex(selectionBackground),
+            selectionForeground: hex(selectionForeground),
+            surface: hex(surface),
+            elevated: hex(elevated),
+            border: hex(border),
+            muted: hex(muted),
+            ansi: ansi
+        )
+    }
+
     /// Lifts the selection band from elevated toward the foreground just far
     /// enough to separate it from the body background.
     private static func selectionBackground(from elevated: RGBA, toward foreground: RGBA, on background: RGBA) -> RGBA {
@@ -1031,11 +1269,151 @@ public enum WallpaperPalette {
         return foreground
     }
 
+    private static func selectionBackground(
+        from elevated: RGBA,
+        toward foreground: RGBA,
+        on backgrounds: [RGBA],
+        floor: Double
+    ) -> RGBA {
+        let required = floor + 0.02
+        let textFloor = ThemeContrastThresholds.selection + 0.02
+        func acceptable(_ color: RGBA) -> Bool {
+            backgrounds.allSatisfy { color.contrast(with: $0) >= required }
+                && bestExtreme(for: [color]).contrast(with: color) >= textFloor
+        }
+        guard !acceptable(elevated) else { return elevated }
+        var value = elevated
+        for _ in 0..<40 {
+            value = value.mixed(with: foreground, amount: 0.08)
+            if acceptable(value) { return value }
+        }
+        return foreground
+    }
+
     /// Most saturated colour in slots 1...14 that stands off the background.
     private static func accentColor(in scheme: [RGBA], on background: RGBA) -> RGBA? {
         scheme[1...14]
             .filter { $0.contrast(with: background) >= 2 }
             .max { $0.saturation < $1.saturation }
+    }
+
+    private static func accentColor(in scheme: [RGBA], on backgrounds: [RGBA]) -> RGBA? {
+        scheme[1...14]
+            .filter { colour in backgrounds.allSatisfy { colour.contrast(with: $0) >= 2 } }
+            .max { $0.saturation < $1.saturation }
+    }
+
+    /// Multi-background `readable`: mixes toward whichever extreme maximizes
+    /// the worst-case contrast until every background clears `minimum`, with a
+    /// small margin so 8-bit rounding cannot dip under the floor.
+    private static func readable(_ color: RGBA, on backgrounds: [RGBA], minimum: Double) -> RGBA {
+        let required = minimum + 0.02
+        guard backgrounds.contains(where: { color.contrast(with: $0) < required }) else { return color }
+        let target = bestExtreme(for: backgrounds)
+        guard backgrounds.allSatisfy({ target.contrast(with: $0) >= required }) else {
+            return target
+        }
+        var value = color
+        for _ in 0..<32 {
+            value = value.mixed(with: target, amount: 0.14)
+            if backgrounds.allSatisfy({ value.contrast(with: $0) >= required }) { return value }
+        }
+        return target
+    }
+
+    private static func bestExtreme(for backgrounds: [RGBA]) -> RGBA {
+        let dark = RGBA(red: 17.0 / 255, green: 17.0 / 255, blue: 17.0 / 255)
+        let light = RGBA(red: 1, green: 1, blue: 1)
+        func worst(_ color: RGBA) -> Double {
+            backgrounds.map { color.contrast(with: $0) }.min() ?? 0
+        }
+        return worst(light) >= worst(dark) ? light : dark
+    }
+
+    private static func bestLightenDirection(for backgrounds: [RGBA]) -> Bool {
+        let white = RGBA(red: 1, green: 1, blue: 1)
+        let black = RGBA(red: 0, green: 0, blue: 0)
+        func worst(_ color: RGBA) -> Double {
+            backgrounds.map { color.contrast(with: $0) }.min() ?? 0
+        }
+        return worst(white) >= worst(black)
+    }
+
+    /// Raises only the ANSI slots 1...14 that fail the floor on any background
+    /// (and caps them when a ceiling is set) by moving HSL lightness while
+    /// keeping hue and saturation.
+    private static func enforceANSIFloors(
+        _ colors: [RGBA],
+        backgrounds: [RGBA],
+        minimum: Double,
+        ceilingBackground: RGBA?,
+        maximum: Double?
+    ) -> [RGBA] {
+        guard colors.count >= 16 else { return colors }
+        var values = colors
+        for index in 1...14 {
+            values[index] = bandedLightness(
+                values[index],
+                backgrounds: backgrounds,
+                minimum: minimum,
+                ceilingBackground: ceilingBackground,
+                maximum: maximum
+            )
+        }
+        return values
+    }
+
+    /// Closest HSL lightness to the original that clears `minimum` on every
+    /// background and, when possible, stays under `maximum` against
+    /// `ceilingBackground`. Floor wins if the two cannot both be met.
+    private static func bandedLightness(
+        _ color: RGBA,
+        backgrounds: [RGBA],
+        minimum: Double,
+        ceilingBackground: RGBA?,
+        maximum: Double?
+    ) -> RGBA {
+        let (hue, lightness, saturation) = color.hls
+        let epsilon = 0.000_001
+        let floorTarget = minimum + 0.02
+        let ceilingTarget = maximum.map { $0 - 0.02 } ?? .infinity
+        func clearsFloor(_ candidate: RGBA) -> Bool {
+            backgrounds.allSatisfy { candidate.contrast(with: $0) >= floorTarget - epsilon }
+        }
+        func underCeiling(_ candidate: RGBA) -> Bool {
+            guard let ceilingBackground, maximum != nil else { return true }
+            return candidate.contrast(with: ceilingBackground) <= ceilingTarget + epsilon
+        }
+        if clearsFloor(color), underCeiling(color) { return color }
+
+        var bestBanded: RGBA?
+        var bestBandedDistance = Double.infinity
+        var bestFloor: RGBA?
+        var bestFloorDistance = Double.infinity
+        var fallback = color
+        var fallbackWorst = -1.0
+        let steps = 200
+        for step in 0...steps {
+            let candidateLightness = Double(step) / Double(steps)
+            let candidate = fromHLS(hue, candidateLightness, saturation)
+            let worst = backgrounds.map { candidate.contrast(with: $0) }.min() ?? 0
+            if worst > fallbackWorst {
+                fallbackWorst = worst
+                fallback = candidate
+            }
+            guard clearsFloor(candidate) else { continue }
+            let distance = abs(candidateLightness - lightness)
+            if underCeiling(candidate) {
+                if distance < bestBandedDistance - epsilon {
+                    bestBandedDistance = distance
+                    bestBanded = candidate
+                }
+            } else if distance < bestFloorDistance - epsilon {
+                bestFloorDistance = distance
+                bestFloor = candidate
+            }
+        }
+        return bestBanded ?? bestFloor ?? fallback
     }
 
     /// Vivid's ANSI pass, replacing pywal's `--contrast`. Each hue slot keeps
@@ -1047,6 +1425,46 @@ public enum WallpaperPalette {
     /// collapse onto their base slot. The background, black/white and
     /// foreground roles stay pywal's and are handled by `extract`'s readability
     /// pass.
+    static func vividANSI(_ colors: [RGBA], backgrounds: [RGBA], ceilingBackground: RGBA) -> [RGBA] {
+        guard backgrounds.count > 1 else {
+            return vividANSI(colors, background: backgrounds.first ?? ceilingBackground)
+        }
+        guard colors.count >= 16 else { return colors }
+        let floor = WallpaperVariant.vividContrast
+        let ceiling = WallpaperVariant.vividContrastCeiling
+        let margin = 0.06
+        let lighten = bestLightenDirection(for: backgrounds)
+        var values = colors
+        values[8] = bandedLightness(
+            colors[8],
+            backgrounds: backgrounds,
+            minimum: floor,
+            ceilingBackground: ceilingBackground,
+            maximum: ceiling
+        )
+        for index in 1...6 {
+            let base = bandedLightness(
+                colors[index],
+                backgrounds: backgrounds,
+                minimum: floor,
+                ceilingBackground: ceilingBackground,
+                maximum: ceiling
+            )
+            values[index] = base
+            let (hue, lightness, saturation) = base.hls
+            let shifted = lightness + (lighten ? margin : -margin)
+            let bright = fromHLS(hue, min(1, max(0, shifted)), saturation)
+            values[index + 8] = bandedLightness(
+                bright,
+                backgrounds: backgrounds,
+                minimum: floor,
+                ceilingBackground: ceilingBackground,
+                maximum: ceiling
+            )
+        }
+        return values
+    }
+
     static func vividANSI(_ colors: [RGBA], background: RGBA) -> [RGBA] {
         guard colors.count >= 16 else { return colors }
         let white = RGBA(red: 1, green: 1, blue: 1)
@@ -1138,11 +1556,54 @@ public enum WallpaperPalette {
     /// k-means below and sort by luminance, then use pywal's own slot layout and
     /// adjustments unchanged. With the same 16 input colours this matches
     /// pywal's `colors.json` exactly.
+    /// For a truly achromatic picture, seed Vivid's hue slots with a cool
+    /// ~210° accent hue, small hue/saturation variation so twelve slots can
+    /// stay distinct inside the contrast band, and leave lightness to the
+    /// vivid pass. Explicit saturation above the floor wins.
+    private static func seedCoolMonochromeScheme(_ colors: [RGBA], explicitSaturation: Double) -> [RGBA] {
+        guard colors.count >= 16 else { return colors }
+        let offsets: [Double] = [-32, -19, -6, 7, 20, 33]
+        let saturations: [Double] = [0.45, 0.88, 0.55, 0.90, 0.48, 0.85]
+        let baseHue = 210.0 / 360.0
+        var values = colors
+        for (offset, slot) in [1, 2, 3, 4, 5, 6].enumerated() {
+            let (_, lightness, existingSaturation) = values[slot].hls
+            let hue = baseHue + offsets[offset] / 360
+            let saturation = max(existingSaturation, saturations[offset], explicitSaturation > 0 ? explicitSaturation : 0)
+            let seeded = fromHLS(hue, lightness, min(1, saturation))
+            values[slot] = seeded
+            values[slot + 8] = seeded
+        }
+        return values
+    }
+
+    /// Dominant chromatic hue in the picture (HLS 0...1), weighted by
+    /// saturation. Nil when every pixel is effectively achromatic.
+    static func dominantHue(in pixels: [RGBA]) -> Double? {
+        var x = 0.0
+        var y = 0.0
+        var total = 0.0
+        for pixel in pixels where pixel.alpha > 0.5 {
+            let (hue, lightness, saturation) = pixel.hls
+            guard saturation >= 0.08, lightness > 0.02, lightness < 0.98 else { continue }
+            let weight = saturation * saturation
+            let angle = hue * 2 * Double.pi
+            x += cos(angle) * weight
+            y += sin(angle) * weight
+            total += weight
+        }
+        guard total > 0.001, x != 0 || y != 0 else { return nil }
+        var angle = atan2(y, x)
+        if angle < 0 { angle += 2 * Double.pi }
+        return angle / (2 * Double.pi)
+    }
+
     static func pywalScheme(
         _ pixels: [RGBA],
         light: Bool,
         saturation: Double,
-        contrast: Double
+        contrast: Double,
+        neutralHue: Double? = nil
     ) -> [RGBA]? {
         guard !pixels.isEmpty else { return nil }
         var cols = kmeans(pixels, k: 16)
@@ -1158,8 +1619,8 @@ public enum WallpaperPalette {
 
         // wal.py: raw = colors[:1] + colors[8:16] + colors[8:-1]
         var scheme = [cols[0]] + Array(cols[8..<16]) + Array(cols[8..<15])
-        pywalAdjust(&scheme, light: light)
-        pywalSaturate(&scheme, amount: saturation)
+        pywalAdjust(&scheme, light: light, neutralHue: neutralHue)
+        pywalSaturate(&scheme, amount: saturation, neutralHue: neutralHue)
         pywalContrast(&scheme, ratio: contrast, light: light, average: average(pixels))
         return scheme
     }
@@ -1167,7 +1628,7 @@ public enum WallpaperPalette {
     /// colors.py `generic_adjust` (pywal16 3.8.15, the maintained pywal on
     /// PyPI; dylanaraps' 3.3.1 differs only in its light loop, which assigns to
     /// a local and therefore does nothing).
-    static func pywalAdjust(_ colors: inout [RGBA], light: Bool) {
+    static func pywalAdjust(_ colors: inout [RGBA], light: Bool, neutralHue: Double? = nil) {
         if light {
             colors[0] = lighten(colors[0], 0.95)
             colors[7] = darken(colors[0], 0.75)
@@ -1180,20 +1641,20 @@ public enum WallpaperPalette {
             }
             // A near-black background loses all hue; pywal lifts it first.
             if redByte(colors[0]) < 16 || greenByte(colors[0]) < 16 || blueByte(colors[0]) < 16 {
-                colors[0] = saturate(lighten(colors[0], 0.03), to: 0.40)
+                colors[0] = saturate(lighten(colors[0], 0.03), to: 0.40, neutralHue: neutralHue)
             }
             colors[7] = lighten(colors[0], 0.75)
-            colors[8] = saturate(lighten(colors[0], 0.35), to: 0.10)
+            colors[8] = saturate(lighten(colors[0], 0.35), to: 0.10, neutralHue: neutralHue)
             colors[15] = colors[7]
         }
     }
 
     /// colors.py `saturate_colors`: `--saturate` adds to every slot except the
     /// foreground pair, so text never turns neon.
-    static func pywalSaturate(_ colors: inout [RGBA], amount: Double) {
+    static func pywalSaturate(_ colors: inout [RGBA], amount: Double, neutralHue: Double? = nil) {
         guard amount != 0, (-1...1).contains(amount) else { return }
         for index in colors.indices where index != 7 && index != 15 {
-            colors[index] = addSaturation(colors[index], amount)
+            colors[index] = addSaturation(colors[index], amount, neutralHue: neutralHue)
         }
     }
 
@@ -1320,16 +1781,19 @@ public enum WallpaperPalette {
     }
 
     /// util.py `saturate_color`: set saturation to an absolute value in HLS.
-    static func saturate(_ color: RGBA, to amount: Double) -> RGBA {
-        let (h, l, _) = color.hls
-        return fromHLS(h, l, amount)
+    /// `neutralHue` replaces the meaningless hue 0 of an achromatic colour.
+    static func saturate(_ color: RGBA, to amount: Double, neutralHue: Double? = nil) -> RGBA {
+        let (h, l, s) = color.hls
+        let hue = s < 0.01 ? (neutralHue ?? h) : h
+        return fromHLS(hue, l, amount)
     }
 
     /// util.py `add_saturation`: add to saturation in HLS. pywal clamps only at
     /// ±1, so a negative result is fed to colorsys (channels can invert).
-    static func addSaturation(_ color: RGBA, _ amount: Double) -> RGBA {
+    static func addSaturation(_ color: RGBA, _ amount: Double, neutralHue: Double? = nil) -> RGBA {
         let (h, l, s) = color.hls
-        return fromHLS(h, l, min(1, max(-1, s + amount)))
+        let hue = s < 0.01 ? (neutralHue ?? h) : h
+        return fromHLS(hue, l, min(1, max(-1, s + amount)))
     }
 
     // colorsys.hls_to_rgb / hsv_to_rgb, truncated to 8 bits like rgb_to_hex.
@@ -1473,12 +1937,23 @@ public struct PaletteMetadata: Sendable, Equatable {
     public var appearance: String
     public var generatedAt: Date
     public var targets: [String]
-    /// The nvim file drops Normal's background so a translucent terminal or
-    /// Neovide shows through.
-    public var transparentBackgrounds: Bool
+    /// The nvim file drops panel backgrounds in a translucent terminal.
+    public var terminalTransparent: Bool
+    /// Neovide strips panels only for whole-window opacity or forced
+    /// transparency; normal-background opacity keeps Normal's bg.
+    public var neovideTransparent: Bool
     /// Which apply-time variant produced a wallpaper palette. Diagnostics
     /// only: nothing reads it back to choose a later apply.
     public var wallpaperVariant: WallpaperVariant?
+
+    /// True if either host drops panels.
+    public var transparentBackgrounds: Bool {
+        get { terminalTransparent || neovideTransparent }
+        set {
+            terminalTransparent = newValue
+            neovideTransparent = newValue
+        }
+    }
 
     public init(
         source: String,
@@ -1488,6 +1963,8 @@ public struct PaletteMetadata: Sendable, Equatable {
         generatedAt: Date = Date(),
         targets: [String] = [],
         transparentBackgrounds: Bool = false,
+        terminalTransparent: Bool? = nil,
+        neovideTransparent: Bool? = nil,
         wallpaperVariant: WallpaperVariant? = nil
     ) {
         self.source = source
@@ -1496,7 +1973,8 @@ public struct PaletteMetadata: Sendable, Equatable {
         self.appearance = appearance
         self.generatedAt = generatedAt
         self.targets = targets
-        self.transparentBackgrounds = transparentBackgrounds
+        self.terminalTransparent = terminalTransparent ?? transparentBackgrounds
+        self.neovideTransparent = neovideTransparent ?? transparentBackgrounds
         self.wallpaperVariant = wallpaperVariant
     }
 
@@ -1635,7 +2113,16 @@ public enum ThemingRenderer {
 
         switch target {
         case .nvim:
-            values["nvim_highlights"] = nvimHighlightLines(transparent: metadata.transparentBackgrounds)
+            let terminal = metadata.terminalTransparent
+            let neovide = metadata.neovideTransparent
+            values["nvim_groups"] = nvimGroupLines(
+                terminalTransparent: terminal,
+                neovideTransparent: neovide
+            )
+            // Legacy templates without {{nvim_groups}} stay valid and never
+            // cause the Neovide normal-opacity stripping bug: only strip when
+            // both hosts agree.
+            values["nvim_highlights"] = nvimHighlightLines(transparent: terminal && neovide)
                 .joined(separator: "\n")
             values["nvim_links"] = nvimLinkLines.joined(separator: "\n")
         case .zellij:
@@ -2110,6 +2597,31 @@ public enum ThemingRenderer {
             if let attrs = highlight.attrs { parts.append(attrs) }
             return "  \(key) = { \(parts.joined(separator: ", ")) },"
         }
+    }
+
+    private static func nvimGroupsTable(name: String, transparent: Bool) -> String {
+        let rows = nvimHighlightLines(transparent: transparent).joined(separator: "\n")
+        return "local \(name) = {\n\(rows)\n}"
+    }
+
+    /// Complete Lua group-table setup. `nvim.lua` is shared between terminals
+    /// and Neovide, so when only one host strips backgrounds the choice happens
+    /// at runtime on `vim.g.neovide` instead of baking one host's opacity into
+    /// the other. When both agree the output stays the single table older
+    /// files had, so opaque/transparent goldens are unchanged.
+    static func nvimGroupLines(terminalTransparent: Bool, neovideTransparent: Bool) -> String {
+        if terminalTransparent == neovideTransparent {
+            return nvimGroupsTable(name: "groups", transparent: terminalTransparent)
+        }
+        let opaque = nvimGroupsTable(name: "opaque_groups", transparent: false)
+        let transparent = nvimGroupsTable(name: "transparent_groups", transparent: true)
+        let select: String
+        if neovideTransparent {
+            select = "local groups = vim.g.neovide and transparent_groups or opaque_groups"
+        } else {
+            select = "local groups = vim.g.neovide and opaque_groups or transparent_groups"
+        }
+        return "\(opaque)\n\(transparent)\n\(select)"
     }
 
     static var nvimLinkLines: [String] {

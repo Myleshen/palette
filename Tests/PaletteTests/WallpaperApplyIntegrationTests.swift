@@ -185,4 +185,50 @@ final class WallpaperApplyIntegrationTests: XCTestCase {
         _ = await engine.applyWallpaper(config)
         XCTAssertEqual(try paletteJSON()["wallpaper_variant"] as? String, "faithful")
     }
+
+    /// One apply writes every generated file from one palette: palette.json,
+    /// kitty/ghostty/nvim/fish and the standard exports all carry the same
+    /// background, foreground and ANSI after a variant switch.
+    func testOneApplyKeepsGeneratedFilesOnOnePalette() async throws {
+        guard FileManager.default.fileExists(atPath: bundledThemes.path) else {
+            throw XCTSkip("bundled themes are missing")
+        }
+        let engine = makeEngine()
+        var config = ThemingConfig(
+            enabled: true,
+            source: .wallpaper,
+            targets: ["kitty", "ghostty", "nvim", "fish", "zellij"],
+            darkMode: "dark"
+        )
+        config.transparent = .off
+
+        for variant in [WallpaperVariant.faithful, .vivid] {
+            let result = await engine.applyWallpaper(config, variant: variant)
+            XCTAssertNil(result.error, result.error ?? "")
+            let json = try paletteJSON()
+            let background = try XCTUnwrap(json["background"] as? String)
+            let foreground = try XCTUnwrap(json["foreground"] as? String)
+            let ansi = try XCTUnwrap(json["ansi"] as? [String])
+
+            let kitty = try String(contentsOf: themeDir.appendingPathComponent("kitty.conf"), encoding: .utf8)
+            XCTAssertTrue(kitty.contains("background            \(background)"), kitty)
+            XCTAssertTrue(kitty.contains("foreground            \(foreground)"), kitty)
+            XCTAssertTrue(kitty.contains("color1              \(ansi[1])"), kitty)
+
+            let ghostty = try String(contentsOf: themeDir.appendingPathComponent("ghostty.conf"), encoding: .utf8)
+            XCTAssertTrue(ghostty.contains("background = \(background)"), ghostty)
+            XCTAssertTrue(ghostty.contains("foreground = \(foreground)"), ghostty)
+
+            let nvim = try String(contentsOf: themeDir.appendingPathComponent("nvim.lua"), encoding: .utf8)
+            XCTAssertTrue(nvim.contains("bg = \"\(background)\", fg = \"\(foreground)\""), nvim)
+            XCTAssertTrue(nvim.contains("\"\(ansi[1])\""), nvim)
+
+            let fish = try String(contentsOf: themeDir.appendingPathComponent("fish.fish"), encoding: .utf8)
+            XCTAssertTrue(fish.contains("fish_color_normal \(foreground.dropFirst())"), fish)
+
+            let yaml = try String(contentsOf: themeDir.appendingPathComponent("palette.yaml"), encoding: .utf8)
+            XCTAssertTrue(yaml.contains("base00: \"\(background)\""), yaml)
+            XCTAssertTrue(yaml.contains("base05: \"\(foreground)\""), yaml)
+        }
+    }
 }

@@ -31,10 +31,16 @@ public actor BitwardenVault {
 
     public init(
         persistCache: Bool = true,
-        cacheScope: String = SecureVaultCache.scope()
+        cacheScope: String = SecureVaultCache.scope(),
+        session initialSession: String? = nil
     ) {
         self.persistCache = persistCache
         self.cacheScope = cacheScope
+        if let initialSession, !initialSession.isEmpty {
+            session = initialSession
+            lastStatus = "unlocked"
+            lastStatusDate = Date()
+        }
         if persistCache, let snapshot = SecureVaultCache.load(scope: cacheScope) {
             listCache = (snapshot.date, snapshot.data)
             email = snapshot.email

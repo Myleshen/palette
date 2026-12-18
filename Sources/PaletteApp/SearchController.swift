@@ -17,10 +17,14 @@ public struct PromptState: Identifiable, Equatable {
 @MainActor
 public final class SearchController: ObservableObject, HostBridge {
     @Published public var query = "" {
-        didSet { queryDidChange() }
+        didSet { queryDidChange(from: oldValue) }
     }
     @Published public private(set) var items: [PaletteItem] = []
+    /// Row ids toggled on with Space in a selectable provider scope.
+    @Published public private(set) var selectedIDs: Set<String> = []
     @Published public var selectionIndex = 0
+    /// Bumped whenever the selection resets so the list scrolls back to the top.
+    @Published public private(set) var scrollToTopToken = 0
     @Published public private(set) var scopeLabel: String?
     @Published public private(set) var highlightTerms: [String] = []
     @Published public private(set) var isSearching = false
@@ -109,6 +113,14 @@ public final class SearchController: ObservableObject, HostBridge {
     private var pathsIndexObserver: NSObjectProtocol?
     private var promptContinuation: CheckedContinuation<String?, Never>?
     private var resetting = false
+    private var suppressSelectionReset = false
+    /// Query plus rail scope the visible selection belongs to. A result refresh
+    /// with the same key keeps the selected row; a changed key starts at row 0.
+    private struct SearchKey: Equatable {
+        var raw: String
+        var scope: String?
+    }
+    private var selectionKey: SearchKey?
     private var hasShown = false
     private var hasCompletedFirstSearch = false
 
@@ -163,12 +175,14 @@ public final class SearchController: ObservableObject, HostBridge {
     /// Backspace on the empty visible field drops the provider binding.
     public func clearBoundTrigger() {
         guard queryIsBound else { return }
+        selectedIDs = []
         resetting = true
         query = ""
         resetting = false
         previewEnabled = false
         previewFocused = false
         scopeProviderID = nil
+        resetSelection()
         scheduleSearch(debounce: false)
     }
 
@@ -183,6 +197,10 @@ public final class SearchController: ObservableObject, HostBridge {
     public var selectedItem: PaletteItem? {
         guard items.indices.contains(selectionIndex) else { return nil }
         return items[selectionIndex]
+    }
+
+    public func isSelected(_ item: PaletteItem) -> Bool {
+        item.isSelectable && selectedIDs.contains(item.id)
     }
 
     /// What the footer says Return will do; nil when Return does nothing.
@@ -236,7 +254,8 @@ public final class SearchController: ObservableObject, HostBridge {
     private var timerObserver: NSObjectProtocol?
 
     private var screenSize: CGSize {
-        (PanelController.screenUnderPointer() ?? panel?.panel.screen)?.visibleFrame.size
+        if let override = panel?.screenSizeOverride { return override }
+        return (PanelController.screenUnderPointer() ?? panel?.panel.screen)?.visibleFrame.size
             ?? CGSize(width: 1440, height: 900)
     }
 
@@ -246,6 +265,7 @@ public final class SearchController: ObservableObject, HostBridge {
         previewEnabled = true
         actionsMode = false
         actionItems = []
+        selectedIDs = []
         query = "\(configuration.providerPrefix)clip "
         panelDidShow()
     }
@@ -270,7 +290,8 @@ public final class SearchController: ObservableObject, HostBridge {
         // A fresh open starts at the top: dropping the list also drops the
         // scroll offset and any row restored by stableID.
         items = []
-        selectionIndex = 0
+        resetSelection()
+        selectedIDs = []
         scopeLabel = nil
         highlightTerms = []
         previewEnabled = false
@@ -299,17 +320,23 @@ public final class SearchController: ObservableObject, HostBridge {
 
     // MARK: - Searching
 
-    private func queryDidChange() {
+    private func queryDidChange(from oldValue: String) {
         guard !resetting, !scratchpadActive else { return }
         if actionsMode {
             applyActionFilter()
             return
         }
+        if oldValue != query, !suppressSelectionReset {
+            resetSelection()
+        }
 
         // Bound searches can take a moment (Bitwarden, external processes).
         // Show the target provider immediately instead of stale global rows.
         let parsed = registry.parser.parse(query)
-        if parsed.providerID != nil { scopeProviderID = nil }
+        if !parsed.isBound || parsed.providerID != items.first?.providerID {
+            selectedIDs = []
+        }
+        if parsed.providerID != nil { setScopeProvider(nil) }
         // Preview is useful wherever a row has something worth showing:
         // clipboard, snippets, and path/project providers.
         let previewProvider = ["clip", "snip", "recent", "neo", "neof", "proj", "shots", "cheat", "atlas"]
@@ -347,6 +374,15 @@ public final class SearchController: ObservableObject, HostBridge {
         scheduleSearch()
     }
 
+    /// Query or scope changed: start again on the first row and drop the key
+    /// that would otherwise preserve a row across an asynchronous refresh.
+    private func resetSelection() {
+        selectionIndex = 0
+        actionIndex = 0
+        scrollToTopToken += 1
+        selectionKey = nil
+    }
+
     private func scheduleSearch(debounce: Bool = true) {
         searchTask?.cancel()
         let raw = query
@@ -378,6 +414,7 @@ public final class SearchController: ObservableObject, HostBridge {
         isSearching = true
         // `!keyword query` goes straight to a search engine; providers never
         // see it, and the list is the bang row (or the matching engines).
+        let searchKey = SearchKey(raw: raw, scope: scope)
         if raw.trimmingCharacters(in: .whitespaces).hasPrefix("!") {
             let previousID = selectedItem?.stableID
             let rows = BangResolver.items(for: raw, engines: configuration.webSearchEngines)
@@ -386,11 +423,13 @@ public final class SearchController: ObservableObject, HostBridge {
                 .split(whereSeparator: \.isWhitespace)
                 .dropFirst()
                 .map(String.init)
-            if let previousID, let index = rows.firstIndex(where: { $0.stableID == previousID }) {
+            let keepsSelection = actionsMode || selectionKey == searchKey
+            if keepsSelection, let previousID, let index = rows.firstIndex(where: { $0.stableID == previousID }) {
                 selectionIndex = index
             } else {
-                selectionIndex = 0
+                resetSelection()
             }
+            selectionKey = searchKey
             actionIndex = 0
             isSearching = false
             noteFirstSearchCompleted()
@@ -398,9 +437,9 @@ public final class SearchController: ObservableObject, HostBridge {
         }
         let result: RegistrySearchResult
         if let scope {
-            result = await registry.search(providerID: scope, text: raw)
+            result = await registry.search(providerID: scope, text: raw, selectedIDs: selectedIDs)
         } else {
-            result = await registry.search(raw: raw)
+            result = await registry.search(raw: raw, selectedIDs: selectedIDs)
         }
         guard !Task.isCancelled else { return }
 
@@ -477,15 +516,18 @@ public final class SearchController: ObservableObject, HostBridge {
         }
 
         items = visible
+        selectedIDs.formIntersection(Set(visible.filter(\.isSelectable).map(\.id)))
         highlightTerms = result.parsed.text
             .split(whereSeparator: \.isWhitespace)
             .map(String.init)
             .filter { !$0.isEmpty }
-        if let previousID, let index = visible.firstIndex(where: { $0.stableID == previousID }) {
+        let keepsSelection = actionsMode || selectionKey == searchKey
+        if keepsSelection, let previousID, let index = visible.firstIndex(where: { $0.stableID == previousID }) {
             selectionIndex = index
         } else {
-            selectionIndex = 0
+            resetSelection()
         }
+        selectionKey = searchKey
         if actionsMode {
             if !items.indices.contains(selectionIndex) {
                 // An external refresh can empty the list while ⌘K is open.
@@ -705,6 +747,9 @@ public final class SearchController: ObservableObject, HostBridge {
                 case 36, 76:
                     if actionsMode { executeAction() } else { executePrimary() }
                     return true
+                case 49:
+                    if !actionsMode { toggleSelection(at: selectionIndex) }
+                    return true
                 case 48:
                     focusTab(forward: !shift)
                     return true
@@ -779,7 +824,7 @@ public final class SearchController: ObservableObject, HostBridge {
                 closeActions()
             } else if !query.isEmpty || scopeProviderID != nil {
                 resetToPlainQuery()
-                scopeProviderID = nil
+                setScopeProvider(nil)
                 scheduleSearch(debounce: false)
             } else {
                 panel?.hide()
@@ -838,7 +883,7 @@ public final class SearchController: ObservableObject, HostBridge {
         guard let entry = railEntries.first(where: { $0.id == id }) else { return }
         stripFocused = false
         if entry.isGroup {
-            scopeProviderID = nil
+            setScopeProvider(nil)
             guard let first = entry.children.first else { return }
             resetToPlainQuery()
             query = registry.parser.prefix + first.trigger + " "
@@ -847,11 +892,11 @@ public final class SearchController: ObservableObject, HostBridge {
         }
         if let scope = entry.scopeProviderID {
             resetToPlainQuery()
-            scopeProviderID = scope
+            setScopeProvider(scope)
             scheduleSearch(debounce: false)
             return
         }
-        scopeProviderID = nil
+        setScopeProvider(nil)
         if let trigger = entry.trigger {
             query = registry.parser.prefix + trigger + " "
         } else {
@@ -860,10 +905,16 @@ public final class SearchController: ObservableObject, HostBridge {
         }
     }
 
+    private func setScopeProvider(_ next: String?) {
+        guard scopeProviderID != next else { return }
+        scopeProviderID = next
+        resetSelection()
+    }
+
     /// Switch inside the group strip, keeping whatever text follows the trigger.
     public func selectGroupChild(_ child: ProviderRailChild) {
         let text = registry.parser.parse(query).text
-        scopeProviderID = nil
+        setScopeProvider(nil)
         query = registry.parser.prefix + child.trigger + (text.isEmpty ? " " : " " + text)
     }
 
@@ -876,11 +927,13 @@ public final class SearchController: ObservableObject, HostBridge {
     }
 
     private func resetToPlainQuery() {
+        selectedIDs = []
         resetting = true
         query = ""
         resetting = false
         previewEnabled = false
         previewFocused = false
+        resetSelection()
     }
 
     public func moveRail(by delta: Int) {
@@ -921,6 +974,19 @@ public final class SearchController: ObservableObject, HostBridge {
         focusZone = .list
         selectionIndex = index
         fillPreview()
+    }
+
+    /// Space in the list and a click on the row's checkbox both land here.
+    public func toggleSelection(at index: Int) {
+        guard !actionsMode, items.indices.contains(index) else { return }
+        let item = items[index]
+        guard item.isSelectable else { return }
+        if selectedIDs.contains(item.id) {
+            selectedIDs.remove(item.id)
+        } else {
+            selectedIDs.insert(item.id)
+        }
+        scheduleSearch(debounce: false)
     }
 
     public func activate(_ index: Int) {
@@ -1014,7 +1080,10 @@ public final class SearchController: ObservableObject, HostBridge {
         actionIndex = 0
         let restored = queryBeforeActions
         queryBeforeActions = ""
+        // Returning from actions restores the same query; keep its selected row.
+        suppressSelectionReset = true
         query = restored
+        suppressSelectionReset = false
     }
 
     public func executeAction() {
@@ -1269,6 +1338,9 @@ public final class SearchController: ObservableObject, HostBridge {
                     scheduleSearch(debounce: false)
                 } else {
                     try await registry.activate(item: item, action: action)
+                    if action.id == "review-selected" || action.id == "review-all" {
+                        selectedIDs = []
+                    }
                     if keepsPanelOpen(item: item, action: action) {
                         scheduleSearch(debounce: false)
                     } else if action.id.contains("copy") {
@@ -1278,6 +1350,8 @@ public final class SearchController: ObservableObject, HostBridge {
                     }
                 }
             }
+        } catch let error as ProviderError where error == .cancelled {
+            // Confirmation dismissed: keep the list and selection as they were.
         } catch {
             setStatus(error.localizedDescription, duration: 8)
         }
@@ -1378,7 +1452,7 @@ public final class SearchController: ObservableObject, HostBridge {
         case "bw", "bwu", "bwt", "bwn", "bwo":
             return ["install", "login", "unlock", "retry"].contains(action.id)
         case "atlas":
-            return ["review", "copy-path", "open-index"].contains(action.id)
+            return ["review", "review-selected", "review-all", "copy-path", "open-index"].contains(action.id)
         case "git":
             return ["status", "log", "stage", "commit", "pull", "push", "clear-output"].contains(action.id)
         case "proj":
@@ -1574,12 +1648,84 @@ public final class SearchController: ObservableObject, HostBridge {
         return max(300, min(640, windowConfig.launcherSize(for: screenSize).width - 420))
     }
 
-    /// Height of the below-list preview pane. ⌥P grows it inside the fixed
-    /// frame, shrinking the list card instead of the window.
+    /// Height of the below-list preview pane. It hugs the selected preview's
+    /// content up to a panel-relative cap; ⌥P expands it to the focused maximum
+    /// inside the fixed frame, shrinking the list card instead of the window.
     public var previewPaneHeight: CGFloat {
-        guard previewLayout == .below, previewFocused else { return 220 }
+        guard previewLayout == .below else { return 220 }
         let frame = windowConfig.launcherSize(for: screenSize)
-        return min(520, max(220, frame.height - 420))
+        let desired = Self.desiredBelowPreviewHeight(
+            for: selectedItem,
+            contentWidth: belowPreviewContentWidth(for: frame),
+            font: themeManager.theme.previewFont()
+        )
+        return PreviewLayoutMetrics.belowHeight(
+            desired: desired,
+            panelHeight: frame.height,
+            focused: previewFocused
+        )
+    }
+
+    private func belowPreviewContentWidth(for frame: CGSize) -> CGFloat {
+        let rail: CGFloat = providerBar == .left
+            ? LauncherMetrics.railWidth + LauncherMetrics.cardGap
+            : 0
+        return max(
+            120,
+            frame.width - LauncherMetrics.outerInset * 2 - rail - LauncherMetrics.innerPadding * 2
+        )
+    }
+
+    /// Desired card height for a below-list preview before the panel-relative
+    /// clamp. Kept pure and internal so unit tests can pin the content rules.
+    static func desiredBelowPreviewHeight(
+        for item: PaletteItem?,
+        contentWidth: CGFloat,
+        font: NSFont
+    ) -> CGFloat {
+        guard let item, let preview = item.preview else {
+            return PreviewLayoutMetrics.minBelowHeight
+        }
+        let header = ClipboardPreviewPane.header(for: item)
+        let chrome = PreviewLayoutMetrics.cardPadding * 2
+            + PreviewLayoutMetrics.headerChrome(
+                showsTitle: header.title != nil,
+                showsSubtitle: header.subtitle != nil
+            )
+        switch preview {
+        case .text(let value):
+            let textWidth = max(60, contentWidth - PreviewLayoutMetrics.textInset * 2)
+            // shortcut: measure only the first 2,000 characters; longer text already clamps to the max height.
+            let sample = String(value.prefix(2_000))
+            let bounds = (sample as NSString).boundingRect(
+                with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: font]
+            )
+            let body = ceil(bounds.height) + PreviewLayoutMetrics.textInset * 2 + 2
+            return chrome + body
+        case .image(_, let width, let height):
+            let fit = PreviewLayoutMetrics.imageFitHeight(
+                imageWidth: width,
+                imageHeight: height,
+                contentWidth: contentWidth
+            )
+            let body = fit > 0
+                ? fit + PreviewLayoutMetrics.captionSpacing + PreviewLayoutMetrics.captionLineHeight
+                : PreviewLayoutMetrics.singleFileBodyHeight
+            return chrome + body
+        case .document:
+            return chrome + PreviewLayoutMetrics.documentBodyHeight
+        case .files(let paths):
+            if paths.count == 1, let path = paths.first {
+                var isDirectory: ObjCBool = false
+                let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
+                if exists, !isDirectory.boolValue {
+                    return chrome + PreviewLayoutMetrics.singleFileBodyHeight
+                }
+            }
+            return chrome + PreviewLayoutMetrics.fileListBodyHeight(count: paths.count)
+        }
     }
 
     public func openTerminalPanel(command: String? = nil, sessionName: String? = nil) {
@@ -1609,6 +1755,7 @@ public final class SearchController: ObservableObject, HostBridge {
         resetting = true
         query = ""
         resetting = false
+        resetSelection()
         scheduleSearch(debounce: false)
     }
 
@@ -1636,11 +1783,12 @@ public final class SearchController: ObservableObject, HostBridge {
     public func openScratchpadList() {
         if terminalActive { closeTerminalPanel() }
         if scratchpadActive { closeScratchpad(save: true) }
-        scopeProviderID = nil
+        setScopeProvider(nil)
         resetToPlainQuery()
         resetting = true
         query = HotkeyTargets.scratchpadListQuery(prefix: registry.parser.prefix)
         resetting = false
+        resetSelection()
         focusZone = .search
         panel?.show()
         requestFocus()
@@ -1727,6 +1875,7 @@ public final class SearchController: ObservableObject, HostBridge {
         resetting = true
         query = ""
         resetting = false
+        resetSelection()
         scheduleSearch(debounce: false)
         requestFocus()
     }

@@ -19,13 +19,13 @@ command.
 | `CoreTests` | query parsing and completion, ranking, frecency math, calculator, scope globs, config defaults, theme composition, app lookup |
 | `StorageTests` | SQLite migrations, frecency round-trip, metadata, clipboard dedupe/cap |
 | `ClipboardCaptureTests` | capture policy (concealed wins, ignored apps), `ignored_apps` config round-trip, copy-only paste targets |
-| `ClipboardSearchIndexTests` | the clipboard search snapshot: rebuild on history change, pinned ranking, folded scoring, per-keystroke timing at 5k entries |
+| `ClipboardSearchIndexTests` | the clipboard search snapshot: rebuild on history change, pinned ranking, folded scoring |
 | `PathsEngineTests` | fd enumeration, excludes, fzf ranking, weird filenames |
 | `ManifestTests` | provider manifest parsing and validation diagnostics |
 | `AskTests` | Ask config round-trip without secrets, free-first model order, endpoint scoping, response/error parsing, quota fallback, invalid-key endpoint skipping, Settings model precedence, streaming, saved chats and sources, markdown blocks/tables/images, web-search parsing and the untrusted system note |
 | `KeepAwakeTests` | keep-awake start/stop, timed expiry, provider rows/actions, clamshell toggle independence, clamshell flag cleanup, AC/battery guard transitions |
 | `ExternalProviderTests` | NDJSON round-trip against the hello example |
-| `PerformanceTests` | hard budgets for theme menu open, warm catalog, 5k clipboard snapshot, cached `/neo`, and theme apply file generation |
+| `ProviderScaleTests` | every provider on a shared 1000-entry fixture: result counts, ranking paths, cold/warm cache timing, the 300 ms global deadline and the 10 s bound `/trigger` deadline |
 | `ThemeApplyIntegrationTests` | Apply/uncheck/Revert against a sandbox HOME with real kitty, Ghostty, zellij, Neovim, fish and Starship configs, the `palette.json` handoff (`source`, `theme_id`) and one managed block per file after a second apply |
 | `WallpaperApplyIntegrationTests` | a sandbox desktop picture runs the real pywal extraction, rewrites `palette.json` to `source = "wallpaper"`, and a repeat apply rewrites the same palette and one include |
 | `LaunchHangsTests` | launch maintenance waits for first search, prompt paths avoid `runModal`, login-item path parsing |
@@ -40,6 +40,7 @@ command.
 | `AnnotationInteractionTests` | pointer hit-test, delete selected, one-step move undo, crop clamping |
 | `CaptureDisplayChooserTests` | pointer-display default and fallback, single-display skip, screenshot `-D` arguments per mode, chooser highlight wrapping, cancel without capture, recording pointer default |
 | `RecordingRegionTests` | local/AppKit/Quartz region conversion on primary and negative-origin secondary displays, drag normalisation and clamping, minimum-size rejection, parse/format round-trip, `-R` arguments, disabled-record rule, boundary frames across displays, overlay lifecycle |
+| `RecordingGlassControlsTests` | region/window skip the display chooser in both the app and `ShotProvider`, full-screen still chooses, control-bar coordinator lifecycle and borderless/excluded panel properties, options bar scripts/keyboard/bottom-center anchor, status-item recording title and click rules |
 
 ## Provider conformance harness
 
@@ -73,7 +74,7 @@ Supported steps: `show`, `hide`, `toggle`, `actions`, `settings`, `exit`,
 `settings_size=<w>x<h>`, `settings_edit=<field>=<value>`,
 `settings_clear_search`, `theming_apply=<theme>`, `awake=<seconds>`,
 `settings_snapshot=<path>`,
-`window_snapshot=<path>`, `statuspanel`, `statuspanelclose`,
+`screen_override=<w>x<h>`, `window_snapshot=<path>`, `statuspanel`, `statuspanelclose`,
 `statuspanel_snapshot=<path>`, `askwindow=<question>`, `chatwindow`,
 `chatopen=<index>`, `ask_cancel`, `asktoggle`, `askclose`,
 `palette_menu=<probe|picker|engine_browser>`, `palettemenu_probe`,
@@ -121,18 +122,28 @@ moves the highlight, `capture_chooser_snapshot=<path>` writes its content view,
 exposes `captureChooserOpen` and `captureChooserSelection`.
 
 Recording region steps: `recording_options` (alias of `record_options`) opens
-the recording options panel; `recording_area=screen|display|selection`,
+the recording options glass bar bottom-center; `recording_area=screen|display|selection`,
 `recording_display=<index>` and `recording_region=<x,y,w,h>` set the open
-panel's state; `recording_options_snapshot=<path>` writes its content view.
+bar's state; `recording_options_snapshot=<path>` writes its content view (the
+three target states render different heights: compact controls, display
+thumbnail cards, or the selection summary). `key=` routes arrows, Return and
+Escape to the open bar (arrows cycle targets, Return records when allowed,
+Escape cancels).
 `region_selector` opens a scripted, never-on-screen preview of the drag
 selector on the primary display (pre-filled from the panel's region);
 `region_selector_drag=<x1,y1,x2,y2>` fakes a local top-left drag,
 `region_selector_snapshot=<path>` writes the preview, and
 `region_selector_confirm` / `region_selector_cancel` close it (confirm writes
-the dragged rectangle back into the options panel). `recording_boundary_snapshot=<path>`
+the dragged rectangle back into the options bar). `recording_boundary_snapshot=<path>`
 renders the boundary outline view for the current area without putting any
 window on screen. Scripted runs never show the real selector or the recording
-boundary.
+boundary. Recording control steps: `recording_control_show` shows the
+non-activating glass control bar (in script mode ordered to the back, with a
+quiet-presentation log line), `recording_control_elapsed=<seconds>` freezes its
+timer display for the snapshot (for example `12` renders `0:12`),
+`recording_control_snapshot=<path>` writes its content view, and
+`recording_control_hide` dismisses it. The bar has only elapsed, red indicator
+and Stop — no Pause control.
 
 ```sh
 PALETTE_SCRIPT='recording_options; wait=0.5; recording_area=selection; \
@@ -141,13 +152,19 @@ PALETTE_SCRIPT='recording_options; wait=0.5; recording_area=selection; \
   build/Palette.app/Contents/MacOS/Palette
 ```
 
+`screen_override=<w>x<h>` overrides the panel size and preview layout metrics for a
+scripted run (for example `screen_override=1080x1920` to render the portrait
+below-list preview), while the panel is still clamped to the real visible
+screen.
+
 Other hooks: `PALETTE_QUERY`, `PALETTE_SHOW_ON_LAUNCH`,
 `PALETTE_SNAPSHOT`, `PALETTE_SNAPSHOT_DELAY`, `PALETTE_EXIT_AFTER_SNAPSHOT`,
 `PALETTE_ACTIONS` and `PALETTE_FORCE_HOTKEYS=1` (register the real Carbon
 shortcuts in script mode; used by the `hotkeys` e2e flow). `dump` also exposes
 the Ask window as `askWindows`, `askStreaming`, `askTurns`, `askChats`, and
 `askBadge`, the AppKit window as `panelFrame`/`panelScreenFrame`/`panelGeometryOK`,
-and the live shortcut count as `registeredHotkeys`.
+the live shortcut count as `registeredHotkeys`, and selectable-row state as
+`selectedCount` plus per-item `selectable`/`selected`.
 
 Cross-app theming needs a home of its own, or a scripted apply would edit the
 real kitty/Ghostty/fish configs. `PALETTE_HOME` moves every managed path into a
@@ -210,7 +227,7 @@ dotfiles stay untouched. It fails on a non-zero exit, a missing `SCRIPT OK` in
 the log, a missing quiet-presentation log line, or a missing artifact, and it
 kills a leftover Palette process before exiting.
 
-E2E is the bundle-only layer: four flows, each proving something a test process
+E2E is the bundle-only layer: each flow proves something a test process
 cannot. Functional behaviour lives in `swift test`, where it can assert
 controller and file state instead of a screenshot.
 
@@ -221,6 +238,8 @@ controller and file state instead of a screenshot.
 | `quit-intercepted` | with the panel open, a terminate request (⌘Q) hides it instead of quitting; reaching `dump`/`exit` proves the process survived |
 | `cold-launch-script` | a cold launch with nothing but an isolated home accepts the script grammar and writes a parseable dump |
 | `capture-display-chooser` | with a faked two-display list, `shot` opens the non-activating chooser, select moves the highlight to display 2, its content view snapshots, and cancel closes it without a capture |
+| `recording-region-options` | the options bar selection state, region selector preview and confirm flow render headlessly without painting over the screen |
+| `recording-glass-controls` | with a faked two-display list, the options bar snapshots in screen, display and selection (empty and valid region) states, then the recording control bar renders elapsed `0:12` with its Stop button, all without focus or a real recording |
 | `no-surviving-children` | quitting reaps the PTY child the embedded terminal started (a `sleep 4242` launched into the panel) instead of orphaning it |
 
 The capture flow asserts panel visibility only: a real capture needs Screen
@@ -231,7 +250,7 @@ e2e` locally (it registers the same keys); CI runners have none.
 Flow checks that need JSON parsing use `plutil` (`check_dump`), so no extra
 tool is required.
 
-`make test`, `make e2e`, and `make layout-check` run under `taskpolicy -b` and
+`make test`, `make e2e`, `make e2e-scale`, and `make layout-check` run under `taskpolicy -b` and
 `nice -n 10`, and the scripts do the same for their internal builds and app
 launches, so a run yields to whatever the user is doing. Timing-sensitive flows
 use `wait_until=` instead of a fixed sleep for that reason.
@@ -340,7 +359,14 @@ rm -rf "${TMPDIR:-/tmp/}palette-e2e-live"
   the same Palette launch and checks dumps for apps, files/edit, clip route,
   emoji, calc, atlas, theme, bookmarks, cheatsheets, web, port and zj.
   `/gh` is skipped (auth/network) and `prts` is skipped (no such trigger in
-  this tree; `/port` is checked instead).
+  this tree; `/port` is checked instead). The atlas review flow runs against a
+  sandbox `~/.config/atlas/state.json` and two sandbox documents using a fake
+  `atlas` binary in the harness bin dir: it ticks both documents with Space,
+  confirms **Review 2 selected**, and checks the selected count, top row,
+  reset after success (`selectedCount=0`) and exact argv
+  `CALL review <alpha> <beta note>`. Atlas defaults honour `PALETTE_HOME`, so
+  the real `~/.config/atlas` is never read or modified. Script dumps expose
+  `selectedCount` and per-item `selectable`/`selected` flags.
 
 Each check prints `PASS`, `FAIL`, or `SKIP`; the run ends with counts and exits
 non-zero on any failure. The run directory is a temp dir deleted on exit
@@ -367,35 +393,99 @@ mode):
 - `PALETTE_ZELLIJ_SESSIONS=<comma-separated names>` restricts zellij's runtime
   theme switch to those sessions (unset keeps switching all sessions).
 
-## Performance budgets
+## Scale and performance budgets
 
-`PerformanceTests` fails with the measured value when a budget is crossed.
-Thresholds are loose enough for a loaded laptop and far below the regression
-they guard. The numbers below are from a 2026-11-26 run on the development Mac
-(M-series, debug build, `swift test`):
+`ProviderScaleTests` (`Tests/PaletteTests/ProviderScaleTests.swift`) runs every
+provider against a shared 1000-entry fixture built once per test run by
+`ScaleFixtures.swift` (about 2 s of setup) and removed when the class
+finishes: 1000 files, 60 real git repositories with 17 dirty files each (1020
+dirty files) plus one repository with ten worktrees, 1000 clipboard rows
+inserted through `insertClipboard`, 1000-row payloads and fake `gh`/`bw`/`lsof`/
+`docker`/`zellij`/`devx` tools, 1000 `.app` bundles, 1000 Atlas entries and
+files, 1000 theme TOMLs, 1000 bookmarks/snippets/commands, 1000 SSH hosts, 1000
+cheatsheets and 1000 captures. The full catalog and the NDJSON external
+provider are covered too.
 
-| What | Threshold | Measured |
-|---|---|---|
-| Opening the 138-row theme menu (warm catalog, building the rows) | < 250 ms | < 5 ms |
-| `ThemeLoader.catalog` warm | < 400 ms | 21.8 ms |
-| 5k-entry clipboard search snapshot rebuild | < 100 ms | 20.8 ms |
-| Cached `/neo` open (empty query over a 20k-path snapshot) | < 200 ms | 50.9 ms; 101 ms at background QoS |
-| Theme apply file generation (sandbox HOME, 7 files, no reloads) | < 300 ms | 10.1 ms |
+Budgets are deliberately loose so a loaded CI runner still passes; cache tests
+use a 150 ms fake shell-out so the cold/warm gap is measurable. The numbers
+below are from a 2026-12-18 run on the development Mac (M-series, debug build,
+`swift test --filter ProviderScaleTests`):
 
-Row construction for the catalogue menu is checked in-process: `PaletteMenuLazinessTests`
-hosts the real view and asserts SwiftUI builds only a page of rows, not the whole
-catalogue. The Settings theme browser is not measured; it uses the same
-catalogue budget above.
+| Provider | Entries | Cold ms | Second query ms | Rows returned |
+|---|---:|---:|---:|---:|
+| paths (fd + in-process ranking) | 1000 files | 114.0 | 7.8 | 1000 |
+| paths (fzf ranker) | 1000 paths | 5.0 | — | 1 |
+| clip | 1000 rows | 68.3 | 67.3 | 1000 |
+| git | 1020 dirty files / 60 repos | 161.2 | 0.4 | 60 |
+| gh (repo list) | 1000 JSON rows | 169.1 | 0.1 | 1000 |
+| atlas | 1000 entries | 105.7 | 17.1 | 100 (cap) |
+| emoji | 3967 catalog | 6.6 | 41.3 | 3967 |
+| theme | 1000 user TOMLs | 48.8 | 1.1 | 1148 |
+| bookmark | 1000 TOMLs | 13.2 | 12.8 | 1000 |
+| snip | 1000 TOMLs | 342.6 | 172.1 | 1000 |
+| cmd | 1000 TOMLs | 20.5 | 20.9 | 1000 |
+| external (NDJSON) | 1000 rows | 190.2 | 15.9 | 1000 |
+| apps | 1000 bundles | 182.9 | 4.5 | 1000 |
+| ssh | 1000 hosts | 11.9 | 11.6 | 1000 |
+| cheat | 1000 files | 26.1 | 0.7 | 80 (cap) |
+| shots | 1000 screenshots | 7.5 | 1.1 | 60 (cap) |
+| port | 1000 listeners | 168.1 | 2.7 | 1000 |
+| docker | 1000 containers | 459.5 | 3.7 | 1000 |
+| zj | 1000 sessions | 172.9 | 1.3 | 1002 |
+| bw | 1000 vault items | 464.8 | 7.3 | 1000 |
+| proj | 1000 projects | 482.3 | 4.9 | 1002 |
 
-The fanned deck logs its catalogue build time (`Theme cards catalogue: … in …
-ms`, the catalogue plus the wallpaper folder) but has no hard budget: its cost is
-dominated by `ThemeLoader.catalog`, which the row above budgets. Card flips and
+The shell-out rows marked with a 150 ms fake (`port`, `docker`, `zj`, `bw`,
+`proj`, `gh`) show the stale-cache hit: the second query returns from the
+snapshot in single-digit milliseconds while the cold build pays the process
+cost. `PathsProvider` waits for its background snapshot on the first query; the
+second query ranks the snapshot in-process.
+
+Registry-level budgets are checked in the same suite: with all scale providers
+registered and allowlisted for plain queries, `registry.search` has zero
+timedOutProviders and finishes inside the 300 ms deadline (212 ms empty query,
+205 ms text query on the development Mac); every bound `/trigger` search stays
+under the 10 s bound deadline (slowest 155 ms).
+
+`FeedbackTests` covers the deadline infrastructure with 24 blocking providers.
+Row construction for the catalogue menu is checked in-process:
+`PaletteMenuLazinessTests` hosts the real view and asserts SwiftUI builds only a
+page of rows. The fanned deck logs its catalogue build time
+(`Theme cards catalogue: … in … ms`) but has no hard budget; card flips and
 thumbnail loads are bounded by drawing only the cards near the selection.
 
 `AnnotationInteractionTests` drives the editor model, not the window: hit-test
 picking, delete-selected, one undo step per move, and crop clamping. The
 corner-handle text resize added in 2.19.0 is not covered here yet; extend this
 suite against the annotation model rather than the crop path.
+
+## App-level scale e2e (local-only)
+
+```sh
+make e2e-scale     # Scripts/e2e-scale.sh; builds build/Palette.app if stale
+```
+
+`Scripts/e2e-scale.sh` launches the assembled app once per provider against an
+isolated home and 1000-entry fixtures. It sets `CFFIXED_USER_HOME`, `HOME`,
+`PALETTE_HOME`, `PALETTE_CONFIG_DIR`, `PALETTE_STATE_DIR`, `PALETTE_CACHE_DIR`
+and `PALETTE_SUPPORT_DIR` under one temp dir and puts fake `gh`/`bw`/`lsof`/
+`docker`/`zellij`/`devx`/`kitty` binaries first on `PATH`; real `git`, `fd` and
+`fzf` are used where the provider needs them. Seeded data covers the same
+shapes as the unit fixture (60 real git repos, 1000 apps/themes/bookmarks/
+snippets/commands/SSH hosts/cheatsheets/captures/Atlas entries/projects, a
+1000-row clipboard SQLite store, a 1000-row NDJSON external provider).
+
+Each case runs `show; query=…; wait_until=…; assert=itemCount>N; dump=…;
+snapshot=…; exit` and prints one row (provider, seeded entries, returned rows,
+wall ms, PASS/FAIL/SKIP); all queries are bound triggers except the apps probe.
+`bw` is skipped locally with a reason because the app needs an interactive
+unlock; the unit suite covers 1000 Bitwarden items with a fake `bw` session.
+The harness also proves cleanup: it fails on a surviving Palette or fake child
+process, compares checksums of the real user config/SSH/Atlas/devx files before
+and after, and removes the sandbox unless `PALETTE_E2E_SCALE_KEEP=1` keeps it
+for debugging. It is not part of CI. On a 2026-12-18 run all 20 runnable
+cases passed (1.5–5.5 s per launch) with `bw` skipped as described above,
+no leaks, unchanged real configs and the sandbox removed.
 
 ## Layout check
 
