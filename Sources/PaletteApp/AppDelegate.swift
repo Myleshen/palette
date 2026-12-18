@@ -103,7 +103,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Bindable catalogue, rebuilt with the registry so provider ids never lie.
     private var catalogCommands: [CatalogCommand] = []
     private var recordingOptionsPanel: RecordingOptionsPanelController?
-    private lazy var captureDisplayChooser = CaptureDisplayChooserController()
+    private lazy var captureDisplayChooser: CaptureDisplayChooserController = {
+        let controller = CaptureDisplayChooserController()
+        controller.displayProvider = { [weak self] in
+            self?.availableCaptureDisplays() ?? CaptureDisplays.active()
+        }
+        return controller
+    }()
     /// Script-only fake display list so the multi-display chooser can be
     /// rendered and driven on a single-display machine.
     private var scriptCaptureDisplays: [CaptureDisplay]?
@@ -2592,6 +2598,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.captureFeedback("Recording cancelled")
             }
         )
+        controller.displayProvider = { [weak self] in
+            self?.availableCaptureDisplays() ?? CaptureDisplays.active()
+        }
         controller.chooseRegion = { [weak self] existing in
             guard let self else { return nil }
             return await self.regionSelector.select(existing: existing)
@@ -2619,12 +2628,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 CaptureMicrophones.active()
             }).value
             guard !Task.isCancelled, let self else { return }
+            // The display list may have changed while microphones were discovered.
+            let latestDisplays = self.availableCaptureDisplays()
             self.recordingDevices = RecordingDeviceSnapshot(
-                displays: displays,
+                displays: latestDisplays,
                 microphones: microphones,
                 loadedAt: Date()
             )
-            self.recordingOptionsPanel?.updateDevices(displays: displays, microphones: microphones)
+            self.recordingOptionsPanel?.updateDevices(displays: latestDisplays, microphones: microphones)
         }
     }
 

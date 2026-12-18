@@ -161,6 +161,79 @@ final class RecordingRegionTests: XCTestCase {
         XCTAssertEqual(secondary?.outline, CGRect(x: 0, y: 0, width: 500, height: 300))
     }
 
+    func testBoundaryForRegionSpanningThreeScreens() {
+        let rightFrame = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
+        let screens = [
+            BoundaryScreen(frame: mainFrame, displayID: 101),
+            BoundaryScreen(frame: leftFrame, displayID: 102),
+            BoundaryScreen(frame: rightFrame, displayID: 103),
+        ]
+        // CG region x=-300..2000, y=100..400 crosses left, main and right.
+        let windows = RecordingBoundary.windows(
+            options: RecordingOptions(target: .region, region: "-300,100,2300,300"),
+            screens: screens,
+            mainDisplayHeight: 900,
+            selectedDisplayID: nil
+        )
+        XCTAssertEqual(windows.count, 3)
+
+        let left = windows.first { $0.frame.minX == -300 }
+        XCTAssertEqual(left?.frame, CGRect(x: -300, y: 500, width: 300, height: 300))
+        XCTAssertEqual(left?.outline, CGRect(x: 0, y: 0, width: 2300, height: 300))
+
+        let main = windows.first { $0.frame.minX == 0 }
+        XCTAssertEqual(main?.frame, CGRect(x: 0, y: 500, width: 1440, height: 300))
+        XCTAssertEqual(main?.outline, CGRect(x: -300, y: 0, width: 2300, height: 300))
+
+        let right = windows.first { $0.frame.minX == 1440 }
+        XCTAssertEqual(right?.frame, CGRect(x: 1440, y: 500, width: 560, height: 300))
+        XCTAssertEqual(right?.outline, CGRect(x: -1740, y: 0, width: 2300, height: 300))
+    }
+
+    func testBoundaryForDisplayTargetWithThreeScreens() {
+        let rightFrame = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
+        let screens = [
+            BoundaryScreen(frame: mainFrame, displayID: 201),
+            BoundaryScreen(frame: leftFrame, displayID: 202),
+            BoundaryScreen(frame: rightFrame, displayID: 203),
+        ]
+        let display = RecordingBoundary.windows(
+            options: RecordingOptions(target: .display, display: 3),
+            screens: screens,
+            mainDisplayHeight: 900,
+            selectedDisplayID: 203
+        )
+        XCTAssertEqual(display.count, 1)
+        XCTAssertEqual(display.first?.frame, rightFrame)
+        XCTAssertEqual(display.first?.outline, CGRect(origin: .zero, size: rightFrame.size))
+    }
+
+    func testBoundaryRecomputeDropsWindowsForRemovedScreen() {
+        let rightFrame = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
+        let options = RecordingOptions(target: .region, region: "-300,100,2300,300")
+        let all = [
+            BoundaryScreen(frame: mainFrame, displayID: 101),
+            BoundaryScreen(frame: leftFrame, displayID: 102),
+            BoundaryScreen(frame: rightFrame, displayID: 103),
+        ]
+        let before = RecordingBoundary.windows(
+            options: options,
+            screens: all,
+            mainDisplayHeight: 900,
+            selectedDisplayID: nil
+        )
+        XCTAssertEqual(before.count, 3)
+
+        let after = RecordingBoundary.windows(
+            options: options,
+            screens: all.filter { $0.displayID != 103 },
+            mainDisplayHeight: 900,
+            selectedDisplayID: nil
+        )
+        XCTAssertEqual(after.count, 2, "the removed screen drops out of the recomputed pieces")
+        XCTAssertFalse(after.contains { $0.frame.minX == rightFrame.minX })
+    }
+
     func testBoundaryForDisplayTargetAndWholeScreen() {
         // IDs deliberately avoid a small real CGMainDisplayID(), which would
         // win the unknown-display fallback on some machines.
@@ -236,5 +309,28 @@ final class RecordingRegionTests: XCTestCase {
         let count = events.count
         coordinator.stopped()
         XCTAssertEqual(events.count, count, "stopping twice does not re-announce")
+    }
+
+    @MainActor
+    func testBoundaryCoordinatorRepublishesOnScreenChangeUntilStopped() {
+        var events: [RecordingOptions?] = []
+        let coordinator = RecordingBoundaryCoordinator { options in
+            events.append(options)
+        }
+        let options = RecordingOptions(target: .region, region: "120,80,640,360")
+
+        coordinator.screenParametersChanged()
+        XCTAssertTrue(events.isEmpty, "nothing is republished while no recording owns a boundary")
+
+        coordinator.started(options)
+        coordinator.screenParametersChanged()
+        XCTAssertEqual(events.count, 2)
+        XCTAssertEqual(events.last ?? nil, options, "screen change republishes the active options")
+
+        coordinator.stopped()
+        XCTAssertEqual(events.count, 3)
+        XCTAssertNil(events.last ?? nil)
+        coordinator.screenParametersChanged()
+        XCTAssertEqual(events.count, 3, "the observation stops with the recording")
     }
 }

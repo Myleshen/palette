@@ -82,11 +82,35 @@ public enum CaptureDisplays {
 /// Keyboard highlight over the display chooser: one row per display, pointer
 /// display preselected and movement wrapping at both ends.
 public struct CaptureDisplayChooserState: Equatable, Sendable {
-    public let displays: [CaptureDisplay]
+    public var displays: [CaptureDisplay]
     public var highlightedIndex: Int
 
     public init(displays: [CaptureDisplay], pointerDisplayIndex: Int) {
         self.displays = displays
+        if let row = displays.firstIndex(where: { $0.index == pointerDisplayIndex }) {
+            highlightedIndex = row
+        } else {
+            highlightedIndex = 0
+        }
+    }
+
+    /// Rebuilds the rows after a screen change, keeping the highlighted
+    /// display when it is still connected and otherwise falling back to the
+    /// pointer default (then the first row).
+    public mutating func reload(displays: [CaptureDisplay], pointerDisplayIndex: Int) {
+        let previous = selectedDisplay
+        self.displays = displays
+        if let previous {
+            let row = previous.displayID.flatMap { id in
+                displays.firstIndex { $0.displayID == id }
+            } ?? (previous.displayID == nil
+                ? displays.firstIndex { $0.index == previous.index }
+                : nil)
+            if let row {
+                highlightedIndex = row
+                return
+            }
+        }
         if let row = displays.firstIndex(where: { $0.index == pointerDisplayIndex }) {
             highlightedIndex = row
         } else {
