@@ -48,7 +48,8 @@ jobs:
       - name: Release check
         run: Scripts/release-check.sh
 
-  smoke:
+  # Kept as job id `build` because the main ruleset requires that check.
+  build:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: macos-26
