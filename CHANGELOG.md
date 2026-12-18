@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.24.1 — 2026-12-18
+
+### Fixed
+
+- **Display chooser scrolls on large setups.** The chooser caps its height and
+  scrolls its display rows, keeping the highlighted display in view; small
+  1–3 display lists look unchanged.
+- **Display changes while a capture UI is open.** The display chooser, recording
+  options bar, region selector and recording boundary overlay now refresh on
+  `didChangeScreenParametersNotification`: they keep a connected selection,
+  fall back to the pointer/main display when it disappears, recompute boundary
+  outlines, and cancel cleanly if no displays remain.
+
 ## 2.24.0 — 2026-12-18
 
 ### Added

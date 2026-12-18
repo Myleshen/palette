@@ -55,6 +55,85 @@ final class CaptureDisplayChooserTests: XCTestCase {
         XCTAssertNil(empty.selectedDisplay)
     }
 
+    func testChooserHeightCapsAndRowsScrollForManyDisplays() {
+        let naturalOne = CaptureDisplayChooserView.headerHeight + 1
+            + CaptureDisplayChooserView.rowsPadding * 2 + CaptureDisplayChooserView.rowHeight
+            + 1 + CaptureDisplayChooserView.footerHeight
+        let naturalTwo = CaptureDisplayChooserView.headerHeight + 1
+            + CaptureDisplayChooserView.rowsPadding * 2
+            + CaptureDisplayChooserView.rowHeight * 2 + CaptureDisplayChooserView.rowSpacing
+            + 1 + CaptureDisplayChooserView.footerHeight
+        XCTAssertEqual(CaptureDisplayChooserView.height(displayCount: 1), naturalOne)
+        XCTAssertEqual(CaptureDisplayChooserView.height(displayCount: 2), naturalTwo)
+        XCTAssertEqual(
+            CaptureDisplayChooserView.height(displayCount: 0),
+            CaptureDisplayChooserView.height(displayCount: 1),
+            "an empty list keeps the one-row height"
+        )
+        XCTAssertEqual(CaptureDisplayChooserView.height(displayCount: 12), CaptureDisplayChooserView.maxHeight)
+        XCTAssertLessThanOrEqual(
+            CaptureDisplayChooserView.rowViewportHeight(displayCount: 12),
+            CaptureDisplayChooserView.maxRowsHeight,
+            "many displays scroll inside a bounded viewport"
+        )
+        XCTAssertEqual(
+            CaptureDisplayChooserView.rowViewportHeight(displayCount: 2),
+            CaptureDisplayChooserView.rowContentHeight(displayCount: 2),
+            "small lists keep their natural row height"
+        )
+    }
+
+    func testChooserWrapsAndReloadsAcrossManyDisplays() {
+        let twelve = (1...12).map { index in
+            CaptureDisplay(index: index, name: "Display \(index)", width: 1920, height: 1080, displayID: UInt32(index))
+        }
+        var state = CaptureDisplayChooserState(displays: twelve, pointerDisplayIndex: 12)
+        XCTAssertEqual(state.selectedDisplayIndex, 12)
+        state.move(1)
+        XCTAssertEqual(state.selectedDisplayIndex, 1, "wraps from display 12 to display 1")
+        state.move(-1)
+        XCTAssertEqual(state.selectedDisplayIndex, 12, "wraps back to display 12")
+
+        state.highlight(displayIndex: 7)
+        state.reload(displays: twelve.filter { $0.index != 12 }, pointerDisplayIndex: 1)
+        XCTAssertEqual(state.selectedDisplayIndex, 7, "a still-connected display stays highlighted")
+        XCTAssertEqual(state.highlightedIndex, 6, "highlight tracks the new row position")
+
+        state.reload(displays: twelve.filter { $0.index == 1 || $0.index == 2 }, pointerDisplayIndex: 2)
+        XCTAssertEqual(state.selectedDisplayIndex, 2, "a removed display falls back to the pointer display")
+
+        var fallback = CaptureDisplayChooserState(displays: twelve, pointerDisplayIndex: 12)
+        fallback.reload(displays: twelve.filter { $0.index == 1 || $0.index == 2 }, pointerDisplayIndex: 99)
+        XCTAssertEqual(fallback.highlightedIndex, 0, "removed selection and unknown pointer fall back to first")
+        XCTAssertEqual(fallback.displays.count, 2)
+
+        let first = CaptureDisplay(index: 1, name: "Display 1", width: 1920, height: 1080, displayID: 1)
+        let moved = CaptureDisplay(index: 2, name: "Display 7", width: 1920, height: 1080, displayID: 7)
+        var movedState = CaptureDisplayChooserState(displays: twelve, pointerDisplayIndex: 7)
+        movedState.reload(displays: [first, moved], pointerDisplayIndex: 1)
+        XCTAssertEqual(
+            movedState.selectedDisplayIndex,
+            2,
+            "a still-connected display is tracked by display ID even when its -D index changes"
+        )
+    }
+
+    @MainActor
+    func testChooserModelReloadKeepsSelectionOrFallsBack() {
+        let model = CaptureDisplayChooserModel()
+        model.present(displays: displays, pointerDisplayIndex: 2)
+        XCTAssertTrue(model.highlight(displayIndex: 3))
+        XCTAssertTrue(model.reload(displays: [displays[0], displays[2]], pointerDisplayIndex: 1))
+        XCTAssertEqual(model.selectedDisplayIndex, 3, "surviving display keeps its selection")
+        XCTAssertTrue(model.reload(displays: [displays[0], displays[1]], pointerDisplayIndex: 1))
+        XCTAssertEqual(model.selectedDisplayIndex, 1, "removed selection falls back to pointer display")
+        XCTAssertFalse(
+            model.reload(displays: [displays[0]], pointerDisplayIndex: 1),
+            "one remaining display cannot keep the chooser open"
+        )
+        XCTAssertFalse(model.reload(displays: [], pointerDisplayIndex: 1))
+    }
+
     @MainActor
     func testSingleDisplaySkipsChooserAndCapturesDirectly() async {
         let single = [displays[0]]

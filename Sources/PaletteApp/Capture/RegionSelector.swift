@@ -10,6 +10,9 @@ final class RegionSelectorController {
     private var views: [RegionSelectorView] = []
     private var continuation: CheckedContinuation<CaptureRegion?, Never>?
     private var active = false
+    private var currentExisting: CaptureRegion?
+    private var screenObserver: NSObjectProtocol?
+    var screenProvider: () -> [NSScreen] = { NSScreen.screens }
 
     var isPresented: Bool { active }
     var snapshotView: NSView? { views.first }
@@ -24,13 +27,15 @@ final class RegionSelectorController {
         return await withCheckedContinuation { continuation in
             self.continuation = continuation
             active = true
+            currentExisting = existing
+            startObservingScreenChanges()
             present(existing: existing, interactive: true)
         }
     }
 
     private func present(existing: CaptureRegion?, interactive: Bool, only screen: NSScreen? = nil) {
         closePanels()
-        let screens = screen.map { [$0] } ?? NSScreen.screens
+        let screens = screen.map { [$0] } ?? screenProvider()
         guard !screens.isEmpty else {
             finish(nil)
             return
@@ -104,10 +109,35 @@ final class RegionSelectorController {
         return panels[index]
     }
 
+    private func startObservingScreenChanges() {
+        guard screenObserver == nil else { return }
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.screenParametersChanged() }
+        }
+    }
+
+    private func stopObservingScreenChanges() {
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+        }
+        screenObserver = nil
+    }
+
+    func screenParametersChanged() {
+        guard active, continuation != nil else { return }
+        present(existing: currentExisting, interactive: true)
+    }
+
     private func finish(_ region: CaptureRegion?) {
         let pending = continuation
         continuation = nil
         active = false
+        currentExisting = nil
+        stopObservingScreenChanges()
         closePanels()
         pending?.resume(returning: region)
     }

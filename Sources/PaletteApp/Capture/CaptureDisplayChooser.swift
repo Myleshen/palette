@@ -31,6 +31,16 @@ final class CaptureDisplayChooserModel: ObservableObject {
         state = current
         return true
     }
+
+    /// Returns false when the refreshed list is too small to keep choosing
+    /// (zero or one display), so the caller can cancel instead of capturing.
+    @discardableResult
+    func reload(displays: [CaptureDisplay], pointerDisplayIndex: Int) -> Bool {
+        guard var current = state, displays.count > 1 else { return false }
+        current.reload(displays: displays, pointerDisplayIndex: pointerDisplayIndex)
+        state = current
+        return true
+    }
 }
 
 /// Non-tracking, non-activating display chooser. Return captures the
@@ -40,6 +50,8 @@ final class CaptureDisplayChooserModel: ObservableObject {
 final class CaptureDisplayChooserController: NSWindowController {
     private let model = CaptureDisplayChooserModel()
     private var continuation: CheckedContinuation<Int?, Never>?
+    private var screenObserver: NSObjectProtocol?
+    var displayProvider: () -> [CaptureDisplay] = { CaptureDisplays.active() }
 
     var isOpen: Bool { continuation != nil && window?.isVisible == true }
     var snapshotView: NSView? { window?.contentView }
@@ -104,22 +116,10 @@ final class CaptureDisplayChooserController: NSWindowController {
                 window?.contentView = hosting
             }
             hosting.sizingOptions = []
-            hosting.frame = NSRect(origin: .zero, size: size)
-
-            let screen = PanelController.screenUnderPointer() ?? NSScreen.main
-            let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-            let x = min(
-                max(visible.minX + 8, visible.midX - size.width / 2),
-                visible.maxX - size.width - 8
-            )
-            let y = min(
-                max(visible.minY + 8, visible.midY - size.height / 2),
-                visible.maxY - size.height - 8
-            )
-            let frame = NSRect(origin: NSPoint(x: x, y: y), size: size)
-            window?.setFrame(frame, display: true)
+            layoutWindow(size: size)
 
             guard let window else { return }
+            startObservingScreenChanges()
             if WindowPresentation.isScripted {
                 window.orderFront(nil)
                 Log.shared.info(
@@ -133,9 +133,63 @@ final class CaptureDisplayChooserController: NSWindowController {
         }
     }
 
+    private func layoutWindow(size: NSSize) {
+        (window?.contentView as? NSHostingView<CaptureDisplayChooserView>)?.frame = NSRect(origin: .zero, size: size)
+        let screen = PanelController.screenUnderPointer() ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let x = min(
+            max(visible.minX + 8, visible.midX - size.width / 2),
+            visible.maxX - size.width - 8
+        )
+        let y = min(
+            max(visible.minY + 8, visible.midY - size.height / 2),
+            visible.maxY - size.height - 8
+        )
+        let frame = NSRect(origin: NSPoint(x: x, y: y), size: size)
+        window?.setFrame(frame, display: true)
+    }
+
+    private func startObservingScreenChanges() {
+        guard screenObserver == nil else { return }
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.screenParametersChanged() }
+        }
+    }
+
+    private func stopObservingScreenChanges() {
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+        }
+        screenObserver = nil
+    }
+
+    func screenParametersChanged() {
+        guard isOpen else { return }
+        let displays = displayProvider()
+        let pointer = CaptureDisplays.pointerDefault(in: displays)
+        guard model.reload(displays: displays, pointerDisplayIndex: pointer) else {
+            Log.shared.info(
+                "Capture display chooser cancelled: displays changed (\(displays.count) active)",
+                source: "app"
+            )
+            finish(nil)
+            return
+        }
+        let size = NSSize(
+            width: CaptureDisplayChooserView.width,
+            height: CaptureDisplayChooserView.height(displayCount: displays.count)
+        )
+        layoutWindow(size: size)
+    }
+
     private func finish(_ displayIndex: Int?) {
         guard let continuation else { return }
         self.continuation = nil
+        stopObservingScreenChanges()
         window?.orderOut(nil)
         continuation.resume(returning: displayIndex)
     }
@@ -211,11 +265,20 @@ struct CaptureDisplayChooserView: View {
     static let headerHeight: CGFloat = 42
     static let footerHeight: CGFloat = 36
     static let rowsPadding: CGFloat = 10
+    static let maxHeight: CGFloat = 560
+    static let maxRowsHeight: CGFloat = maxHeight - headerHeight - 2 - footerHeight
+
+    static func rowContentHeight(displayCount: Int) -> CGFloat {
+        let count = max(1, displayCount)
+        return CGFloat(count) * rowHeight + CGFloat(max(0, count - 1)) * rowSpacing + rowsPadding * 2
+    }
+
+    static func rowViewportHeight(displayCount: Int) -> CGFloat {
+        min(rowContentHeight(displayCount: displayCount), maxRowsHeight)
+    }
 
     static func height(displayCount: Int) -> CGFloat {
-        let count = max(1, displayCount)
-        let rows = CGFloat(count) * rowHeight + CGFloat(max(0, count - 1)) * rowSpacing
-        return headerHeight + 1 + rowsPadding * 2 + rows + 1 + footerHeight
+        headerHeight + 1 + rowViewportHeight(displayCount: displayCount) + 1 + footerHeight
     }
 
     @ObservedObject var model: CaptureDisplayChooserModel
@@ -229,18 +292,28 @@ struct CaptureDisplayChooserView: View {
             Rectangle()
                 .fill(theme.color(theme.palette.separator))
                 .frame(height: 1)
-            VStack(spacing: Self.rowSpacing) {
-                ForEach(Array(model.displays.enumerated()), id: \.element.index) { row, display in
-                    CaptureDisplayChooserRow(
-                        display: display,
-                        selected: row == model.highlightedRow,
-                        theme: theme,
-                        action: { confirm(display.index) }
-                    )
-                    .frame(height: Self.rowHeight)
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: model.displays.count > 5) {
+                    VStack(spacing: Self.rowSpacing) {
+                        ForEach(Array(model.displays.enumerated()), id: \.element.index) { row, display in
+                            CaptureDisplayChooserRow(
+                                display: display,
+                                selected: row == model.highlightedRow,
+                                theme: theme,
+                                action: { confirm(display.index) }
+                            )
+                            .frame(height: Self.rowHeight)
+                            .id(display.index)
+                        }
+                    }
+                    .padding(Self.rowsPadding)
+                }
+                .frame(height: Self.rowViewportHeight(displayCount: model.displays.count))
+                .onChange(of: model.highlightedRow) { _, row in
+                    guard model.displays.indices.contains(row) else { return }
+                    proxy.scrollTo(model.displays[row].index, anchor: .center)
                 }
             }
-            .padding(Self.rowsPadding)
             Rectangle()
                 .fill(theme.color(theme.palette.separator))
                 .frame(height: 1)
