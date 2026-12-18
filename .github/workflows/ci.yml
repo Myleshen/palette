@@ -33,7 +33,7 @@ jobs:
             exit 0
           fi
           changed="$(git diff --name-only "origin/${{ github.base_ref }}...HEAD" || true)"
-          if printf '%s\n' "$changed" | grep -Eq '^(Sources/|Tests/|Scripts/|Resources/|Makefile$|Package\.swift$|Package\.resolved$|\.github/workflows/ci\.yml$)'; then
+          if printf '%s\n' "$changed" | grep -Eq '^(Sources/|Tests/|Scripts/|Resources/|Makefile$|Package\.swift$|Package\.resolved$|\.github/workflows/)'; then
             echo "code=true" >> "$GITHUB_OUTPUT"
           else
             echo "code=false" >> "$GITHUB_OUTPUT"
