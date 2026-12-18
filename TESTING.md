@@ -73,7 +73,7 @@ Supported steps: `show`, `hide`, `toggle`, `actions`, `settings`, `exit`,
 `settings_size=<w>x<h>`, `settings_edit=<field>=<value>`,
 `settings_clear_search`, `theming_apply=<theme>`, `awake=<seconds>`,
 `settings_snapshot=<path>`,
-`window_snapshot=<path>`, `statuspanel`, `statuspanelclose`,
+`screen_override=<w>x<h>`, `window_snapshot=<path>`, `statuspanel`, `statuspanelclose`,
 `statuspanel_snapshot=<path>`, `askwindow=<question>`, `chatwindow`,
 `chatopen=<index>`, `ask_cancel`, `asktoggle`, `askclose`,
 `palette_menu=<probe|picker|engine_browser>`, `palettemenu_probe`,
@@ -140,6 +140,11 @@ PALETTE_SCRIPT='recording_options; wait=0.5; recording_area=selection; \
   recording_options_snapshot=/tmp/recording-options.png; exit' \
   build/Palette.app/Contents/MacOS/Palette
 ```
+
+`screen_override=<w>x<h>` overrides the panel size and preview layout metrics for a
+scripted run (for example `screen_override=1080x1920` to render the portrait
+below-list preview), while the panel is still clamped to the real visible
+screen.
 
 Other hooks: `PALETTE_QUERY`, `PALETTE_SHOW_ON_LAUNCH`,
 `PALETTE_SNAPSHOT`, `PALETTE_SNAPSHOT_DELAY`, `PALETTE_EXIT_AFTER_SNAPSHOT`,

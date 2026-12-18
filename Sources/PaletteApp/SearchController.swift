@@ -236,7 +236,8 @@ public final class SearchController: ObservableObject, HostBridge {
     private var timerObserver: NSObjectProtocol?
 
     private var screenSize: CGSize {
-        (PanelController.screenUnderPointer() ?? panel?.panel.screen)?.visibleFrame.size
+        if let override = panel?.screenSizeOverride { return override }
+        return (PanelController.screenUnderPointer() ?? panel?.panel.screen)?.visibleFrame.size
             ?? CGSize(width: 1440, height: 900)
     }
 
@@ -1574,12 +1575,84 @@ public final class SearchController: ObservableObject, HostBridge {
         return max(300, min(640, windowConfig.launcherSize(for: screenSize).width - 420))
     }
 
-    /// Height of the below-list preview pane. ⌥P grows it inside the fixed
-    /// frame, shrinking the list card instead of the window.
+    /// Height of the below-list preview pane. It hugs the selected preview's
+    /// content up to a panel-relative cap; ⌥P expands it to the focused maximum
+    /// inside the fixed frame, shrinking the list card instead of the window.
     public var previewPaneHeight: CGFloat {
-        guard previewLayout == .below, previewFocused else { return 220 }
+        guard previewLayout == .below else { return 220 }
         let frame = windowConfig.launcherSize(for: screenSize)
-        return min(520, max(220, frame.height - 420))
+        let desired = Self.desiredBelowPreviewHeight(
+            for: selectedItem,
+            contentWidth: belowPreviewContentWidth(for: frame),
+            font: themeManager.theme.previewFont()
+        )
+        return PreviewLayoutMetrics.belowHeight(
+            desired: desired,
+            panelHeight: frame.height,
+            focused: previewFocused
+        )
+    }
+
+    private func belowPreviewContentWidth(for frame: CGSize) -> CGFloat {
+        let rail: CGFloat = providerBar == .left
+            ? LauncherMetrics.railWidth + LauncherMetrics.cardGap
+            : 0
+        return max(
+            120,
+            frame.width - LauncherMetrics.outerInset * 2 - rail - LauncherMetrics.innerPadding * 2
+        )
+    }
+
+    /// Desired card height for a below-list preview before the panel-relative
+    /// clamp. Kept pure and internal so unit tests can pin the content rules.
+    static func desiredBelowPreviewHeight(
+        for item: PaletteItem?,
+        contentWidth: CGFloat,
+        font: NSFont
+    ) -> CGFloat {
+        guard let item, let preview = item.preview else {
+            return PreviewLayoutMetrics.minBelowHeight
+        }
+        let header = ClipboardPreviewPane.header(for: item)
+        let chrome = PreviewLayoutMetrics.cardPadding * 2
+            + PreviewLayoutMetrics.headerChrome(
+                showsTitle: header.title != nil,
+                showsSubtitle: header.subtitle != nil
+            )
+        switch preview {
+        case .text(let value):
+            let textWidth = max(60, contentWidth - PreviewLayoutMetrics.textInset * 2)
+            // shortcut: measure only the first 2,000 characters; longer text already clamps to the max height.
+            let sample = String(value.prefix(2_000))
+            let bounds = (sample as NSString).boundingRect(
+                with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: font]
+            )
+            let body = ceil(bounds.height) + PreviewLayoutMetrics.textInset * 2 + 2
+            return chrome + body
+        case .image(_, let width, let height):
+            let fit = PreviewLayoutMetrics.imageFitHeight(
+                imageWidth: width,
+                imageHeight: height,
+                contentWidth: contentWidth
+            )
+            let body = fit > 0
+                ? fit + PreviewLayoutMetrics.captionSpacing + PreviewLayoutMetrics.captionLineHeight
+                : PreviewLayoutMetrics.singleFileBodyHeight
+            return chrome + body
+        case .document:
+            return chrome + PreviewLayoutMetrics.documentBodyHeight
+        case .files(let paths):
+            if paths.count == 1, let path = paths.first {
+                var isDirectory: ObjCBool = false
+                let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
+                if exists, !isDirectory.boolValue {
+                    return chrome + PreviewLayoutMetrics.singleFileBodyHeight
+                }
+            }
+            return chrome + PreviewLayoutMetrics.fileListBodyHeight(count: paths.count)
+        }
     }
 
     public func openTerminalPanel(command: String? = nil, sessionName: String? = nil) {
