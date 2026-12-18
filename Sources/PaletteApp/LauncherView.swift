@@ -1150,21 +1150,25 @@ struct LauncherRootView: View {
     /// The list card, plus the preview as its own card on the same grid.
     @ViewBuilder
     private var contentArea: some View {
-        if controller.previewVisible, controller.previewLayout == .beside {
-            HStack(spacing: LauncherMetrics.cardGap) {
+        Group {
+            if controller.previewVisible, controller.previewLayout == .beside {
+                HStack(spacing: LauncherMetrics.cardGap) {
+                    listCard
+                    previewCard
+                        .frame(width: controller.previewPaneWidth)
+                }
+            } else if controller.previewVisible {
+                VStack(spacing: LauncherMetrics.cardGap) {
+                    listCard
+                    previewCard
+                        .frame(maxWidth: .infinity)
+                        .frame(height: controller.previewPaneHeight)
+                }
+            } else {
                 listCard
-                previewCard
-                    .frame(width: controller.previewPaneWidth)
             }
-        } else if controller.previewVisible {
-            VStack(spacing: LauncherMetrics.cardGap) {
-                listCard
-                previewCard
-                    .frame(height: controller.previewPaneHeight)
-            }
-        } else {
-            listCard
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var listCard: some View {
@@ -1818,9 +1822,9 @@ struct ClipboardPreviewPane: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: PreviewLayoutMetrics.stackSpacing) {
             if let item {
-                let header = header(for: item)
+                let header = Self.header(for: item)
                 if let title = header.title {
                     Text(title)
                         .font(theme.font(size: 13, weight: .semibold))
@@ -1844,7 +1848,6 @@ struct ClipboardPreviewPane: View {
                     .font(.system(size: 11))
                     .foregroundColor(theme.color(theme.palette.fgMuted))
             }
-            Spacer(minLength: 0)
         }
         .padding(.horizontal, LauncherMetrics.innerPadding)
         .padding(.vertical, LauncherMetrics.innerPadding)
@@ -1862,19 +1865,30 @@ struct ClipboardPreviewPane: View {
         switch item.preview {
         case .text(let value):
             PreviewTextView(text: value, theme: theme)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         case .image(let base64, let width, let height):
-            VStack(alignment: .leading, spacing: 6) {
-                if let data = Data(base64Encoded: base64), let image = NSImage(data: data) {
-                    Image(nsImage: image)
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFit()
-                        .frame(maxWidth: .infinity, maxHeight: 250)
+            VStack(alignment: .leading, spacing: PreviewLayoutMetrics.captionSpacing) {
+                if width > 0, height > 0,
+                   let data = Data(base64Encoded: base64), let image = NSImage(data: data) {
+                    GeometryReader { proxy in
+                        let scale = min(
+                            proxy.size.width / CGFloat(width),
+                            proxy.size.height / CGFloat(height)
+                        )
+                        Image(nsImage: image)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: CGFloat(width) * scale, height: CGFloat(height) * scale)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 Text("\(width) × \(height) px")
                     .font(.system(size: 10))
                     .foregroundColor(theme.color(theme.palette.fgMuted))
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         case .files(let paths):
             VStack(alignment: .leading, spacing: 8) {
                 if !directoryListing, files.count == 1, let file = files.first, !file.isDirectory {
@@ -1932,7 +1946,7 @@ struct ClipboardPreviewPane: View {
 
     /// The pane already sits under the row, so repeating the row's own title or
     /// subtitle above the same text wastes half of a narrow pane.
-    private func header(for item: PaletteItem) -> (title: String?, subtitle: String?) {
+    static func header(for item: PaletteItem) -> (title: String?, subtitle: String?) {
         let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let subtitle = item.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard case .text(let body) = item.preview else {
@@ -2051,13 +2065,19 @@ struct PreviewTextView: NSViewRepresentable {
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
         let textView = NSTextView()
         textView.isEditable = false
         textView.isSelectable = true
         textView.drawsBackground = false
-        textView.textContainerInset = NSSize(width: 2, height: 4)
+        textView.textContainerInset = NSSize(
+            width: PreviewLayoutMetrics.textInset,
+            height: PreviewLayoutMetrics.textInset
+        )
+        textView.textContainer?.lineFragmentPadding = 0
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.textContainer?.widthTracksTextView = true
