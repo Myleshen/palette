@@ -147,7 +147,8 @@ Other hooks: `PALETTE_QUERY`, `PALETTE_SHOW_ON_LAUNCH`,
 shortcuts in script mode; used by the `hotkeys` e2e flow). `dump` also exposes
 the Ask window as `askWindows`, `askStreaming`, `askTurns`, `askChats`, and
 `askBadge`, the AppKit window as `panelFrame`/`panelScreenFrame`/`panelGeometryOK`,
-and the live shortcut count as `registeredHotkeys`.
+the live shortcut count as `registeredHotkeys`, and selectable-row state as
+`selectedCount` plus per-item `selectable`/`selected`.
 
 Cross-app theming needs a home of its own, or a scripted apply would edit the
 real kitty/Ghostty/fish configs. `PALETTE_HOME` moves every managed path into a
@@ -340,7 +341,14 @@ rm -rf "${TMPDIR:-/tmp/}palette-e2e-live"
   the same Palette launch and checks dumps for apps, files/edit, clip route,
   emoji, calc, atlas, theme, bookmarks, cheatsheets, web, port and zj.
   `/gh` is skipped (auth/network) and `prts` is skipped (no such trigger in
-  this tree; `/port` is checked instead).
+  this tree; `/port` is checked instead). The atlas review flow runs against a
+  sandbox `~/.config/atlas/state.json` and two sandbox documents using a fake
+  `atlas` binary in the harness bin dir: it ticks both documents with Space,
+  confirms **Review 2 selected**, and checks the selected count, top row,
+  reset after success (`selectedCount=0`) and exact argv
+  `CALL review <alpha> <beta note>`. Atlas defaults honour `PALETTE_HOME`, so
+  the real `~/.config/atlas` is never read or modified. Script dumps expose
+  `selectedCount` and per-item `selectable`/`selected` flags.
 
 Each check prints `PASS`, `FAIL`, or `SKIP`; the run ends with counts and exits
 non-zero on any failure. The run directory is a temp dir deleted on exit

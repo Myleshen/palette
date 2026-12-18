@@ -283,6 +283,12 @@ The preview pane is only offered for a curated set — `clip`, `snip`, `recent`,
 bound prefix, and only while the selected row has preview content. Other
 providers fill the list but never widen the panel.
 
+Built-in providers may flag individual rows as selectable (`selectable: true`
+on the row payload). The launcher draws a checkbox only on those rows; Space in
+list focus or a click on the checkbox toggles them without activating the row,
+and the provider receives the selected row ids on refresh. External providers
+do not expose this flag yet.
+
 The rail shows **Everything** and **Apps** first, then one row per provider
 group, then one row per ungrouped provider. Bundled families that answer one
 trigger stem share a group: Bitwarden (`bw`, `bwu`, `bwt`, `bwn`, `bwo`) and
@@ -328,7 +334,7 @@ appear as their own rows.
 | `bookmark` | `bookmark` | native | bookmarks from `bookmarks.toml`, opened in a normal browser window, in the default allowlist |
 | `emoji` | `emoji` | native | full Unicode emoji catalog with name search |
 | `cheat` | `cheat` | native | cheatsheet folders from Settings → Cheatsheets, one level deep, QuickLook preview; in the default allowlist (plain queries) |
-| `atlas` | `atlas` | native | artifacts and docs from `~/.config/atlas/state.json`, inbox first with a review badge and document preview; add it to the allowlist for plain queries |
+| `atlas` | `atlas` | native | artifacts and docs from `~/.config/atlas/state.json`, inbox first with a review badge and document preview; `/atlas review [filter]` lists the inbox with Space-toggled checkboxes, a confirmed **Review N selected** batch (`atlas review <paths...>`) and **Mark all M reviewed** (`atlas review --all`); add it to the allowlist for plain queries |
 | `ssh` | `ssh` | native | hosts from `~/.ssh/config`; connect in the embedded terminal, one session per host that reattaches on re-run |
 | `system` | `sys` | native | sleep, lock, empty trash, reload, quit |
 | `theme` | `theme` | native | live theme switching |

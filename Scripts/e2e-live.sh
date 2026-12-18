@@ -194,6 +194,28 @@ cp "$WALLPAPER_FIXTURE" "$HOME_DIR/wallpapers/e2e-muted.png"
 printf '# Palette e2e cheatsheet\n\nA local fixture for the provider smoke matrix.\n' \
   > "$HOME_DIR/cheatsheets/e2e-cheatsheet.md"
 
+# Sandbox atlas inbox plus a fake atlas binary: the review flow is exercised
+# under the sandbox home and never reads or writes the real ~/.config/atlas.
+ATLAS_FIXTURE_DIR="$HOME_DIR/dev/proj"
+mkdir -p "$HOME_DIR/.config/atlas" "$ATLAS_FIXTURE_DIR" "$HOME_DIR/.cache/atlas/preview"
+printf -- '---\nreview: true\n---\n# Atlas alpha\n' > "$ATLAS_FIXTURE_DIR/atlas-alpha.md"
+printf -- '---\nreview: true\n---\n# Atlas beta\n' > "$ATLAS_FIXTURE_DIR/atlas beta.md"
+cat > "$HOME_DIR/.config/atlas/state.json" <<EOF
+{"version":2,"files":{
+"$ATLAS_FIXTURE_DIR/atlas-alpha.md":{"title":"Atlas Alpha","kind":"artifact","last_seen":"2026-01-02"},
+"$ATLAS_FIXTURE_DIR/atlas beta.md":{"title":"Atlas Beta","kind":"artifact","last_seen":"2026-01-01"}
+}}
+EOF
+ATLAS_REVIEW_LOG="$WORK/atlas-review.log"
+cat > "$LIVE_DIR/bin/atlas" <<EOF
+#!/bin/sh
+printf 'CALL\n' >> "$ATLAS_REVIEW_LOG"
+printf '%s\n' "\$@" >> "$ATLAS_REVIEW_LOG"
+exit 0
+EOF
+chmod +x "$LIVE_DIR/bin/atlas"
+rm -f "$ATLAS_REVIEW_LOG"
+
 cat > "$CONFIG_DIR/bookmarks.toml" <<'EOF'
 [[bookmark]]
 name = "Palette E2E"
@@ -645,7 +667,8 @@ else
   fail "zellij.reload" "expected a single-session zellij theme switch in the log"
 fi
 
-PROVIDERS_OUT="$(bash "$PROVIDERS" check "$WORK/providers" "$WORK/checker" 2>&1)" || true
+PROVIDERS_OUT="$(ATLAS_REVIEW_LOG="$ATLAS_REVIEW_LOG" ATLAS_FIXTURE_DIR="$ATLAS_FIXTURE_DIR" \
+  bash "$PROVIDERS" check "$WORK/providers" "$WORK/checker" 2>&1)" || true
 while IFS= read -r line; do
   [ -n "$line" ] && emit_line "$line"
 done <<< "$PROVIDERS_OUT"

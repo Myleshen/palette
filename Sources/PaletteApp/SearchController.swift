@@ -20,6 +20,8 @@ public final class SearchController: ObservableObject, HostBridge {
         didSet { queryDidChange() }
     }
     @Published public private(set) var items: [PaletteItem] = []
+    /// Row ids toggled on with Space in a selectable provider scope.
+    @Published public private(set) var selectedIDs: Set<String> = []
     @Published public var selectionIndex = 0
     @Published public private(set) var scopeLabel: String?
     @Published public private(set) var highlightTerms: [String] = []
@@ -163,6 +165,7 @@ public final class SearchController: ObservableObject, HostBridge {
     /// Backspace on the empty visible field drops the provider binding.
     public func clearBoundTrigger() {
         guard queryIsBound else { return }
+        selectedIDs = []
         resetting = true
         query = ""
         resetting = false
@@ -183,6 +186,10 @@ public final class SearchController: ObservableObject, HostBridge {
     public var selectedItem: PaletteItem? {
         guard items.indices.contains(selectionIndex) else { return nil }
         return items[selectionIndex]
+    }
+
+    public func isSelected(_ item: PaletteItem) -> Bool {
+        item.isSelectable && selectedIDs.contains(item.id)
     }
 
     /// What the footer says Return will do; nil when Return does nothing.
@@ -246,6 +253,7 @@ public final class SearchController: ObservableObject, HostBridge {
         previewEnabled = true
         actionsMode = false
         actionItems = []
+        selectedIDs = []
         query = "\(configuration.providerPrefix)clip "
         panelDidShow()
     }
@@ -270,6 +278,7 @@ public final class SearchController: ObservableObject, HostBridge {
         // A fresh open starts at the top: dropping the list also drops the
         // scroll offset and any row restored by stableID.
         items = []
+        selectedIDs = []
         selectionIndex = 0
         scopeLabel = nil
         highlightTerms = []
@@ -309,6 +318,9 @@ public final class SearchController: ObservableObject, HostBridge {
         // Bound searches can take a moment (Bitwarden, external processes).
         // Show the target provider immediately instead of stale global rows.
         let parsed = registry.parser.parse(query)
+        if !parsed.isBound || parsed.providerID != items.first?.providerID {
+            selectedIDs = []
+        }
         if parsed.providerID != nil { scopeProviderID = nil }
         // Preview is useful wherever a row has something worth showing:
         // clipboard, snippets, and path/project providers.
@@ -398,9 +410,9 @@ public final class SearchController: ObservableObject, HostBridge {
         }
         let result: RegistrySearchResult
         if let scope {
-            result = await registry.search(providerID: scope, text: raw)
+            result = await registry.search(providerID: scope, text: raw, selectedIDs: selectedIDs)
         } else {
-            result = await registry.search(raw: raw)
+            result = await registry.search(raw: raw, selectedIDs: selectedIDs)
         }
         guard !Task.isCancelled else { return }
 
@@ -477,6 +489,7 @@ public final class SearchController: ObservableObject, HostBridge {
         }
 
         items = visible
+        selectedIDs.formIntersection(Set(visible.filter(\.isSelectable).map(\.id)))
         highlightTerms = result.parsed.text
             .split(whereSeparator: \.isWhitespace)
             .map(String.init)
@@ -705,6 +718,9 @@ public final class SearchController: ObservableObject, HostBridge {
                 case 36, 76:
                     if actionsMode { executeAction() } else { executePrimary() }
                     return true
+                case 49:
+                    if !actionsMode { toggleSelection(at: selectionIndex) }
+                    return true
                 case 48:
                     focusTab(forward: !shift)
                     return true
@@ -876,6 +892,7 @@ public final class SearchController: ObservableObject, HostBridge {
     }
 
     private func resetToPlainQuery() {
+        selectedIDs = []
         resetting = true
         query = ""
         resetting = false
@@ -921,6 +938,19 @@ public final class SearchController: ObservableObject, HostBridge {
         focusZone = .list
         selectionIndex = index
         fillPreview()
+    }
+
+    /// Space in the list and a click on the row's checkbox both land here.
+    public func toggleSelection(at index: Int) {
+        guard !actionsMode, items.indices.contains(index) else { return }
+        let item = items[index]
+        guard item.isSelectable else { return }
+        if selectedIDs.contains(item.id) {
+            selectedIDs.remove(item.id)
+        } else {
+            selectedIDs.insert(item.id)
+        }
+        scheduleSearch(debounce: false)
     }
 
     public func activate(_ index: Int) {
@@ -1269,6 +1299,9 @@ public final class SearchController: ObservableObject, HostBridge {
                     scheduleSearch(debounce: false)
                 } else {
                     try await registry.activate(item: item, action: action)
+                    if action.id == "review-selected" || action.id == "review-all" {
+                        selectedIDs = []
+                    }
                     if keepsPanelOpen(item: item, action: action) {
                         scheduleSearch(debounce: false)
                     } else if action.id.contains("copy") {
@@ -1278,6 +1311,8 @@ public final class SearchController: ObservableObject, HostBridge {
                     }
                 }
             }
+        } catch let error as ProviderError where error == .cancelled {
+            // Confirmation dismissed: keep the list and selection as they were.
         } catch {
             setStatus(error.localizedDescription, duration: 8)
         }
@@ -1378,7 +1413,7 @@ public final class SearchController: ObservableObject, HostBridge {
         case "bw", "bwu", "bwt", "bwn", "bwo":
             return ["install", "login", "unlock", "retry"].contains(action.id)
         case "atlas":
-            return ["review", "copy-path", "open-index"].contains(action.id)
+            return ["review", "review-selected", "review-all", "copy-path", "open-index"].contains(action.id)
         case "git":
             return ["status", "log", "stage", "commit", "pull", "push", "clear-output"].contains(action.id)
         case "proj":
