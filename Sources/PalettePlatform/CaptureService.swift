@@ -8,6 +8,12 @@ public enum CaptureMode: String, Sendable {
     case window
 }
 
+public extension CaptureMode {
+    /// Region and window captures use the system's own interactive drag or
+    /// click UI, so only a full-screen capture asks which display to use.
+    var usesDisplayChooser: Bool { self == .screen }
+}
+
 public enum CaptureError: LocalizedError {
     case cancelled
     case failed(String)

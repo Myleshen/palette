@@ -120,6 +120,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let regionSelector = RegionSelectorController()
     private let recordingBoundaryCoordinator = RecordingBoundaryCoordinator()
     private let recordingBoundaryOverlay = RecordingBoundaryOverlay()
+    private let recordingControlCoordinator = RecordingControlCoordinator()
+    private let recordingControlBar = RecordingControlBar()
+    private var recordingStatusTask: Task<Void, Never>?
+    private var menuBarFlashActive = false
     private var lastCaptureURL: URL?
     private var lastRecordingURL: URL?
     private var lastScreenshotURL: URL?
@@ -411,9 +415,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.recordingBoundaryOverlay.hide()
             }
         }
+        recordingControlCoordinator.present = { [weak self] _ in
+            guard let self else { return }
+            self.recordingControlBar.show(theme: self.themeManager.theme) { [weak self] in
+                self?.stopRecording()
+            }
+        }
+        recordingControlCoordinator.dismiss = { [weak self] in
+            self?.recordingControlBar.hide()
+        }
         captureService.onFailure = { [weak self] message in
             guard let self else { return }
             self.recordingBoundaryCoordinator.failed()
+            self.recordingControlCoordinator.failed()
+            self.stopRecordingStatusUpdates()
             self.captureService.annotateNextCapture = false
             self.statusPanel?.refreshSoon()
             self.captureFeedback(message)
@@ -435,6 +450,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         captureService.onRecordingStopped = { [weak self] stopped in
             guard let self else { return }
             self.recordingBoundaryCoordinator.stopped()
+            self.recordingControlCoordinator.stopped()
+            self.stopRecordingStatusUpdates()
             self.rememberCapture(stopped.url, recording: true)
             guard self.configuration.capture.previewRecording else { return }
             self.openMediaPreview(stopped.url, conversionPending: stopped.conversionPending)
@@ -489,6 +506,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if case .adopted = recordingAdoption {
             statusPanel?.refreshSoon()
             searchController?.setStatus("Recording in progress", duration: nil)
+        }
+        if captureService.isRecording {
+            startRecordingStatusUpdates()
         }
 
         installThemeObserver()
@@ -820,6 +840,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.regionSelector.scriptCancel()
                 } else if step == "region_selector_cancel" {
                     self.regionSelector.scriptCancel()
+                } else if step == "recording_control_show" {
+                    self.recordingControlBar.show(
+                        theme: self.themeManager.theme,
+                        elapsed: 0,
+                        onStop: {}
+                    )
+                } else if step == "recording_control_hide" {
+                    self.recordingControlBar.hide()
+                } else if let value = step.dropPrefix("recording_control_elapsed="), let seconds = Double(value) {
+                    self.recordingControlBar.scriptSetElapsed(seconds)
+                } else if let value = step.dropPrefix("recording_control_snapshot=") {
+                    if let view = self.recordingControlBar.snapshotView {
+                        view.layoutSubtreeIfNeeded()
+                        self.write(view: view, to: value)
+                    } else {
+                        self.recordScriptFailure("recording_control_snapshot: control bar is not shown")
+                    }
                 } else if let value = step.dropPrefix("recording_boundary_snapshot=") {
                     let options = self.recordingOptionsPanel?.scriptOptions
                         ?? RecordingOptions(capture: self.captureService.config)
@@ -996,6 +1033,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         // while open, like the real non-activating panels do.
                         let handled = (self.captureDisplayChooser.isOpen
                             && self.captureDisplayChooser.scriptKey(event))
+                            || (self.recordingOptionsPanel?.isOpen == true
+                                && self.recordingOptionsPanel?.scriptKey(event) == true)
                             || (PaletteMenuController.shared.isOpen
                                 && PaletteMenuController.shared.scriptKey(event))
                             || (self.statusPanel?.isOpen == true
@@ -1754,9 +1793,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        // Hide the boundary first so it can never linger after the recorder.
+        // Hide the recording surface first so it can never linger after the recorder.
+        recordingStatusTask?.cancel()
+        recordingStatusTask = nil
         recordingBoundaryCoordinator.quit()
         recordingBoundaryOverlay.hide()
+        recordingControlCoordinator.quit()
+        recordingControlBar.hide()
         // A raw screencapture child outlives us unless we stop it here; SIGINT
         // lets it finalise the file before the app disappears.
         captureService.stopRecordingOnQuit()
@@ -2273,6 +2316,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel?.suppressAutoHide = previousSuppress
     }
 
+    /// Only full-screen captures ask for a display. Region and window drags
+    /// are already interactive on the display where they happen.
+    static func runScreenshotCapture(
+        mode: CaptureMode,
+        displays: [CaptureDisplay],
+        pointerDisplayIndex: Int,
+        choose: @escaping @MainActor ([CaptureDisplay], Int) async -> Int?,
+        capture: @escaping @MainActor (Int?) async -> Void
+    ) async -> Bool {
+        guard mode.usesDisplayChooser else {
+            await capture(nil)
+            return true
+        }
+        return await CaptureDisplayPlan.run(
+            displays: displays,
+            pointerDisplayIndex: pointerDisplayIndex,
+            choose: choose,
+            capture: capture
+        )
+    }
+
     private func captureScreenshot(mode: CaptureMode = .screen) {
         // A thumbnail from an earlier shot must not end up in this one.
         screenshotHUD.dismiss()
@@ -2281,7 +2345,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await self.captureKeepingPanel {
                 let displays = self.availableCaptureDisplays()
                 let pointer = CaptureDisplays.pointerDefault(in: displays)
-                let captured = await CaptureDisplayPlan.run(
+                let captured = await Self.runScreenshotCapture(
+                    mode: mode,
                     displays: displays,
                     pointerDisplayIndex: pointer,
                     choose: { [weak self] displays, pointer in
@@ -2418,20 +2483,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let button = statusItem?.button else { return }
         let text = message.count > 40 ? String(message.prefix(39)) + "…" : message
         menuBarFlashTask?.cancel()
+        menuBarFlashActive = true
         statusItem.length = NSStatusItem.variableLength
         button.title = " " + text
         button.toolTip = message
         menuBarFlashTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             guard let self, !Task.isCancelled else { return }
-            self.statusItem.length = NSStatusItem.squareLength
-            self.statusItem.button?.title = ""
-            self.statusItem.button?.toolTip = self.statusToolTip
+            self.menuBarFlashActive = false
+            self.applyStatusItemPresentation()
         }
     }
 
     private var statusToolTip: String {
         "Palette — \(currentHotKey?.prettyDisplay ?? configuration.hotkey)"
+    }
+
+    /// Menu bar shows the recording indicator and elapsed time while recording,
+    /// and the normal palette icon otherwise.
+    private func applyStatusItemPresentation() {
+        guard let statusItem, let button = statusItem.button, !menuBarFlashActive else { return }
+        let state = StatusItemDisplay.state(
+            isRecording: captureService.isRecording,
+            elapsed: captureService.recordingElapsed,
+            baseToolTip: statusToolTip
+        )
+        if state.isRecording {
+            statusItem.length = NSStatusItem.variableLength
+            button.image = Self.recordingStatusIcon()
+            button.title = state.title
+            button.toolTip = state.toolTip
+        } else {
+            statusItem.length = NSStatusItem.squareLength
+            button.image = Self.statusBarIcon()
+            button.image?.isTemplate = true
+            button.title = ""
+            button.toolTip = statusToolTip
+        }
+    }
+
+    private func startRecordingStatusUpdates() {
+        recordingStatusTask?.cancel()
+        menuBarFlashTask?.cancel()
+        menuBarFlashTask = nil
+        menuBarFlashActive = false
+        applyStatusItemPresentation()
+        recordingStatusTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                guard self.captureService.isRecording else { break }
+                self.applyStatusItemPresentation()
+            }
+        }
+    }
+
+    private func stopRecordingStatusUpdates() {
+        recordingStatusTask?.cancel()
+        recordingStatusTask = nil
+        applyStatusItemPresentation()
     }
 
     /// Hotkey and `/rec` both land here: ask for audio, microphone, display and
@@ -2514,7 +2624,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             do {
                 try self.captureService.startRecording()
                 self.recordingBoundaryCoordinator.started(options)
+                self.recordingControlCoordinator.started(options)
+                self.startRecordingStatusUpdates()
             } catch {
+                self.recordingBoundaryCoordinator.failed()
+                self.recordingControlCoordinator.failed()
+                self.stopRecordingStatusUpdates()
                 Log.shared.error("Recording failed: \(error.localizedDescription)", source: "capture")
                 self.captureFeedback("Recording failed: \(error.localizedDescription)")
             }
@@ -2537,6 +2652,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 _ = try await self.captureService.stopRecording()
             } catch {
                 self.recordingBoundaryCoordinator.stopped()
+                self.recordingControlCoordinator.stopped()
+                self.stopRecordingStatusUpdates()
                 Log.shared.error("Recording failed: \(error.localizedDescription)", source: "capture")
                 self.captureFeedback("Recording failed: \(error.localizedDescription)")
             }
@@ -3534,6 +3651,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return image
     }
 
+    /// Small red dot shown in the status item while recording.
+    private static func recordingStatusIcon() -> NSImage {
+        let image = NSImage(size: NSSize(width: 14, height: 14), flipped: false) { _ in
+            NSColor.systemRed.setFill()
+            NSBezierPath(ovalIn: NSRect(x: 3, y: 3, width: 8, height: 8)).fill()
+            return true
+        }
+        image.isTemplate = false
+        return image
+    }
+
     private func buildStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
@@ -3544,6 +3672,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.action = #selector(toggleStatusPanelFromButton)
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
+        applyStatusItemPresentation()
         statusPanel = StatusPanelController(
             themeManager: themeManager,
             snapshot: { [weak self] in self?.statusPanelSnapshot() ?? StatusPanelSnapshot() },
@@ -3561,6 +3690,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func toggleStatusPanelFromButton() {
+        let event = NSApp.currentEvent
+        let isRightClick = event?.type == .rightMouseUp
+            || event?.type == .rightMouseDown
+            || event?.modifierFlags.contains(.control) == true
+        switch StatusItemDisplay.click(
+            isRecording: captureService.isRecording,
+            isRightClick: isRightClick
+        ) {
+        case .stopRecording:
+            statusPanel?.hide()
+            stopRecording()
+            return
+        case .togglePanel:
+            break
+        }
         statusPanel?.toggle()
         if statusPanel?.isOpen == true {
             Task { @MainActor [weak self] in

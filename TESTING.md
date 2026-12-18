@@ -40,6 +40,7 @@ command.
 | `AnnotationInteractionTests` | pointer hit-test, delete selected, one-step move undo, crop clamping |
 | `CaptureDisplayChooserTests` | pointer-display default and fallback, single-display skip, screenshot `-D` arguments per mode, chooser highlight wrapping, cancel without capture, recording pointer default |
 | `RecordingRegionTests` | local/AppKit/Quartz region conversion on primary and negative-origin secondary displays, drag normalisation and clamping, minimum-size rejection, parse/format round-trip, `-R` arguments, disabled-record rule, boundary frames across displays, overlay lifecycle |
+| `RecordingGlassControlsTests` | region/window skip the display chooser in both the app and `ShotProvider`, full-screen still chooses, control-bar coordinator lifecycle and borderless/excluded panel properties, options bar scripts/keyboard/bottom-center anchor, status-item recording title and click rules |
 
 ## Provider conformance harness
 
@@ -121,18 +122,28 @@ moves the highlight, `capture_chooser_snapshot=<path>` writes its content view,
 exposes `captureChooserOpen` and `captureChooserSelection`.
 
 Recording region steps: `recording_options` (alias of `record_options`) opens
-the recording options panel; `recording_area=screen|display|selection`,
+the recording options glass bar bottom-center; `recording_area=screen|display|selection`,
 `recording_display=<index>` and `recording_region=<x,y,w,h>` set the open
-panel's state; `recording_options_snapshot=<path>` writes its content view.
+bar's state; `recording_options_snapshot=<path>` writes its content view (the
+three target states render different heights: compact controls, display
+thumbnail cards, or the selection summary). `key=` routes arrows, Return and
+Escape to the open bar (arrows cycle targets, Return records when allowed,
+Escape cancels).
 `region_selector` opens a scripted, never-on-screen preview of the drag
 selector on the primary display (pre-filled from the panel's region);
 `region_selector_drag=<x1,y1,x2,y2>` fakes a local top-left drag,
 `region_selector_snapshot=<path>` writes the preview, and
 `region_selector_confirm` / `region_selector_cancel` close it (confirm writes
-the dragged rectangle back into the options panel). `recording_boundary_snapshot=<path>`
+the dragged rectangle back into the options bar). `recording_boundary_snapshot=<path>`
 renders the boundary outline view for the current area without putting any
 window on screen. Scripted runs never show the real selector or the recording
-boundary.
+boundary. Recording control steps: `recording_control_show` shows the
+non-activating glass control bar (in script mode ordered to the back, with a
+quiet-presentation log line), `recording_control_elapsed=<seconds>` freezes its
+timer display for the snapshot (for example `12` renders `0:12`),
+`recording_control_snapshot=<path>` writes its content view, and
+`recording_control_hide` dismisses it. The bar has only elapsed, red indicator
+and Stop — no Pause control.
 
 ```sh
 PALETTE_SCRIPT='recording_options; wait=0.5; recording_area=selection; \
@@ -221,6 +232,8 @@ controller and file state instead of a screenshot.
 | `quit-intercepted` | with the panel open, a terminate request (⌘Q) hides it instead of quitting; reaching `dump`/`exit` proves the process survived |
 | `cold-launch-script` | a cold launch with nothing but an isolated home accepts the script grammar and writes a parseable dump |
 | `capture-display-chooser` | with a faked two-display list, `shot` opens the non-activating chooser, select moves the highlight to display 2, its content view snapshots, and cancel closes it without a capture |
+| `recording-region-options` | the options bar selection state, region selector preview and confirm flow render headlessly without painting over the screen |
+| `recording-glass-controls` | with a faked two-display list, the options bar snapshots in screen, display and selection (empty and valid region) states, then the recording control bar renders elapsed `0:12` with its Stop button, all without focus or a real recording |
 | `no-surviving-children` | quitting reaps the PTY child the embedded terminal started (a `sleep 4242` launched into the panel) instead of orphaning it |
 
 The capture flow asserts panel visibility only: a real capture needs Screen

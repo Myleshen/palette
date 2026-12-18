@@ -20,19 +20,24 @@ public final class ShotProvider: PaletteProvider, @unchecked Sendable {
     private let lastScreenshot: @MainActor () -> URL?
     private let beforeCapture: @MainActor () -> Void
     private let chooseDisplay: @MainActor () async -> CaptureDisplayPlan
+    private let capture: @MainActor (CaptureMode, Int?) async throws -> Void
 
     public init(
         service: CaptureService,
         bridge: HostBridge,
         lastScreenshot: @escaping @MainActor () -> URL?,
         beforeCapture: @escaping @MainActor () -> Void,
-        chooseDisplay: @escaping @MainActor () async -> CaptureDisplayPlan
+        chooseDisplay: @escaping @MainActor () async -> CaptureDisplayPlan,
+        capture: (@MainActor (CaptureMode, Int?) async throws -> Void)? = nil
     ) {
         self.service = service
         self.bridge = bridge
         self.lastScreenshot = lastScreenshot
         self.beforeCapture = beforeCapture
         self.chooseDisplay = chooseDisplay
+        self.capture = capture ?? { mode, display in
+            _ = try await service.screenshot(mode, display: display)
+        }
     }
 
     public func search(_ request: SearchRequest) async throws -> [PaletteItem] {
@@ -80,12 +85,16 @@ public final class ShotProvider: PaletteProvider, @unchecked Sendable {
         if hide { await beforeCapture() }
         // Give the panel a beat to leave the screen before capturing.
         try? await Task.sleep(nanoseconds: 180_000_000)
-        let plan = await chooseDisplay()
-        guard case .capture(let display) = plan else {
-            await bridge.notify("Screenshot cancelled")
-            return
+        if mode.usesDisplayChooser {
+            let plan = await chooseDisplay()
+            guard case .capture(let display) = plan else {
+                await bridge.notify("Screenshot cancelled")
+                return
+            }
+            try await capture(mode, display)
+        } else {
+            try await capture(mode, nil)
         }
-        _ = try await service.screenshot(mode, display: display)
     }
 
     private func readLastScreenshot(openLink: Bool) async {

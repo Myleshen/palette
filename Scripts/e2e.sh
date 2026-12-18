@@ -186,6 +186,18 @@ run_flow recording-region-options \
   'recording_options; wait=0.5; recording_area=selection; wait=0.4; recording_options_snapshot=%DIR%/options-empty.png; region_selector; region_selector_drag=180,200,960,680; wait=0.3; region_selector_snapshot=%DIR%/selector.png; region_selector_confirm; wait=0.4; recording_options_snapshot=%DIR%/options-region.png; exit' \
   '%DIR%/selector.png' check_recording_region_options
 
+# The glass options bar in all three target states plus the recording control
+# bar, rendered headlessly with a faked two-display list.
+check_recording_glass_controls() {
+  local dir="$1"
+  [ -s "$dir/options-screen.png" ] && [ -s "$dir/options-display.png" ] \
+    && [ -s "$dir/options-selection-empty.png" ] && [ -s "$dir/options-selection.png" ] \
+    && [ -s "$dir/control.png" ]
+}
+run_flow recording-glass-controls \
+  'capture_displays=2; recording_options; wait=0.5; recording_area=screen; wait=0.4; recording_options_snapshot=%DIR%/options-screen.png; recording_area=display; recording_display=2; wait=0.4; recording_options_snapshot=%DIR%/options-display.png; recording_area=selection; wait=0.4; recording_options_snapshot=%DIR%/options-selection-empty.png; recording_region=120,80,640,360; wait=0.4; recording_options_snapshot=%DIR%/options-selection.png; recording_control_show; wait=0.3; recording_control_elapsed=12; wait=0.3; recording_control_snapshot=%DIR%/control.png; exit' \
+  '%DIR%/control.png' check_recording_glass_controls
+
 if [ "$failed" -ne 0 ]; then
   echo "e2e failed"
   exit 1

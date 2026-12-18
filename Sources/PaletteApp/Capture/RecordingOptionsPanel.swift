@@ -4,15 +4,7 @@ import PaletteCore
 import PalettePlatform
 import SwiftUI
 
-private func recordingOptionsHeight(for target: RecordingOptions.Target) -> CGFloat {
-    switch target {
-    case .display: return 430
-    case .region: return 330
-    case .screen: return 300
-    }
-}
-
-/// The state the options panel edits. A class so SwiftUI pickers mutate one
+/// The state the options bar edits. A class so SwiftUI pickers mutate one
 /// copy that the controller reads back on Record.
 @MainActor
 final class RecordingOptionsModel: ObservableObject {
@@ -35,11 +27,13 @@ final class RecordingOptionsModel: ObservableObject {
     }
 }
 
-/// Asked once per recording: audio, microphone, display and area. The panel is
+/// Asked once per recording: audio, microphone, display and area. The bar is
 /// ordered out before `screencapture` runs so it never lands in the file.
 @MainActor
 final class RecordingOptionsPanelController: NSWindowController, NSWindowDelegate {
     private let model: RecordingOptionsModel
+    private let themeManager: ThemeManager
+    private var hostingView: NSHostingView<RecordingOptionsBarView>!
     var onRecord: ((RecordingOptions) -> Void)?
     var onCancel: (() -> Void)?
     /// Runs the on-screen selector with the current region; nil cancels.
@@ -47,6 +41,8 @@ final class RecordingOptionsPanelController: NSWindowController, NSWindowDelegat
     private var finished = false
     private var choosingArea = false
     private var targetCancellable: AnyCancellable?
+
+    var isOpen: Bool { window?.isVisible == true }
 
     init(
         options: RecordingOptions,
@@ -63,71 +59,107 @@ final class RecordingOptionsPanelController: NSWindowController, NSWindowDelegat
             microphones: microphones,
             format: format
         )
+        self.themeManager = themeManager
         self.onRecord = onRecord
         self.onCancel = onCancel
         let theme = themeManager.theme
-        let height = recordingOptionsHeight(for: options.target)
-        let window = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: height),
-            styleMask: [.titled, .closable, .utilityWindow],
+        let panel = RecordingBarPanel(
+            contentRect: NSRect(
+                x: 0,
+                y: 0,
+                width: RecordingOptionsBarView.width,
+                height: 64
+            ),
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
-        window.title = "Recording Options"
-        window.isFloatingPanel = true
-        window.becomesKeyOnlyIfNeeded = false
-        // A capture HUD that stays up is captured; recording starts only after
-        // this panel is ordered out, and switching apps hides it too.
-        window.hidesOnDeactivate = true
-        window.level = .floating
-        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        window.setAccessibilitySubrole(.dialog)
-        window.appearance = theme.nsAppearance
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .visible
-        window.backgroundColor = theme.nsColor(theme.palette.bg)
-        window.isOpaque = false
-        window.isReleasedWhenClosed = false
-        super.init(window: window)
-        window.delegate = self
-        window.contentView = NSHostingView(rootView: RecordingOptionsView(
+        panel.title = "Recording Options"
+        panel.isFloatingPanel = true
+        panel.level = .statusBar
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = false
+        panel.isMovable = false
+        panel.isReleasedWhenClosed = false
+        panel.animationBehavior = .none
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        panel.setAccessibilitySubrole(.dialog)
+        panel.appearance = theme.nsAppearance
+        super.init(window: panel)
+        window?.delegate = self
+        let root = RecordingOptionsBarView(
             model: model,
             themeManager: themeManager,
             record: { [weak self] in self?.record() },
             cancel: { [weak self] in self?.cancel() },
             chooseArea: { [weak self] in self?.chooseArea() }
-        ))
-        window.center()
+        )
+        let hosting = RecordingBarHostingView(rootView: root)
+        hostingView = hosting
+        window?.contentView = hosting
+        panel.onKeyDown = { [weak self] event in self?.handleKey(event) ?? false }
         targetCancellable = model.$options
             .map(\.target)
             .removeDuplicates()
             .receive(on: RunLoop.main)
-            .sink { [weak self] target in
-                self?.resize(for: target)
+            .sink { [weak self] _ in
+                self?.layoutPanel()
             }
+        layoutPanel()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
-    private func resize(for target: RecordingOptions.Target) {
-        guard let window else { return }
-        let height = recordingOptionsHeight(for: target)
-        guard abs(window.frame.height - height) > 0.5 else { return }
-        let frame = window.frame
-        let origin = NSPoint(x: frame.minX, y: frame.maxY - height)
-        window.setFrame(NSRect(origin: origin, size: NSSize(width: frame.width, height: height)), display: true)
+    /// Bottom-center of the pointer screen's visible frame, like the system
+    /// screenshot toolbar.
+    private func layoutPanel() {
+        guard let window, let hostingView else { return }
+        let width = RecordingOptionsBarView.width
+        hostingView.frame = NSRect(x: 0, y: 0, width: width, height: 1)
+        hostingView.layoutSubtreeIfNeeded()
+        let height = ceil(max(1, hostingView.fittingSize.height))
+        let screen = PanelController.screenUnderPointer() ?? NSScreen.main ?? NSScreen.screens.first
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let margin: CGFloat = 24
+        let x = min(
+            max(visible.minX + 8, visible.midX - width / 2),
+            max(visible.minX + 8, visible.maxX - width - 8)
+        )
+        let y = visible.minY + margin
+        let frame = NSRect(x: x, y: y, width: width, height: height)
+        hostingView.frame = NSRect(origin: .zero, size: frame.size)
+        if window.frame != frame {
+            window.setFrame(frame, display: true)
+        }
     }
 
     func show() {
         guard let window else { return }
-        WindowPresentation.present(window)
+        layoutPanel()
+        if WindowPresentation.isScripted {
+            window.level = .normal
+            window.orderBack(nil)
+            Log.shared.info(
+                "Script mode: 'Recording Options' shown without activation (appActive=\(NSApp.isActive))",
+                source: "app"
+            )
+        } else {
+            window.level = .statusBar
+            window.makeKeyAndOrderFront(nil)
+            window.orderFrontRegardless()
+            window.makeFirstResponder(nil)
+        }
     }
 
     func updateDevices(displays: [CaptureDisplay], microphones: [(id: String, name: String)]) {
         model.displays = displays
         model.microphones = microphones
+        layoutPanel()
     }
 
     private func record() {
@@ -165,6 +197,34 @@ final class RecordingOptionsPanelController: NSWindowController, NSWindowDelegat
         onCancel?()
     }
 
+    private func moveTarget(_ delta: Int) {
+        let all = RecordingOptions.Target.allCases
+        guard let index = all.firstIndex(of: model.options.target) else { return }
+        let next = ((index + delta) % all.count + all.count) % all.count
+        model.options.target = all[next]
+    }
+
+    private func handleKey(_ event: NSEvent) -> Bool {
+        switch event.keyCode {
+        case 53: // Esc
+            cancel()
+            return true
+        case 36, 76: // Return, keypad Enter
+            record()
+            return true
+        case 123, 126: // Left, Up
+            moveTarget(-1)
+            return true
+        case 124, 125: // Right, Down
+            moveTarget(1)
+            return true
+        default:
+            return false
+        }
+    }
+
+    func scriptKey(_ event: NSEvent) -> Bool { handleKey(event) }
+
     // MARK: - Script hooks
 
     var scriptOptions: RecordingOptions { model.options }
@@ -181,7 +241,10 @@ final class RecordingOptionsPanelController: NSWindowController, NSWindowDelegat
         model.options.region = region
     }
 
-    var snapshotView: NSView? { window?.contentView }
+    var snapshotView: NSView? {
+        layoutPanel()
+        return window?.contentView
+    }
 
     /// The red button counts as Cancel, never as "record with the old values".
     func windowWillClose(_ notification: Notification) {
@@ -191,14 +254,57 @@ final class RecordingOptionsPanelController: NSWindowController, NSWindowDelegat
     }
 }
 
-private struct RecordingOptionsView: View {
+private final class RecordingBarPanel: NSPanel {
+    var onKeyDown: ((NSEvent) -> Bool)?
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+
+    override func keyDown(with event: NSEvent) {
+        if onKeyDown?(event) == true { return }
+        super.keyDown(with: event)
+    }
+}
+
+/// First click reaches a SwiftUI control even when the panel is not key yet.
+final class RecordingBarHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+extension RecordingOptions.Target {
+    var displayName: String {
+        switch self {
+        case .screen: return "Full Screen"
+        case .display: return "Display"
+        case .region: return "Selection"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .screen: return "arrow.up.left.and.arrow.down.right"
+        case .display: return "display"
+        case .region: return "rectangle.dashed"
+        }
+    }
+}
+
+private struct RecordingOptionsBarView: View {
+    static let width: CGFloat = 680
+
     @ObservedObject var model: RecordingOptionsModel
     @ObservedObject var themeManager: ThemeManager
     var record: () -> Void
     var cancel: () -> Void
     var chooseArea: () -> Void
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
     private var theme: Theme { themeManager.theme }
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: 24, style: .continuous)
+    }
 
     private var microphoneChoices: [PaletteMenuChoice<String>] {
         var choices = [PaletteMenuChoice(value: "", label: "System default")]
@@ -227,130 +333,243 @@ private struct RecordingOptionsView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
-                Image(systemName: "record.circle.fill")
-                    .font(.system(size: 26))
-                    .foregroundStyle(Color.red)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Screen Recording")
-                        .font(.system(size: 13, weight: .semibold))
-                    Text("Video · \(model.format) · \(areaSummary)")
-                        .font(.system(size: 10))
-                        .foregroundStyle(theme.color(theme.palette.fgMuted))
-                }
-                Spacer()
-            }
-
-            Divider()
-
-            Toggle("Record audio", isOn: $model.options.audio)
-                .toggleStyle(.switch)
-                .controlSize(.small)
-
-            HStack {
-                Text("Microphone")
-                Spacer()
-                PaletteMenuPicker(
-                    selection: $model.options.microphone,
-                    choices: microphoneChoices,
-                    theme: theme
-                )
-                .frame(width: 220)
-                .disabled(!model.options.audio)
-            }
-
-            HStack {
-                Text("Area")
-                Spacer()
-                PaletteMenuPicker(
-                    selection: $model.options.target,
-                    choices: [
-                        PaletteMenuChoice(value: RecordingOptions.Target.screen, label: "Full Screen"),
-                        PaletteMenuChoice(value: RecordingOptions.Target.display, label: "Display"),
-                        PaletteMenuChoice(value: RecordingOptions.Target.region, label: "Selection"),
-                    ],
-                    theme: theme
-                )
-                .frame(width: 220)
-            }
-
+        VStack(alignment: .leading, spacing: 12) {
+            controls
             if model.options.target == .display {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Display")
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(displayEntries) { display in
-                                RecordingDisplayCard(
-                                    display: display,
-                                    selected: display.index == model.options.display,
-                                    theme: theme,
-                                    action: { model.options.display = display.index }
-                                )
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
-                }
+                displayStrip
             }
-
             if model.options.target == .region {
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(model.options.parsedRegion?.summary ?? "No area selected")
-                            .font(.system(size: 12, weight: .medium))
-                        if model.options.parsedRegion == nil {
-                            Text("Drag on screen to pick the part to record")
-                                .font(.system(size: 10))
-                                .foregroundStyle(theme.color(theme.palette.fgMuted))
-                        }
-                    }
-                    Spacer()
-                    Button(model.options.parsedRegion == nil ? "Choose area…" : "Change…", action: chooseArea)
-                        .buttonStyle(PillButton(theme: theme))
-                        .accessibilityIdentifier("recording-choose-area")
-                }
+                selectionRow
             }
-
-            Spacer(minLength: 0)
-
-            HStack(spacing: 8) {
-                if let reason = model.options.recordDisabledReason {
-                    Text(reason)
-                        .font(.system(size: 10))
-                        .foregroundStyle(theme.color(theme.palette.fgMuted))
-                }
-                Spacer()
-                Button("Cancel", action: cancel)
-                    .keyboardShortcut(.cancelAction)
-                Button("Record", action: record)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!model.options.canRecord)
-            }
-            .buttonStyle(PillButton(theme: theme))
         }
-        .font(.system(size: 12))
-        .foregroundStyle(theme.color(theme.palette.fg))
-        .padding(16)
-        .frame(
-            width: 420,
-            height: recordingOptionsHeight(for: model.options.target),
-            alignment: .topLeading
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(width: Self.width, alignment: .leading)
+        .background(barSurface)
+        .clipShape(shape)
+        .overlay(
+            shape.strokeBorder(
+                theme.color(theme.palette.border).opacity(contrast == .increased ? 0.9 : 0.55),
+                lineWidth: contrast == .increased ? 1.5 : 1
+            )
         )
-        .background(theme.color(theme.palette.bg))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("recording-options")
     }
 
-    private var areaSummary: String {
-        switch model.options.target {
-        case .screen:
-            return "full screen"
-        case .display:
-            return "display \(model.options.display)"
-        case .region:
-            guard let region = model.options.parsedRegion else { return "selection" }
-            return "selection \(region.summary)"
+    private var barSurface: some View {
+        let opaque = reduceTransparency || contrast == .increased
+        return ZStack {
+            if !opaque {
+                GlassBackdrop(material: .hudWindow)
+            }
+            GlassSurface(
+                shape: shape,
+                tint: theme.color(theme.palette.bg).opacity(opaque ? 1 : 0.68)
+            )
         }
+    }
+
+    private var controls: some View {
+        HStack(spacing: 10) {
+            targetSegments
+            Rectangle()
+                .fill(theme.color(theme.palette.separator))
+                .frame(width: 1, height: 22)
+            audioButton
+            Image(systemName: "mic.fill")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(theme.color(theme.palette.fgMuted))
+                .opacity(model.options.audio ? 1 : 0.4)
+                .accessibilityHidden(true)
+            PaletteMenuPicker(
+                selection: $model.options.microphone,
+                choices: microphoneChoices,
+                theme: theme
+            )
+            .frame(width: 150)
+            .disabled(!model.options.audio)
+            .opacity(model.options.audio ? 1 : 0.45)
+            .help("Microphone")
+            .accessibilityLabel("Microphone")
+            Spacer(minLength: 8)
+            if let reason = model.options.recordDisabledReason {
+                Text(reason)
+                    .font(.system(size: 10))
+                    .foregroundStyle(theme.color(theme.palette.fgMuted))
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            cancelButton
+            recordButton
+        }
+    }
+
+    private var targetSegments: some View {
+        HStack(spacing: 2) {
+            ForEach(RecordingOptions.Target.allCases, id: \.self) { target in
+                RecordingTargetButton(
+                    target: target,
+                    selected: model.options.target == target,
+                    theme: theme,
+                    action: { model.options.target = target }
+                )
+            }
+        }
+        .padding(3)
+        .background(Capsule().fill(theme.color(theme.palette.elevated).opacity(0.55)))
+        .overlay(Capsule().strokeBorder(theme.color(theme.palette.border), lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Recording area")
+    }
+
+    private var audioButton: some View {
+        Button {
+            model.options.audio.toggle()
+        } label: {
+            Image(systemName: model.options.audio ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(
+                    model.options.audio
+                        ? theme.color(theme.palette.accent)
+                        : theme.color(theme.palette.fgMuted)
+                )
+                .frame(width: 30, height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(theme.color(theme.palette.elevated).opacity(model.options.audio ? 0.75 : 0.3))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(theme.color(theme.palette.border), lineWidth: 1)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help(model.options.audio ? "System audio on" : "System audio off")
+        .accessibilityLabel("Record audio")
+        .accessibilityValue(model.options.audio ? "On" : "Off")
+        .accessibilityAddTraits(.isButton)
+    }
+
+    private var cancelButton: some View {
+        Button(action: cancel) {
+            Image(systemName: "xmark")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(theme.color(theme.palette.fgMuted))
+                .frame(width: 28, height: 28)
+                .background(Circle().fill(theme.color(theme.palette.elevated).opacity(0.55)))
+                .overlay(Circle().strokeBorder(theme.color(theme.palette.border), lineWidth: 1))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help("Cancel")
+        .accessibilityLabel("Cancel")
+        .accessibilityIdentifier("recording-cancel")
+    }
+
+    private var recordButton: some View {
+        Button(action: record) {
+            HStack(spacing: 6) {
+                Image(systemName: "record.circle.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                Text("Record")
+                    .font(.system(size: 12, weight: .semibold))
+            }
+            .foregroundStyle(Color.white)
+            .padding(.horizontal, 14)
+            .frame(height: 30)
+            .background(
+                Capsule().fill(Color(red: 0.80, green: 0.10, blue: 0.12))
+            )
+            .opacity(model.options.canRecord ? 1 : 0.4)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(!model.options.canRecord)
+        .help(model.options.recordDisabledReason ?? "Start recording")
+        .accessibilityLabel("Record")
+        .accessibilityIdentifier("recording-record")
+    }
+
+    private var displayStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(displayEntries) { display in
+                    RecordingDisplayCard(
+                        display: display,
+                        selected: display.index == model.options.display,
+                        theme: theme,
+                        action: { model.options.display = display.index }
+                    )
+                }
+            }
+            .padding(.horizontal, 1)
+            .padding(.vertical, 2)
+        }
+        .frame(height: 142)
+    }
+
+    private var selectionRow: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "rectangle.dashed")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(theme.color(theme.palette.accent))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(model.options.parsedRegion?.summary ?? "No area selected")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(theme.color(theme.palette.fg))
+                if model.options.parsedRegion == nil {
+                    Text("Drag on screen to pick the part to record")
+                        .font(.system(size: 10))
+                        .foregroundStyle(theme.color(theme.palette.fgMuted))
+                }
+            }
+            Spacer(minLength: 8)
+            Button(model.options.parsedRegion == nil ? "Choose area…" : "Change…", action: chooseArea)
+                .buttonStyle(PillButton(theme: theme))
+                .accessibilityIdentifier("recording-choose-area")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(theme.color(theme.palette.elevated).opacity(0.35))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(theme.color(theme.palette.border).opacity(0.6), lineWidth: 1)
+        )
+    }
+}
+
+private struct RecordingTargetButton: View {
+    let target: RecordingOptions.Target
+    let selected: Bool
+    let theme: Theme
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: target.symbolName)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(
+                    selected
+                        ? theme.color(theme.palette.accentFg)
+                        : theme.color(theme.palette.fgMuted)
+                )
+                .frame(width: 34, height: 28)
+                .background(
+                    Capsule().fill(selected ? theme.color(theme.palette.accent) : Color.clear)
+                )
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(target.displayName)
+        .accessibilityLabel(Text(target.displayName))
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityIdentifier("recording-target-\(target.rawValue)")
     }
 }
 
@@ -380,14 +599,14 @@ private struct RecordingDisplayCard: View {
 
     var body: some View {
         cardContent
-            .padding(8)
-            .frame(width: 180, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(fill))
+            .padding(7)
+            .frame(width: 176, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(fill))
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .strokeBorder(stroke, lineWidth: selected ? 2 : 1)
             )
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .onTapGesture(perform: action)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(display.name))
@@ -398,13 +617,23 @@ private struct RecordingDisplayCard: View {
 
     private var cardContent: some View {
         VStack(alignment: .leading, spacing: 5) {
-            DisplayThumbnailView(
-                display: display,
-                theme: theme,
-                highlighted: selected,
-                width: 160,
-                height: 90
-            )
+            ZStack(alignment: .topTrailing) {
+                DisplayThumbnailView(
+                    display: display,
+                    theme: theme,
+                    highlighted: selected,
+                    width: 160,
+                    height: 90
+                )
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(theme.color(theme.palette.accentFg))
+                        .frame(width: 18, height: 18)
+                        .background(Circle().fill(theme.color(theme.palette.accent)))
+                        .padding(5)
+                }
+            }
             HStack(spacing: 4) {
                 Text(display.name)
                     .font(theme.font(size: 12, weight: .semibold))
@@ -412,11 +641,6 @@ private struct RecordingDisplayCard: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 0)
-                if selected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(primary)
-                }
             }
             Text(display.width > 0 ? "\(display.width) × \(display.height)" : "Not connected")
                 .font(.system(size: 10))
