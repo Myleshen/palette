@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change add-e2e-live-harness. Update Purpose after archive.
+Local verification harnesses for Palette: the live app/desktop harness and the provider scale suite. They run on demand outside CI and prove real rendered behaviour, palette contrast, provider performance and cleanup without touching the user's real data.
 
 ## Requirements
 

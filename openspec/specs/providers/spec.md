@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change add-atlas-bulk-review. Update Purpose after archive.
+How built-in providers expose extra actions and stay fast: Atlas inbox review (including selectable bulk review) and stale-while-revalidate caching for shell-out providers.
 
 ## Requirements
 
