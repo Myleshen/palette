@@ -36,12 +36,21 @@ public final class GitProvider: PaletteProvider, @unchecked Sendable {
 
     private let launcher: LauncherService
     private let bridge: HostBridge
+    private let roots: [String]?
+    private let maxRepos: Int
     private let cache = Cache()
     private let reposCache = StaleCache<[Repo]>(ttl: 15)
 
-    public init(launcher: LauncherService, bridge: HostBridge) {
+    public init(
+        launcher: LauncherService,
+        bridge: HostBridge,
+        roots: [String]? = nil,
+        maxRepos: Int = 60
+    ) {
         self.launcher = launcher
         self.bridge = bridge
+        self.roots = roots
+        self.maxRepos = maxRepos
     }
 
     public func search(_ request: SearchRequest) async throws -> [PaletteItem] {
@@ -62,7 +71,7 @@ public final class GitProvider: PaletteProvider, @unchecked Sendable {
             )]
         }
         let repos = (try? await reposCache.value(for: "repos") {
-            try await Self.repositories()
+            try await self.repositories()
         }) ?? []
         let query = request.text.trimmingCharacters(in: .whitespacesAndNewlines)
         var items: [PaletteItem] = []
@@ -189,9 +198,9 @@ public final class GitProvider: PaletteProvider, @unchecked Sendable {
         )
     }
 
-    private static func repositories() async throws -> [Repo] {
+    private func repositories() async throws -> [Repo] {
         let home = NSHomeDirectory()
-        let roots = ["\(home)/dev", "\(home)/dot-files"]
+        let roots = self.roots ?? ["\(home)/dev", "\(home)/dot-files"]
         var paths: [String] = []
         let manager = FileManager.default
         for root in roots {
@@ -214,10 +223,10 @@ public final class GitProvider: PaletteProvider, @unchecked Sendable {
                 }
             }
         }
-        let unique = Array(Set(paths)).sorted().prefix(60)
+        let unique = Array(Set(paths)).sorted().prefix(max(0, maxRepos))
         let repos = await withTaskGroup(of: Repo?.self) { group in
             for path in unique {
-                group.addTask { await inspect(path: path) }
+                group.addTask { await Self.inspect(path: path) }
             }
             var repos: [Repo] = []
             for await repo in group {

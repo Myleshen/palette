@@ -23,18 +23,26 @@ public final class PortProvider: PaletteProvider, @unchecked Sendable {
         var cwd: String?
     }
 
+    public typealias CommandRunner = @Sendable ([String], TimeInterval) async throws -> ProcessResult
+
     private let launcher: LauncherService
     private let bridge: HostBridge
+    private let run: CommandRunner
     private let cache = StaleCache<[Listener]>(ttl: 3)
 
-    public init(launcher: LauncherService, bridge: HostBridge) {
+    public init(
+        launcher: LauncherService,
+        bridge: HostBridge,
+        run: @escaping CommandRunner = { try await ProcessRunner.run($0, timeout: $1) }
+    ) {
         self.launcher = launcher
         self.bridge = bridge
+        self.run = run
     }
 
     public func search(_ request: SearchRequest) async throws -> [PaletteItem] {
         let listeners = try await cache.value(for: "listeners") {
-            try await Self.listeners()
+            try await self.listeners()
         }
         guard !listeners.isEmpty else {
             guard request.isBound else { return [] }
@@ -120,10 +128,14 @@ public final class PortProvider: PaletteProvider, @unchecked Sendable {
         )
     }
 
-    private static func listeners() async throws -> [Listener] {
-        let result = try await ProcessRunner.run(
-            ["/usr/sbin/lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-FpcuLn"],
-            timeout: 8
+    private var lsofPath: String {
+        ToolLocator.shared.path(for: "lsof") ?? "/usr/sbin/lsof"
+    }
+
+    private func listeners() async throws -> [Listener] {
+        let result = try await run(
+            [lsofPath, "-nP", "-iTCP", "-sTCP:LISTEN", "-FpcuLn"],
+            8
         )
         var found: [(port: Int, pid: Int, command: String, user: String)] = []
         var seen = Set<String>()
@@ -153,11 +165,11 @@ public final class PortProvider: PaletteProvider, @unchecked Sendable {
             .sorted { $0.port < $1.port }
     }
 
-    private static func workingDirectories(pids: [Int]) async -> [Int: String] {
+    private func workingDirectories(pids: [Int]) async -> [Int: String] {
         guard !pids.isEmpty,
-              let result = try? await ProcessRunner.run(
-                ["/usr/sbin/lsof", "-a", "-p", pids.map(String.init).joined(separator: ","), "-d", "cwd", "-Fn"],
-                timeout: 5
+              let result = try? await run(
+                [lsofPath, "-a", "-p", pids.map(String.init).joined(separator: ","), "-d", "cwd", "-Fn"],
+                5
               ) else { return [:] }
         var directories: [Int: String] = [:]
         var current = 0

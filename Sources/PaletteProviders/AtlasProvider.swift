@@ -109,15 +109,15 @@ public final class AtlasProvider: PaletteProvider, @unchecked Sendable {
     }
 
     public static var defaultStateFile: URL {
-        URL(fileURLWithPath: PathExpansion.expand("~/.config/atlas/state.json"))
+        URL(fileURLWithPath: PalettePaths.resolve().home).appendingPathComponent(".config/atlas/state.json")
     }
 
     public static var defaultPreviewDirectory: URL {
-        URL(fileURLWithPath: PathExpansion.expand("~/.cache/atlas/preview"), isDirectory: true)
+        URL(fileURLWithPath: PalettePaths.resolve().home).appendingPathComponent(".cache/atlas/preview", isDirectory: true)
     }
 
     public static var indexFile: String {
-        PathExpansion.expand("~/atlas.html")
+        URL(fileURLWithPath: PalettePaths.resolve().home).appendingPathComponent("atlas.html").path
     }
 
     public func search(_ request: SearchRequest) async throws -> [PaletteItem] {

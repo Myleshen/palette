@@ -13,7 +13,7 @@ DEBUG_BINARY := $(DEBUG_BIN_PATH)/$(APP_NAME)
 # Missing git (a source tarball, CI without history) just skips the key.
 COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null)
 
-.PHONY: all build app install run test clean debug debug-app layout-check e2e e2e-live specs release-check
+.PHONY: all build app install run test clean debug debug-app layout-check e2e e2e-live e2e-scale specs release-check
 
 all: app
 
@@ -71,6 +71,9 @@ e2e:
 
 e2e-live:
 	nice -n 10 taskpolicy -b Scripts/e2e-live.sh
+
+e2e-scale:
+	nice -n 10 taskpolicy -b Scripts/e2e-scale.sh
 
 test:
 	nice -n 10 taskpolicy -b swift test

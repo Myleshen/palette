@@ -236,27 +236,30 @@ public actor AppIndex {
     private var cached: [AppRecord] = []
     private var cachedAt: Date = .distantPast
     private let maxAge: TimeInterval = 300
+    private let fixedRoots: [String]?
 
-    public init() {}
+    public init(roots: [String]? = nil) {
+        self.fixedRoots = roots
+    }
 
     public func applications(force: Bool = false) -> [AppRecord] {
         if !force, Date().timeIntervalSince(cachedAt) < maxAge, !cached.isEmpty {
             return cached
         }
-        cached = Self.scan()
+        cached = Self.scan(roots: fixedRoots)
         cachedAt = Date()
         return cached
     }
 
     public func refresh() -> [AppRecord] {
-        cached = Self.scan()
+        cached = Self.scan(roots: fixedRoots)
         cachedAt = Date()
         return cached
     }
 
-    private static func scan() -> [AppRecord] {
+    private static func scan(roots fixedRoots: [String]?) -> [AppRecord] {
         let home = NSHomeDirectory()
-        let roots = [
+        let roots = fixedRoots ?? [
             "/Applications",
             "/Applications/Utilities",
             "/System/Applications",
@@ -308,7 +311,9 @@ public actor AppIndex {
 
         // Finder is the one user-facing app that lives in CoreServices; the
         // rest of that directory is helper daemons, not launchable apps.
-        add(URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app"))
+        if fixedRoots == nil {
+            add(URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app"))
+        }
 
         return records.values.sorted {
             $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
