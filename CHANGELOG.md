@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.24.2 — 2026-12-20
+
+### Changed
+
+- Dependency updates: SwiftTerm 1.99.6 and Yams 6.3.0.
+
 ## 2.24.1 — 2026-12-18
 
 ### Fixed
