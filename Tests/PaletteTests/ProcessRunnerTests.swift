@@ -1,6 +1,7 @@
 import Darwin
 import XCTest
 import PaletteCore
+import PalettePathEngine
 import PalettePlatform
 
 final class ProcessRunnerTests: XCTestCase {

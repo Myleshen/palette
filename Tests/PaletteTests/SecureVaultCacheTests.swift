@@ -1,4 +1,5 @@
 import XCTest
+import PaletteCore
 @testable import PalettePlatform
 
 final class SecureVaultCacheTests: XCTestCase {

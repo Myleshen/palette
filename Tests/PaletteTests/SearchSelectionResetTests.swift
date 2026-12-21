@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import XCTest
 import PaletteCore
 import PalettePlatform
@@ -94,6 +95,25 @@ final class SearchSelectionResetTests: XCTestCase {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
         XCTAssertTrue(condition(), "timed out waiting for condition", file: file, line: line)
+    }
+
+    private func waitForSearchPublish(
+        timeout: TimeInterval = 2,
+        _ operation: @MainActor () -> Void,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
+        let published = expectation(description: "items published")
+        var cancellable: AnyCancellable?
+        var fulfilled = false
+        cancellable = controller.$items.dropFirst().sink { _ in
+            guard !fulfilled else { return }
+            fulfilled = true
+            published.fulfill()
+        }
+        operation()
+        await fulfillment(of: [published], timeout: timeout)
+        cancellable?.cancel()
     }
 
     private func item(_ id: String, title: String, score: Double) -> PaletteItem {
@@ -240,21 +260,17 @@ final class SearchSelectionResetTests: XCTestCase {
         let provider = StubProvider { _ in [] }
         controller = makeController(provider: provider, configuration: configuration)
 
-        controller.query = "!"
-        try? await Task.sleep(nanoseconds: 100_000_000)
+        await waitForSearchPublish { controller.query = "!" }
         XCTAssertEqual(controller.items.count, 2)
         controller.select(1)
         XCTAssertEqual(controller.selectionIndex, 1)
 
-        controller.query = "!d"
-        XCTAssertEqual(controller.selectionIndex, 0, "bang edits reset to the top")
-        try? await Task.sleep(nanoseconds: 100_000_000)
+        await waitForSearchPublish { controller.query = "!d" }
         XCTAssertEqual(controller.items.count, 2)
         XCTAssertEqual(controller.selectionIndex, 0)
 
         controller.select(1)
-        controller.refreshResults()
-        try? await Task.sleep(nanoseconds: 100_000_000)
+        await waitForSearchPublish { controller.refreshResults() }
         XCTAssertEqual(controller.selectionIndex, 1, "refreshing the same bang query keeps the selection")
     }
 

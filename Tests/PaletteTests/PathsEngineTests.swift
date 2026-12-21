@@ -1,8 +1,9 @@
 import XCTest
 import Foundation
 import PaletteCore
-import PalettePlatform
-import PaletteProviders
+import PalettePathEngine
+import PalettePluginSDK
+import FilesPluginCore
 
 final class PathsEngineTests: XCTestCase {
     func testFDAndFZFOnTemporaryTree() async throws {
@@ -44,19 +45,17 @@ final class PathsEngineTests: XCTestCase {
         try manager.createDirectory(at: root.appendingPathComponent("Beta"), withIntermediateDirectories: true)
         try "x".write(to: root.appendingPathComponent("note.txt"), atomically: true, encoding: .utf8)
 
-        let launcher = await MainActor.run { LauncherService() }
         let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("palette-browse-cache-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: cacheDir) }
-        let provider = PathsProvider(
-            configuration: PathsProviderConfiguration(
-                id: "browse", name: "Browse", trigger: "browse", kind: .any,
+        let core = FilesPluginCore(
+            configuration: FilesPluginConfiguration(
+                id: "browse", kind: .any,
                 scopeName: "test", maxResults: 50, freeform: true
             ),
             scope: Scope(roots: [root.path], exclude: [], maxDepth: 8),
-            launcher: launcher,
             cacheDirectory: cacheDir
         )
-        let items = try await provider.search(SearchRequest(text: root.path + "/", limit: 50, isBound: true))
+        let items = try await core.search(query: root.path + "/", isBound: true, limit: 50)
         let names = items.map(\.title)
         let alpha = try XCTUnwrap(names.firstIndex(of: "Alpha"))
         let deep = try XCTUnwrap(names.firstIndex(of: "Deep"))
@@ -141,9 +140,9 @@ final class PathsEngineTests: XCTestCase {
                 PathEntry(path: "/tmp/beta.md", isDirectory: false),
             ], partial: true),
         ])
-        let provider = await makeProbeProvider(enumerator: enumerator, cacheDir: cacheDir)
+        let core = await makeProbeCore(enumerator: enumerator, cacheDir: cacheDir)
 
-        let items = try await itemsWhenIndexed(provider)
+        let items = try await itemsWhenIndexed(core)
         XCTAssertEqual(Set(items.map(\.title)), ["alpha.md", "beta.md"], "a timed-out walk still feeds the index")
     }
 
@@ -161,14 +160,14 @@ final class PathsEngineTests: XCTestCase {
             ]),
             PathWalk(entries: [PathEntry(path: "/tmp/alpha.md", isDirectory: false)], partial: true),
         ])
-        let provider = await makeProbeProvider(enumerator: enumerator, cacheDir: cacheDir, refreshInterval: 0)
-        _ = try await itemsWhenIndexed(provider, text: "alpha")
+        let core = await makeProbeCore(enumerator: enumerator, cacheDir: cacheDir, refreshInterval: 0)
+        _ = try await itemsWhenIndexed(core, text: "alpha")
         // Zero TTL: this query starts the timed-out refresh.
-        _ = try await provider.search(SearchRequest(text: "", limit: 10, isBound: true))
+        _ = try await core.search(query: "", isBound: true, limit: 10)
         try await waitUntil { await enumerator.walkCount() >= 2 }
         try await Task.sleep(nanoseconds: 50_000_000)
 
-        let items = try await provider.search(SearchRequest(text: "", limit: 10, isBound: true))
+        let items = try await core.search(query: "", isBound: true, limit: 10)
         XCTAssertEqual(
             Set(items.map(\.title)),
             ["alpha.md", "beta.md", "gamma.md"],
@@ -209,14 +208,14 @@ final class PathsEngineTests: XCTestCase {
         // A fresh instance stands in for the next app launch / reload. The
         // first query on a cold cache returns the indexing row, so wait for the
         // background walk before checking the disk copy.
-        let first = await makeProbeProvider(enumerator: enumerator, cacheDir: cacheDir)
+        let first = await makeProbeCore(enumerator: enumerator, cacheDir: cacheDir)
         let firstItems = try await itemsWhenIndexed(first)
         XCTAssertEqual(enumerator.walks, 1)
         XCTAssertEqual(Set(firstItems.map(\.title)), ["project", "notes.md"])
 
-        let second = await makeProbeProvider(enumerator: enumerator, cacheDir: cacheDir)
+        let second = await makeProbeCore(enumerator: enumerator, cacheDir: cacheDir)
         let started = Date()
-        let secondItems = try await second.search(SearchRequest(text: "", limit: 10, isBound: true))
+        let secondItems = try await second.search(query: "", isBound: true, limit: 10)
         let elapsed = Date().timeIntervalSince(started)
         XCTAssertEqual(Set(secondItems.map(\.title)), ["project", "notes.md"], "served from the disk cache, not a walk")
         XCTAssertLessThan(elapsed, 1.0, "the cached snapshot must not wait for a walk")
@@ -232,13 +231,13 @@ final class PathsEngineTests: XCTestCase {
         let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("palette-dedupe-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: cacheDir) }
         let enumerator = CountingEnumerator(entries: [PathEntry(path: "/tmp/project", isDirectory: true)])
-        let provider = await makeProbeProvider(enumerator: enumerator, cacheDir: cacheDir)
+        let core = await makeProbeCore(enumerator: enumerator, cacheDir: cacheDir)
 
-        async let a = provider.search(SearchRequest(text: "", limit: 10, isBound: true))
-        async let b = provider.search(SearchRequest(text: "proj", limit: 10, isBound: true))
+        async let a = core.search(query: "", isBound: true, limit: 10)
+        async let b = core.search(query: "proj", isBound: true, limit: 10)
         _ = try await (a, b)
         try await waitUntil { enumerator.walks == 1 }
-        _ = try await provider.search(SearchRequest(text: "proj", limit: 10, isBound: true))
+        _ = try await core.search(query: "proj", isBound: true, limit: 10)
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(enumerator.walks, 1, "Concurrent keystrokes must join one walk")
     }
@@ -252,17 +251,17 @@ final class PathsEngineTests: XCTestCase {
         let gate = GateEnumerator(entries: [
             PathEntry(path: "/tmp/alpha.md", isDirectory: false),
         ])
-        let provider = await makeProbeProvider(enumerator: gate, cacheDir: cacheDir)
-        let updated = expectation(forNotification: PathsProvider.indexUpdatedNotification, object: "probe")
+        let updated = expectation(description: "index updated")
+        let core = await makeProbeCore(enumerator: gate, cacheDir: cacheDir, onIndexUpdated: { updated.fulfill() })
 
         let started = Date()
-        let first = try await provider.search(SearchRequest(text: "alpha", limit: 10, isBound: true))
+        let first = try await core.search(query: "alpha", isBound: true, limit: 10)
         XCTAssertLessThan(Date().timeIntervalSince(started), 0.5, "a cold query must not wait for the walk")
         XCTAssertEqual(first.map(\.title), ["Indexing files…"])
 
         await gate.release()
         await fulfillment(of: [updated], timeout: 5)
-        let items = try await provider.search(SearchRequest(text: "alpha", limit: 10, isBound: true))
+        let items = try await core.search(query: "alpha", isBound: true, limit: 10)
         XCTAssertEqual(items.map(\.title), ["alpha.md"], "the finished walk re-runs the query")
     }
 
@@ -276,12 +275,12 @@ final class PathsEngineTests: XCTestCase {
             PathEntry(path: "/tmp/alpha.md", isDirectory: false),
         ], open: true)
         // Zero TTL: every query is stale, so a refresh always starts.
-        let provider = await makeProbeProvider(enumerator: gate, cacheDir: cacheDir, refreshInterval: 0)
-        _ = try await itemsWhenIndexed(provider, text: "alpha")
+        let core = await makeProbeCore(enumerator: gate, cacheDir: cacheDir, refreshInterval: 0)
+        _ = try await itemsWhenIndexed(core, text: "alpha")
         await gate.close()
 
         let started = Date()
-        let items = try await provider.search(SearchRequest(text: "alpha", limit: 10, isBound: true))
+        let items = try await core.search(query: "alpha", isBound: true, limit: 10)
         let elapsed = Date().timeIntervalSince(started)
         XCTAssertEqual(items.map(\.title), ["alpha.md"], "the old snapshot is served while the refresh runs")
         XCTAssertLessThan(elapsed, 0.2, "a stale snapshot must not wait on fd")
@@ -299,22 +298,22 @@ final class PathsEngineTests: XCTestCase {
             PathEntry(path: "/tmp/alpha.md", isDirectory: false),
             PathEntry(path: "/tmp/beta.md", isDirectory: false),
         ], open: true)
-        let provider = await makeProbeProvider(enumerator: gate, cacheDir: cacheDir, ranker: FailingRanker())
+        let core = await makeProbeCore(enumerator: gate, cacheDir: cacheDir, ranker: FailingRanker())
 
-        let items = try await itemsWhenIndexed(provider, text: "alpha")
+        let items = try await itemsWhenIndexed(core, text: "alpha")
         XCTAssertEqual(items.first?.title, "alpha.md", "a small snapshot ranks in-process, no fzf")
     }
 
     private func itemsWhenIndexed(
-        _ provider: PathsProvider,
+        _ core: FilesPluginCore,
         text: String = "",
         limit: Int = 10,
         timeout: TimeInterval = 5
-    ) async throws -> [PaletteItem] {
+    ) async throws -> [PluginRow] {
         let deadline = Date().addingTimeInterval(timeout)
-        var latest: [PaletteItem] = []
+        var latest: [PluginRow] = []
         while Date() < deadline {
-            latest = try await provider.search(SearchRequest(text: text, limit: limit, isBound: true))
+            latest = try await core.search(query: text, isBound: true, limit: limit)
             if !latest.contains(where: { $0.id.hasSuffix(":indexing") }) { return latest }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
@@ -331,23 +330,23 @@ final class PathsEngineTests: XCTestCase {
         XCTFail("condition not met within \(timeout)s")
     }
 
-    private func makeProbeProvider(
+    private func makeProbeCore(
         enumerator: any PathEnumerating,
         cacheDir: URL,
         ranker: any FuzzyPathRanking = PrefixRanker(),
-        refreshInterval: TimeInterval = 300
-    ) async -> PathsProvider {
-        let launcher = await MainActor.run { LauncherService() }
-        return PathsProvider(
-            configuration: PathsProviderConfiguration(
-                id: "probe", name: "Probe", trigger: "probe", kind: .any, scopeName: "probe",
+        refreshInterval: TimeInterval = 300,
+        onIndexUpdated: @escaping @Sendable () -> Void = {}
+    ) async -> FilesPluginCore {
+        return FilesPluginCore(
+            configuration: FilesPluginConfiguration(
+                id: "probe", kind: .any, scopeName: "probe",
                 refreshInterval: refreshInterval
             ),
             scope: Scope(roots: ["/tmp"]),
-            launcher: launcher,
             cacheDirectory: cacheDir,
             enumerator: enumerator,
-            ranker: ranker
+            ranker: ranker,
+            onIndexUpdated: onIndexUpdated
         )
     }
 }

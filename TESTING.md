@@ -21,7 +21,19 @@ command.
 | `ClipboardCaptureTests` | capture policy (concealed wins, ignored apps), `ignored_apps` config round-trip, copy-only paste targets |
 | `ClipboardSearchIndexTests` | the clipboard search snapshot: rebuild on history change, pinned ranking, folded scoring |
 | `PathsEngineTests` | fd enumeration, excludes, fzf ranking, weird filenames |
-| `ManifestTests` | provider manifest parsing and validation diagnostics |
+| `ManifestTests` | legacy command provider manifest parsing and validation diagnostics |
+| `PluginManifestTests` | `plugin.toml` manifest parsing and validation diagnostics: id/directory, protocol, capabilities, triggers, permissions, env, requires, settings |
+| `JSONRPCTests` | JSON-RPC 2.0 NDJSON codec: framing, ids, notifications, error codes, 1 MiB frame cap and split reads |
+| `PluginHostTests` | plugin discovery, lifecycle, permissions/consent, `plugins.db` secrets, host services, streaming, capability ops and the legacy `provider.toml` shim |
+| `PluginSDKTests`, `PluginSDKRowExtrasTests` | plugin SDK framing, handshake, correlated host requests, capability handlers, row/action extras |
+| `BitwardenPluginIntegrationTests`, `GitHubPluginIntegrationTests`, `GitHubBranchesTests` | bundled `bitwarden` and `github` plugins through the host: triggers, rows, setup/error rows, actions, capability ops and `/ghb` branches |
+| `FilesPluginIntegrationTests` | bundled `neo`/`neof` files plugin: manifest, triggers/generic selection, rows/actions, browse/freeform, missing tools, consent, cache, settings reload and `files.*` ops |
+| `SnippetsPluginTests`, `ThemePluginTests`, `CapturePluginTests` | bundled `snip`, `theme`, `shot` and `rec` plugins, capability ops (`snippets.*`, `theme.*`, `capture.*`), permissions and capture host boundary |
+| `OnePasswordExamplePluginTests` | `Resources/Examples/plugins/sh.1password` copied to a clean plugins directory: manifest validation, `/pw` rows, copy actions, consent denial, missing secret/`op`, `passwords.*` ops with fake `op` |
+| `CapabilityRegistryTests` | generic triggers, `[capabilities]` selection, fallback reasons, precedence, placeholder rows and Settings picker state |
+| `PaletteSocketTests`, `PaletteSocketBackendJSONTests` | Unix socket protocol/server/client/backend: handshake, search/watch/cancel/action/plugins/clipboard/theme, 0600 socket/0700 dir and JSON row codec |
+| `PaletteCLITests`, `PaletteMCPTests` | headless `PaletteCLI` parsing/dispatch, exit codes, local `plugins validate`, hermetic git install, MCP initialize/ping/tools/list/tools/call |
+| `AutoWallpaperTests`, `CronConfigTests`, `CronScheduleTests`, `CronSchedulerTests`, `CronStoreTests`, `CronExecutionTests`, `CronProviderTests`, `LinkwardenTests`, `PortProviderTests` | 2.25.0 features: auto wallpaper rotation, cron config/schedule/scheduler/store/execution/provider, Linkwarden config/client/provider/token store, full-command port preview/search |
 | `AskTests` | Ask config round-trip without secrets, free-first model order, endpoint scoping, response/error parsing, quota fallback, invalid-key endpoint skipping, Settings model precedence, streaming, saved chats and sources, markdown blocks/tables/images, web-search parsing and the untrusted system note |
 | `KeepAwakeTests` | keep-awake start/stop, timed expiry, provider rows/actions, clamshell toggle independence, clamshell flag cleanup, AC/battery guard transitions |
 | `ExternalProviderTests` | NDJSON round-trip against the hello example |
@@ -45,16 +57,86 @@ command.
 ## Provider conformance harness
 
 `Tests/PaletteTests/ExternalProviderTests.swift` starts
-`Resources/Examples/hello/main.py` with `python3`, sends `init` and `query`, and
-asserts:
+`Resources/Examples/hello/main.py` with `python3`, sends the legacy `init` and
+`query` frames through the shim, and asserts:
 
 - a `results` message with at least one item for a matching query;
 - the item carries the provider id and mapped metadata;
 - `activate` produces a `notify`;
 - `shutdown` exits the process.
 
-Use it as the template for third-party providers: point `command` at your
-executable and copy the assertions.
+The v3 plugin contract is exercised by the plugin tests above; use
+`Resources/Examples/plugins/sh.1password/` as the template for a
+JSON-RPC 2.0 plugin.
+
+## Plugin, CLI and socket testing
+
+Validate a manifest without launching the app (the SwiftPM product is
+`PaletteCLI`; the assembled app ships it as `Helpers/palette`):
+
+```sh
+swift run PaletteCLI plugins validate Resources/Examples/plugins/sh.1password
+swift run PaletteCLI plugins validate Resources/Examples/plugins   # every directory
+build/Palette.app/Contents/Helpers/palette plugins validate Resources/Examples/plugins/sh.1password
+```
+
+Targeted unit and integration suites:
+
+```sh
+swift test --filter JSONRPCTests
+swift test --filter PluginManifestTests
+swift test --filter PluginHostTests
+swift test --filter CapabilityRegistryTests
+swift test --filter BitwardenPluginIntegrationTests
+swift test --filter GitHubPluginIntegrationTests
+swift test --filter FilesPluginIntegrationTests
+swift test --filter SnippetsPluginTests
+swift test --filter ThemePluginTests
+swift test --filter CapturePluginTests
+swift test --filter OnePasswordExamplePluginTests
+swift test --filter PaletteSocketTests
+swift test --filter PaletteCLITests
+swift test --filter PaletteMCPTests
+```
+
+Manual third-party plugin check (use a temporary `XDG_CONFIG_HOME` to avoid
+touching your real plugins):
+
+```sh
+export XDG_CONFIG_HOME=/tmp/palette-plugin-test
+mkdir -p "$XDG_CONFIG_HOME/palette/plugins"
+cp -R Resources/Examples/plugins/sh.1password "$XDG_CONFIG_HOME/palette/plugins/sh.1password"
+PALETTE_PLUGIN_CONSENT=allow build/Palette.app/Contents/MacOS/Palette
+```
+
+Then open the launcher, type `/pw` and check the consent sheet, `/pw` rows,
+copy actions, missing token/setup row and missing `op`/install row (or set
+`PALETTE_PLUGIN_CONSENT=deny` to see the visible permission row). Unattended
+script runs can change stored decisions with `plugin_permissions=<id>=allow` or
+`plugin_permissions=<id>=reset`. Settings → Plugins can switch capability
+implementations, toggle plugins, Allow/Reset permissions and show diagnostics.
+
+Socket, CLI and MCP checks against a running app (start Palette separately, or
+use the same isolated env as `Scripts/e2e.sh`):
+
+```sh
+HELPER=build/Palette.app/Contents/Helpers/palette
+"$HELPER" search "github pr" --json --limit 20 --trigger ghp
+"$HELPER" action "<item-id-from-search>" --action open
+"$HELPER" watch "github pr"          # JSON updates; Ctrl-C sends cancel
+"$HELPER" plugins list
+"$HELPER" plugins enable bitwarden
+"$HELPER" plugins disable bitwarden
+"$HELPER" plugins install git+file:///path/to/plugin-repo --ref main
+"$HELPER" mcp                        # drive with an MCP stdio client
+```
+
+The socket is `$XDG_STATE_HOME/palette/palette.sock` (default
+`~/.local/state/palette/palette.sock`), mode `0600` inside a `0700` directory.
+When the app is not running every socket command prints
+`Palette is not running` and exits 2; `plugins validate` and `plugins install`
+still run locally. `mcp` exposes `palette_search`, `palette_action`,
+`palette_clipboard` and `palette_theme` over stdio.
 
 ## Unattended UI harness
 
@@ -490,7 +572,7 @@ no leaks, unchanged real configs and the sandbox removed.
 ## Layout check
 
 Unit tests cannot see a clipped label or a squashed stepper. `make layout-check`
-renders every Settings pane headlessly — all 20 of them — and compares each with
+renders every Settings pane headlessly — all 23 of them — and compares each with
 the reference in `Tests/Snapshots/`:
 
 ```sh
@@ -535,7 +617,8 @@ Run `make run`, then work through this list. Items marked ⚠ require permission
 
 **Paths**
 - [ ] `/neo dot` lists directories under `~/dev`/`~/dot-files`.
-- [ ] `/neof package` lists files; `⏎` opens in Neovide.
+- [ ] `/neof package` lists folders (not files); `⏎` opens in Neovide.
+- [ ] `/files package` routes to the selected `files` capability plugin (`neo` by default); switching to `neof` in Settings → Plugins shows folders only instead.
 - [ ] Files named with spaces and newlines display and open correctly.
 - [ ] `node_modules`, `.git`, `.build`, and `Library` are absent.
 - [ ] Rename a folder while the panel is open; `⌘R` refreshes results.
@@ -607,11 +690,27 @@ Run `make run`, then work through this list. Items marked ⚠ require permission
 - [ ] System dark/light switch updates the theme in `auto` mode.
 - [ ] Reduce Transparency removes the blur.
 
-**External providers**
+**External providers and plugins**
 - [ ] Copy `Resources/Examples/hello` to `~/.config/palette/providers/hello`;
-      `/hello` answers queries.
+      `/hello` answers queries through the legacy shim.
 - [ ] A broken provider surfaces a diagnostic without killing the app.
 - [ ] Removing its directory and pressing `⌘R` unregisters it.
+- [ ] Copy `Resources/Examples/plugins/sh.1password` to
+      `~/.config/palette/plugins/sh.1password`; the first `/pw` shows the
+      permission consent (Allow / Allow Once / Deny); denying leaves a visible
+      permission row, and Settings → Plugins can Allow or Reset it.
+- [ ] Missing `api_token` shows the setup row; missing `op` shows the install
+      row with `brew install 1password-cli`.
+- [ ] Settings → Plugins shows the bundled plugins and capability pickers;
+      switching `passwords` changes `/pw`, and disabling the selected plugin
+      falls back with a visible reason row. Changes apply without a restart.
+- [ ] `build/Palette.app/Contents/Helpers/palette plugins validate` accepts the
+      bundled and example manifests; `plugins list` works while Palette runs.
+- [ ] With Palette running, `palette search`, `palette action` and
+      `palette watch` work; with it closed they exit 2 with
+      `Palette is not running`. `$XDG_STATE_HOME/palette/palette.sock` is 0600
+      in a 0700 directory. `palette mcp` answers `tools/list` with the four
+      Palette tools.
 
 **Packaging**
 - [ ] `make install` replaces `~/Applications/Palette.app`.

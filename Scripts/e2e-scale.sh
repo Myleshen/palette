@@ -389,6 +389,7 @@ run_case() {
   PALETTE_CACHE_DIR="$CACHE_DIR" \
   PALETTE_SUPPORT_DIR="$SUPPORT_DIR" \
   PALETTE_FORCE_HOTKEYS=0 \
+  PALETTE_PLUGIN_CONSENT=allow \
   PATH="$BIN:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/opt/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
   TMPDIR="$WORK/" \
   XDG_CONFIG_HOME="$HOME_DIR/.config" \

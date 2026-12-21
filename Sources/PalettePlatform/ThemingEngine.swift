@@ -170,6 +170,15 @@ public final class ThemingEngine: ObservableObject {
         return removed
     }
 
+    /// Explicit dark/light wins; auto follows the palette's own appearance.
+    public static func resolvedAppearance(darkMode: String, paletteAppearance: String) -> String {
+        switch darkMode.lowercased() {
+        case "dark": return "dark"
+        case "light": return "light"
+        default: return paletteAppearance.lowercased() == "light" ? "light" : "dark"
+        }
+    }
+
     public static func shouldAutoApply(_ config: ThemingConfig, wallpaperChanged: Bool = true) -> Bool {
         config.enabled && config.source == .wallpaper && config.followWallpaper && wallpaperChanged
     }
@@ -503,8 +512,11 @@ public final class ThemingEngine: ObservableObject {
                       config.targets.contains(ThemingTarget.nvim.rawValue) {
                 notes.append("nvim: palette background kept for translucent Neovide (\(transparency.reason))")
             }
-            if succeeded, config.systemAppearance == .auto {
-                let dark = palette.appearance != "light"
+            if succeeded {
+                let dark = Self.resolvedAppearance(
+                    darkMode: config.darkMode,
+                    paletteAppearance: palette.appearance
+                ) != "light"
                 let switched = await setSystemAppearance(dark)
                 Log.shared.info(
                     "System appearance: asked for \(dark ? "dark" : "light") — \(switched ? "switched" : "refused")",
@@ -513,7 +525,7 @@ public final class ThemingEngine: ObservableObject {
                 if switched {
                     notes.append("macOS appearance: \(dark ? "dark" : "light")")
                 } else {
-                    let message = "macOS appearance unchanged: allow Palette to control System Events in Automation, or set system_appearance = \"off\"."
+                    let message = "macOS appearance unchanged: allow Palette to control System Events in Automation."
                     notes.append(message)
                     summary += " · \(message)"
                 }

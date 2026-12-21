@@ -3,43 +3,83 @@
 A provider turns a query into rows and knows what to do when one is chosen.
 There are two kinds:
 
-1. **Paths providers** — a TOML manifest backed by the built-in `fd` + `fzf`
-   engine. No code.
-2. **Command providers** — any executable speaking newline-delimited JSON over
-   stdin/stdout.
+1. **Plugins** (`~/.config/palette/plugins/<id>/plugin.toml`) — the v3 platform.
+   Bundled first-party plugins under `Resources/Plugins/` implement
+   `passwords`, `codehost`, `files`, `snippets`, `capture` and `theme`, and any
+   third-party plugin can implement the same capabilities or declare its own
+   triggers.
+2. **Legacy command providers** — any executable speaking Palette's original
+   newline-delimited JSON over stdin/stdout, discovered from
+   `~/.config/palette/providers/<id>/provider.toml` and run through a
+   translation shim in the plugin host.
 
-Both are discovered from `~/.config/palette/providers/<id>/provider.toml`.
-Bundled providers ship inside the app; a user provider with the same `id`
+The old `engine = "paths"` `provider.toml` format is rejected with a migration
+diagnostic; use the bundled files plugins or a plugin instead. Bundled plugins
+ship inside the app under `Resources/Plugins`; a user plugin with the same `id`
 overrides the bundled one.
 
-## 1. Manifest
+## 1. Plugin manifest
+
+`plugin.toml` is the only plugin manifest format and lives at the root of the
+plugin directory. The directory name must equal `id`.
 
 ```toml
-id = "neof"                    # required, stable, [a-z0-9._-]
-name = "Editor folders"        # display name
-trigger = "editf"              # bare word; invoked as /editf
-global = false                 # ambient; plain search follows [providers] global
-icon = "symbol:doc.text"       # default icon for rows without one
-keywords = ["file", "neo"]     # extra match terms
-priority = 10                  # tie-break, higher first
+id = "sh.1password"            # required, [a-z0-9][a-z0-9._-]*, equals directory name
+name = "1Password"             # display name
+version = "1.0.0"              # semver
+protocol = 1                   # only 1 is accepted
 
-# one of:
-engine = "paths"               # built-in file engine
-# command = ["./provider.py"]  # external process (argv, no shell)
+entry = ["./bin/onepassword-palette", "--stdio"]  # argv; first path is relative to the plugin directory, must be executable
+capabilities = ["passwords"]   # one or more of passwords, codehost, clipboard, appindex, files, snippets, capture, theme
+permissions = ["clipboard", "notify", "secret.api_token"]
+priority = 30                  # trigger tie-break, higher wins
+group_order = 30               # rail group order for multi-trigger plugins
 
-timeout_ms = 1200              # per query
-idle_timeout_s = 300           # external providers only
+[[triggers]]
+trigger = "pw"                 # bare word, invoked as /pw
+capability = "passwords"
+label = "1Password"
+short_name = "1Password"
+icon = "key.fill"
+
+[env]
+OP_SERVICE_ACCOUNT_TOKEN = "secret.api_token"  # only for a declared, granted secret.<key>
+
+[requires]
+platform = "macos>=14"
+tool = ["op"]                  # optional tool requirement list
+
+[settings]
+type = "object"
+
+[settings.properties.vault]
+type = "string"
+default = "Personal"
 ```
 
-`trigger` is appended to the shared `provider_prefix` from `config.toml`
-(default `/`), so `trigger = "edit"` is `/edit`. Changing the prefix character
-moves every provider at once. Duplicate triggers produce a warning; the
-lexicographically first `id` wins.
+- `trigger` is appended to the shared `provider_prefix` from `config.toml`
+  (default `/`), so `trigger = "pw"` is `/pw`. Changing the prefix character
+  moves every provider at once.
+- A plugin may declare **one or more triggers per capability** (Bitwarden
+  declares five for `passwords`; GitHub declares seven for `codehost`). Triggers
+  must be unique within a manifest and each must name a declared capability.
+  Each capability's generic trigger (`pw`, `code`, `clip`, `apps`, `files`,
+  `snip`, `cap`, `theme`) stays owned by the kernel.
+- `permissions` accepts `clipboard`, `notify`, `terminal`, `network`,
+  `files.read`, `files.write` and `secret.<key>`; unknown capabilities,
+  permissions or protocol versions fail validation. Unknown keys warn.
+  `requires` accepts `platform`, `tool` (resolved with the tool locator) and
+  `plugin` (`id@range`).
+- Validation runs on every manifest before anything starts. Errors are
+  diagnostics and the plugin never runs; warnings still load.
+  `palette plugins validate [path]` prints `error`/`warning` lines with the
+  field path and exits non-zero on any error.
 
-A provider with no `trigger` can only be reached through plain, unprefixed
-search, so it needs an entry in `[providers] global`. `global = true` in a
-manifest marks the provider as ambient (it may omit `trigger`); it does not by
-itself join plain search.
+`trigger` tie-breaking: an explicit `[plugins] prefer` keyed by trigger or
+capability wins, then higher `priority`, then the lexicographically smaller
+`id`. The loser stays installed and callable through its own triggers, and a
+diagnostic names both. A provider with no trigger can only be reached through
+plain, unprefixed search, so it needs an entry in `[providers] global`.
 
 Plain search is an **allowlist**: only the providers in `[providers] global`
 answer an unprefixed query, and `apps` always does whether or not it is listed.
@@ -61,46 +101,37 @@ reachable through its `/trigger`. The default applies when the key is absent;
 a 2.12.x list of just `system`, `timer`, `awake` is upgraded to the full
 allowlist on load, and an unknown id logs a warning.
 
-## 2. Paths providers
+Plugin lifecycle, permissions, secrets and the wire protocol are described in
+[ARCHITECTURE-PLUGINS.md](ARCHITECTURE-PLUGINS.md); see §6 for the CLI.
 
-```toml
-id = "neo"
-name = "Editor"
-trigger = "edit"
-engine = "paths"
+## 2. Files plugins (`neo`, `neof`)
 
-kind = "any"                   # directories | files | any
-scope = "home"                 # key in config [scopes]
-open_with = "neovide"          # app name, or an absolute command
-secondary = "reveal"           # reveal | open | copy
-max_results = 2000
-freeform = true                # accept typed absolute/~/relative paths
-max_entries = 150000           # hard cap on one walk
-```
+The bundled `Resources/Plugins/neo/plugin.toml` (`/edit`, kind `any`) and
+`Resources/Plugins/neof/plugin.toml` (`/editf`, kind `directories`) declare the
+`files` capability with the `edit` and `editf` triggers, priority 60, and the
+`files.read`, `terminal`, and `notify` permissions. `/neo`, `/editor`, `/neof`
+and `/folders` remain aliases, and `/files` is the kernel's generic `files`
+trigger (selection via `[capabilities] files = "neof"` or
+`[plugins] prefer`).
 
-`kind = "any"` is `/edit` (files and folders); `kind = "directories"` is `/editf`. `/neo` and `/neof` remain aliases.
-(folders only). With `freeform = true`, an existing absolute path, `~/…`, or
-path containing `/` is offered directly even when it is outside the scope.
+The plugin walks each scope root with `fd`, ranks with `fzf` (or in-process
+below 20k entries), sends large result sets in small chunks to stay under the wire frame cap, and keeps the last snapshot
+in memory and on disk for 24 h. A query returns the snapshot immediately while
+one background refresh runs; when it finishes the plugin sends the `changed`
+notification and the launcher re-runs the visible query. Below `max_entries` the
+walk stops; a query with `freeform` offers exact absolute/`~/…`/relative paths,
+and a trailing `/` browses a directory breadth-first. Missing `fd` produces an
+install row that opens a terminal for `brew install fd fzf`.
 
-The engine runs `fd` once per scope root with `cwd` set to that root:
+Settings come from the kernel through `initialize`/`reload`:
 
-```
-fd --hidden --no-ignore --print0 --max-depth N --type d|f .
-```
+- plugin manifest defaults: `kind`, `scope_name`, `open_with`, `secondary`,
+  `max_results`, `max_entries`, `refresh_interval`, `freeform`
+- kernel config: `[scopes.*]` (`roots`, `exclude`, `include`, `include_hidden`,
+  `max_depth`, `respect_gitignore`), `editor_open_with`, `terminal_app`,
+  `[indexing] home_consent`, `tools_path`, `cache_dir`, `home`
 
-then ranks with fzf:
-
-```
-fzf --filter "<query>" --scheme=path --read0 --print0
-```
-
-The walk streams `fd` output and stops at `max_entries`. The last snapshot is
-kept in memory and on disk (24 h); a query is answered from it immediately, and
-one background refresh repopulates it without blocking a keystroke. Below 20k
-entries the query is filtered in-process instead of spawning fzf, so fzf is
-optional.
-
-Scopes are defined once in `config.toml` and shared by every paths provider:
+Scopes shape (shared with the kernel):
 
 ```toml
 [scopes.projects]
@@ -117,16 +148,28 @@ respect_gitignore = false
 Glob rules are gitignore-style: a bare name matches any path segment, a pattern
 containing `/` is anchored at the root, a trailing `/` means directories only,
 and `!` re-includes. Roots are an allow list: nothing outside them is searched.
+Whole-home indexing waits for `[indexing] home_consent = true`.
 
-Results display the path relative to its root. `⏎` runs `open_with`;
-`⌘⏎` runs the secondary action. `open_with` may be an app name (`open -a`) or an
-absolute executable. If the target app is missing, the action reports an error
-instead of failing silently.
+## 3. Legacy command providers (`provider.toml`)
 
-Missing `fd` or `fzf` produces a single row with the install command; the rest
-of the launcher keeps working.
+Legacy command providers keep working through a translation shim in the plugin
+host. Their manifest is `provider.toml` with a non-empty `command`:
 
-## 3. Command providers
+```toml
+id = "hello"
+name = "Hello Provider"
+trigger = "hello"
+command = ["python3", "main.py"]  # argv, no shell
+timeout_ms = 2000
+idle_timeout_s = 120
+priority = 1
+keywords = ["example", "external", "python"]
+```
+
+An `engine = "paths"` manifest is rejected with a migration diagnostic pointing
+at the bundled `neo`/`neof` files plugins. Legacy manifests have no plugin
+permissions or keyed secrets; migrate to a `plugin.toml` plugin to get consent,
+secrets and capability operations.
 
 ### 3.1 Lifecycle
 
@@ -272,9 +315,9 @@ Run it with `chmod +x` and point a manifest at it. The full example lives in
 ### 3.7 Installing
 
 Drop a directory into `~/.config/palette/providers/` and press `⌘R`. No install
-step, no signature, no sandbox. A provider is code running with your privileges;
-only install providers you trust. First-run trust prompts and content hashes are
-on the roadmap.
+step, no signature, no sandbox. Legacy providers have no manifest permission
+gate and run with your privileges; only install providers you trust. Migrate to
+`plugin.toml` for permission consent, keyed secrets and capability methods.
 
 ## 4. Bundled providers
 
@@ -292,52 +335,77 @@ do not expose this flag yet.
 The rail shows **Everything** and **Apps** first, then one row per provider
 group, then one row per ungrouped provider. Bundled families that answer one
 trigger stem share a group: Bitwarden (`bw`, `bwu`, `bwt`, `bwn`, `bwo`) and
-GitHub (`gh`, `ghr`, `ghp`, `ghi`, `gha`, `ghn`). Selecting a group opens its
+GitHub (`gh`, `ghr`, `ghp`, `ghi`, `gha`, `ghn`, `ghb`) and Linkwarden (`lw`, `lwc`,
+`lwt`). Selecting a group opens its
 first member and shows the others as a secondary strip; every trigger still
 works on its own when typed. **Apps** is the one rail row that opens a provider
 without a prefix, and plain text keeps filtering it until another scope is
-chosen. Groups are declared in code, not in a manifest, so user providers simply
-appear as their own rows.
+chosen. Bundled groups come from `plugin.toml` (`group_order`); legacy
+`provider.toml` providers appear as their own rows.
 
 | ID | Trigger | Backend | Notes |
 |---|---|---|---|
-| `apps` | — | native | applications, always searched for plain queries; the **Apps** rail row opens it without a prefix |
+| `apps` | — | kernel | applications, always searched for plain queries; the **Apps** rail row opens it without a prefix; `/apps` generic `appindex` trigger |
 | `calc` | `calc` | native | arithmetic; unprefixed by default |
 | `pins` | — | native | pinned items, in the default allowlist |
-| `neo` | `edit` | paths | files and folders across home, freeform, opens in the configured editor (`/neo` alias) |
-| `neof` | `editf` | paths | folders only, seeded user copy (`/neof` alias) |
+| `neo` | `edit` | plugin (`neo`) | files plugin: files and folders across home, freeform, opens in the configured editor (`/neo` alias, generic `/files`) |
+| `neof` | `editf` | plugin (`neof`) | files plugin: folders only (`/neof` alias, selectable for `/files`) |
 | `zj` | `zj` | native | in the default allowlist; running sessions appear unprefixed, create rows only under `/zj` |
 | `search` | — | native | web-search rows for configured engines by default; `!keyword` bangs when an engine has one, and per-engine `app_mode` opens that bang in a web app |
-| `bw` | `bw` | native | Bitwarden passwords |
-| `bwu` | `bwu` | native | Bitwarden usernames |
-| `bwt` | `bwt` | native | Bitwarden TOTP codes |
-| `bwn` | `bwn` | native | Bitwarden notes |
-| `bwo` | `bwo` | native | Bitwarden URLs |
-| `clip` | `clip` | native | clipboard history: text, images, Finder files; grouped and previewable; image rows copy text with on-device OCR and open detected http(s) links |
-| `ocr` | `ocr` | native | on-device Vision text and QR/barcode reading of the clipboard image (or last screenshot); optional path argument; rows copy the text, open validated links, or search the web |
-| `port` | `port` | native | listening TCP ports, process/cwd, confirmed kill |
+| `bw` | `bw` | plugin (`bitwarden`) | Bitwarden passwords (also generic `/pw` by default) |
+| `bwu` | `bwu` | plugin (`bitwarden`) | Bitwarden usernames |
+| `bwt` | `bwt` | plugin (`bitwarden`) | Bitwarden TOTP codes |
+| `bwn` | `bwn` | plugin (`bitwarden`) | Bitwarden notes |
+| `bwo` | `bwo` | plugin (`bitwarden`) | Bitwarden URLs |
+| `lw` | `lw` | native | Linkwarden bookmarks: up to 500 newest, server text search, full CRUD, pin/archive; token saved in Settings → Linkwarden or `LINKWARDEN_TOKEN`, server from `[linkwarden] base_url` or `LINKWARDEN_URL` |
+| `lwc` | `lwc` | native | Linkwarden collections: CRUD, search by collection name and filter bookmarks locally |
+| `lwt` | `lwt` | native | Linkwarden tags: CRUD, search by tag name and filter bookmarks locally |
+| `clip` | `clip` | kernel | clipboard history: text, images, Finder files; grouped and previewable; image rows copy text with on-device OCR and open detected http(s) links; `/clip` stays the `clipboard` generic trigger |
+| `ocr` | `ocr` | native | on-device Vision text and QR/barcode reading of the clipboard image (or last screenshot); optional path argument; rows copy the text, open validated links, or search the web; stays in the kernel |
+| `port` | `port` | native | listening TCP ports with full command line, executable path, process/user/cwd, confirmed kill |
 | `cmd` | `cmd` | native | manifest commands from commands.toml |
 | `proj` | `proj` | native | devx projects/worktrees, `~/dev` fallback; empty query adds **Clone a repository…** and **New project…** |
 | `git` | `git` | native | repository status and safe Git actions |
-| `github` | `gh` | native | current repo, an explicit `owner/repo`, or the account's open PRs and repo issues through `gh` |
-| `ghr` | `ghr` | native | the account's repositories: open, clone into a devx root, copy slug |
-| `ghp` | `ghp` | native | open PRs authored by you and awaiting your review; check out locally when a clone exists |
-| `ghi` | `ghi` | native | open issues assigned to you |
-| `gha` | `gha` | native | workflow runs for the current repo or `owner/repo`: view log, re-run failed jobs, cancel |
-| `ghn` | `ghn` | native | notification inbox: open, mark done |
+| `github` | `gh` | plugin (`github`) | current repo, an explicit `owner/repo`, or the account's open PRs and repo issues through `gh` (also generic `/code` by default) |
+| `ghr` | `ghr` | plugin (`github`) | the account's repositories: open, clone into a devx root, copy slug |
+| `ghp` | `ghp` | plugin (`github`) | open PRs authored by you and awaiting your review; check out locally when a clone exists |
+| `ghi` | `ghi` | plugin (`github`) | open issues assigned to you |
+| `gha` | `gha` | plugin (`github`) | workflow runs for the current repo or `owner/repo`: view log, re-run failed jobs, cancel |
+| `ghn` | `ghn` | plugin (`github`) | notification inbox: open, mark done |
+| `ghb` | `ghb` | plugin (`github`) | local and cached origin branches via `devx branches`: checkout, fetch origin, create devx worktree, copy branch name, open on GitHub |
 | `term` | `term` | native | embedded SwiftTerm login shell |
 | `awake` | `awake` | native | keep-awake durations and lid-closed clamshell guard |
 | `scratch` | `scratch` | native | named, searchable scratch notes and in-panel editor |
 | `recent` | `recent` | native | recently opened projects and files |
-| `snip` | `snip` | native | snippets from snippets.toml with safe placeholder expansion |
+| `snip` | `snip` | plugin (`snip`) | snippets from snippets.toml with safe placeholder expansion; generic `/snip` trigger |
 | `web` | `web` | native | web apps with optional in-app global shortcuts, in the default allowlist |
+| `cron` | `cron` | native | unattended scheduled scripts from `~/.config/palette/cron.toml`: list/filter, add via prompts, run now, view last output, enable/disable, delete; runs are also managed in Settings → Scheduled scripts |
 | `bookmark` | `bookmark` | native | bookmarks from `bookmarks.toml`, opened in a normal browser window, in the default allowlist |
 | `emoji` | `emoji` | native | full Unicode emoji catalog with name search |
 | `cheat` | `cheat` | native | cheatsheet folders from Settings → Cheatsheets, one level deep, QuickLook preview; in the default allowlist (plain queries) |
 | `atlas` | `atlas` | native | artifacts and docs from `~/.config/atlas/state.json`, inbox first with a review badge and document preview; `/atlas review [filter]` lists the inbox with Space-toggled checkboxes, a confirmed **Review N selected** batch (`atlas review <paths...>`) and **Mark all M reviewed** (`atlas review --all`); add it to the allowlist for plain queries |
 | `ssh` | `ssh` | native | hosts from `~/.ssh/config`; connect in the embedded terminal, one session per host that reattaches on re-run |
+| `shot` | `shot` | plugin (`shot`) | screenshot rows and actions (screen, region, window, annotate, last-screenshot OCR); UI, TCC, display chooser, annotator and OCR stay in the kernel |
+| `shots` | `shots` | native | capture directory browser (screenshots and recordings, async previews); stays in the kernel |
+| `rec` | `rec` | plugin (`rec`) | recording start/stop rows; options bar, region selector, control bar and boundary stay in the kernel |
 | `system` | `sys` | native | sleep, lock, empty trash, reload, quit |
-| `theme` | `theme` | native | live theme switching |
+| `theme` | `theme` | plugin (`theme`) | live theme switching; generic `/theme` trigger; apply action stays kernel-owned (`theme.apply`) |
+
+The GitHub family ships as the bundled `github` plugin
+(`Resources/Plugins/github/plugin.toml`) declaring the `codehost` capability
+with triggers `gh`, `ghp`, `ghi`, `gha`, `ghn`, `ghr` and `ghb`, and rail group
+order 10. `/code` is the generic `codehost` trigger and resolves to the selected
+`codehost` plugin (GitHub by default). The `shot` and `rec` plugins both declare
+`capture` with priority 47, so `/cap` selects `rec` by the id tie-break unless
+`[capabilities] capture = "shot"` or `[plugins.prefer] cap = "shot"` picks the
+screenshot plugin.
+
+`/cron` reads `~/.config/palette/cron.toml`, a list of `[[scripts]]` entries
+with `id`, `name`, `command`, `schedule` (5-field cron), absolute `shell`, `cwd`,
+`keep` (default 5) and `enabled`. Palette runs an in-app scheduler while it is
+open, coalesces missed runs after sleep or relaunch to one per script, never
+overlaps the same script, captures stdout+stderr (last 256 KB) into SQLite, and
+notifies on both success and failure.
 
 A provider that cannot answer yet returns a row instead of an empty list. The
 GitHub family uses the badge to say which kind it is: `SETUP` for a missing
@@ -345,11 +413,14 @@ GitHub family uses the badge to say which kind it is: `SETUP` for a missing
 (**Pick a repository**); `SCOPE` when the token lacks the `notifications` scope
 (the action runs `gh auth refresh -s notifications` in the panel); and `EMPTY`
 when `/ghn` finds no notifications in the inbox. The `/gh` setup row carries a
-**Run gh auth login** action.
+**Run gh auth login** action. The `/ghb` provider needs `devx` and `git` instead
+of `gh`: it shows **SETUP** rows for a missing `devx`, a directory outside Git, or
+a failed `devx branches` call, and lists registered devx projects when it is not
+inside a repository.
 
-## 5. Conformance checklist
+## 5. Conformance checklists
 
-A command provider is correct when:
+A legacy command provider is correct when:
 
 - [ ] It starts and answers `init` without blocking.
 - [ ] It emits `results` then `done` for every `query`, even when empty.
@@ -359,3 +430,111 @@ A command provider is correct when:
 - [ ] It returns within `timeout_ms` or streams partial results.
 - [ ] Item `id`s are stable across identical queries.
 - [ ] It exits cleanly on `shutdown`.
+
+A v3 plugin is correct when:
+
+- [ ] `palette plugins validate <dir>` reports no errors (`plugin.toml`, id
+      matches directory, protocol 1, declared capability/triggers/permissions,
+      executable entry).
+- [ ] Its `initialize` declaration matches the manifest, and it respects the
+      host's grant list and uses `secret` for secrets (never argv or stdout).
+- [ ] It streams `search` notifications with final `partial: false`, answers
+      `invoke` with `{ok, message?}`, implements its capability operations and
+      exits cleanly on shutdown.
+- [ ] Its rows use stable ids and declarative actions where possible, with any
+      kernel UI (capture, theme apply) left to host actions.
+
+## 6. Plugins and the Palette CLI (v3)
+
+Plugins live under `$XDG_CONFIG_HOME/palette/plugins/<id>/`
+(`~/.config/palette/plugins/<id>/`) with a `plugin.toml` at the directory root
+and speak newline-delimited JSON-RPC 2.0; see
+[ARCHITECTURE-PLUGINS.md](ARCHITECTURE-PLUGINS.md) for the protocol, host
+services, permission list and capability operations. A user plugin overrides a
+bundled plugin with the same `id`. `$XDG_CONFIG_HOME`, `XDG_STATE_HOME`,
+`PALETTE_HOME`, `PALETTE_CONFIG_DIR` and `PALETTE_STATE_DIR` resolve the
+directories the same way in app and CLI.
+
+### Bundled plugins
+
+| ID | Capability | Triggers | Manifest / executable | Notes |
+|---|---|---|---|---|
+| `bitwarden` | `passwords` | `bw`, `bwu`, `bwt`, `bwn`, `bwo` | `Resources/Plugins/bitwarden/plugin.toml` · `bitwarden-plugin` | permissions `clipboard`, `notify`, `terminal`, `network`; priority 34 |
+| `github` | `codehost` | `gh`, `ghp`, `ghi`, `gha`, `ghn`, `ghr`, `ghb` | `Resources/Plugins/github/plugin.toml` · `github-plugin` | permissions `terminal`, `notify`, `network`, `files.read`; priority 44 |
+| `neo` | `files` | `edit` | `Resources/Plugins/neo/plugin.toml` · `files-plugin` | kind `any`, priority 60 |
+| `neof` | `files` | `editf` | `Resources/Plugins/neof/plugin.toml` · `files-plugin` | kind `directories`, priority 60 |
+| `snip` | `snippets` | `snip` | `Resources/Plugins/snip/plugin.toml` · `snippets-plugin` | permissions `clipboard`, `notify`, `files.read`, `files.write`; priority 59 |
+| `theme` | `theme` | `theme` | `Resources/Plugins/theme/plugin.toml` · `theme-plugin` | permission `files.read`; priority 5 |
+| `shot` | `capture` | `shot` | `Resources/Plugins/shot/plugin.toml` · `capture-plugin` | permissions `files.read`, `notify`; priority 47 |
+| `rec` | `capture` | `rec` | `Resources/Plugins/rec/plugin.toml` · `capture-plugin` | permissions `files.read`, `notify`; priority 47 |
+
+`clipboard` (`/clip`) and `appindex` (`/apps`) remain kernel-implemented and
+have no bundled plugin; `/shots` and `/ocr` also stay kernel providers. Capture
+plugins only render rows and call the capture host service (`capture.begin`,
+`capture.stop`, `capture.list`, `capture.open`); Screen Recording permission,
+display choice, annotator, recording options/control bar/boundary and OCR stay
+in the kernel.
+
+### Installing and managing
+
+Copy a plugin directory into `~/.config/palette/plugins/` so the directory name
+equals its `id`, or install from git with the CLI. The app watches the plugins
+directory, reloads manifests, and asks for declared permissions on first use
+(Allow / Allow once / Deny, stored per plugin version). Settings → Plugins
+shows capability pickers, enable/disable toggles, Allow/Reset permission
+buttons and lifecycle diagnostics; pickers write `[capabilities]`, toggles
+write `[plugins] disabled`, and `[plugins.prefer]` / `[plugins.pin]` remain
+config-file controls. Secrets are read/written by the plugin through the host
+`secret` service behind `secret.<key>` grants and stored in
+`$XDG_STATE_HOME/palette/plugins.db` (0600).
+
+### Palette CLI, Unix socket and MCP
+
+The headless `palette` helper is built from the `PaletteCLI` SwiftPM product
+and packaged inside the app at `Palette.app/Contents/Helpers/palette`. It talks
+to the running app over `$XDG_STATE_HOME/palette/palette.sock` (default
+`~/.local/state/palette/palette.sock`; socket mode 0600 in a 0700 directory;
+stale sockets are cleaned up and a second server instance is refused):
+
+```sh
+Palette.app/Contents/Helpers/palette search "github pr" [--json] [--limit 20] [--trigger ghp]
+Palette.app/Contents/Helpers/palette action "gh:pr:1842" [--action open]
+Palette.app/Contents/Helpers/palette watch "github pr"   # search updates as JSON lines
+Palette.app/Contents/Helpers/palette plugins list
+Palette.app/Contents/Helpers/palette plugins validate [path]  # runs locally, no app needed
+Palette.app/Contents/Helpers/palette plugins enable <id>
+Palette.app/Contents/Helpers/palette plugins disable <id>
+Palette.app/Contents/Helpers/palette plugins install git+<url> [--ref <branch|tag>] [--force]  # local
+Palette.app/Contents/Helpers/palette mcp                  # MCP server on stdio
+```
+
+`--trigger` binds the search to a provider trigger; `--json` prints the
+`{items, parsed}` result as one JSON line and the default prints one readable
+row per line. `action` accepts a stable item id or a row object. `palette
+watch` prints each `search` notification as a JSON line (`partial: true` rows
+followed by `partial: false`) until the final update or Ctrl-C, which sends the
+`cancel` notification.
+
+`palette plugins validate` and `palette plugins install` run locally without
+the app. `palette plugins install` shallow-clones `git+<url>` (for example
+`git+https://host/plugin.git`, or `git+file:///path/to/repo` for a local repo)
+into a temp directory, requires `plugin.toml` at the repo root, validates it
+with the same rules as `validate` (id equals the plugin directory name,
+protocol 1, declared capabilities, executable entry), and atomically moves the
+tree to `plugins/<id>/`. Executable bits are preserved and `.git` is not
+copied. An existing plugin id is refused unless `--force` replaces it safely;
+any failure cleans the temp/staging directories and exits non-zero with a
+one-line error. The plugin is not launched; the running app discovers it on its
+next refresh. The `git+` URL is passed as a separate argv entry to `git clone`
+(no shell interpolation), with `--depth 1` and `--branch <ref>` when `--ref` is
+set.
+
+If the app is not running, socket commands exit 2 with `Palette is not running`
+and never auto-launch the GUI. `palette plugins list` reads the live host's
+installed plugins, status, triggers, permissions and diagnostics;
+`enable`/`disable` mutate `[plugins] disabled` in config and take effect
+without restarting. `palette mcp` serves MCP on stdio; its four tools
+`palette_search`, `palette_action`, `palette_clipboard` and `palette_theme`
+map directly onto the socket methods `search`, `action`,
+`clipboard.read`/`clipboard.write` and
+`theme.current`/`theme.list`/`theme.apply`.

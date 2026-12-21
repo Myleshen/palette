@@ -21,6 +21,7 @@ public enum ActionKind: String, Equatable, Sendable, CaseIterable, Codable {
     case pasteFiles = "paste_files"
     case run
     case custom
+    case themeApply = "theme.apply"
 }
 
 public enum ActionValue: Equatable, Sendable, Codable {
@@ -122,6 +123,37 @@ public struct PaletteItem: Identifiable, Equatable, Sendable, Codable {
     public var trouble: ItemTrouble?
     /// Rows the host may multi-select with Space; nil/false shows no checkbox.
     public var selectable: Bool?
+    public var copyable: [String]?
+    /// Opaque plugin row data echoed back in an `invoke` request.
+    public var payload: JSONValue?
+    /// CodeHost capability extra: `{owner, name}`.
+    public var repo: JSONValue?
+    /// CodeHost capability extra: `{kind, number?, sha?, branch?}`.
+    public var ref: JSONValue?
+    /// CodeHost capability extra: `open`, `draft`, `merged` or `closed`.
+    public var state: String?
+    /// Files capability extra: absolute path of the row.
+    public var path: String?
+    /// Files capability extra: whether the path is a directory.
+    public var isDirectory: Bool?
+    /// Files capability extra: file size in bytes, when known.
+    public var size: Int?
+    /// Files capability extra: modification time as Unix epoch seconds.
+    public var modified: Double?
+    /// Capture capability extra: `screenshot` or `recording`.
+    public var kind: String?
+    /// Capture capability extra: video duration in milliseconds.
+    public var durationMs: Int?
+    /// Snippet capability extra: the raw snippet body.
+    public var body: String?
+    /// Snippet capability extra: language hint, e.g. `swift`.
+    public var language: String?
+    /// Snippet capability extra: placeholder names found in `body`.
+    public var placeholders: [String]?
+    /// Theme capability extra: palette swatches in the theme's role order.
+    public var palette: [String]?
+    /// Theme capability extra: `dark` or `light`.
+    public var appearance: String?
     public var providerID: String
     public var providerName: String?
 
@@ -138,8 +170,24 @@ public struct PaletteItem: Identifiable, Equatable, Sendable, Codable {
         preview: ItemPreview? = nil,
         trouble: ItemTrouble? = nil,
         selectable: Bool? = nil,
+        copyable: [String]? = nil,
+        payload: JSONValue? = nil,
         providerID: String,
-        providerName: String? = nil
+        providerName: String? = nil,
+        repo: JSONValue? = nil,
+        ref: JSONValue? = nil,
+        state: String? = nil,
+        path: String? = nil,
+        isDirectory: Bool? = nil,
+        size: Int? = nil,
+        modified: Double? = nil,
+        kind: String? = nil,
+        durationMs: Int? = nil,
+        body: String? = nil,
+        language: String? = nil,
+        placeholders: [String]? = nil,
+        palette: [String]? = nil,
+        appearance: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -153,8 +201,24 @@ public struct PaletteItem: Identifiable, Equatable, Sendable, Codable {
         self.preview = preview
         self.trouble = trouble
         self.selectable = selectable
+        self.copyable = copyable
+        self.payload = payload
         self.providerID = providerID
         self.providerName = providerName
+        self.repo = repo
+        self.ref = ref
+        self.state = state
+        self.path = path
+        self.isDirectory = isDirectory
+        self.size = size
+        self.modified = modified
+        self.kind = kind
+        self.durationMs = durationMs
+        self.body = body
+        self.language = language
+        self.placeholders = placeholders
+        self.palette = palette
+        self.appearance = appearance
     }
 
     /// The id used for frecency and selection preservation across refreshes.
@@ -190,19 +254,33 @@ public struct SearchRequest: Sendable {
     public var isBound: Bool
     /// Provider-local row ids currently toggled on with Space.
     public var selectedIDs: Set<String>
+    /// The trigger token that selected the provider, when known.
+    public var trigger: String?
+    /// Capability whose generic trigger routed this request (e.g. `passwords`
+    /// for `/pw`), so a plugin can pick its view even when its manifest does
+    /// not declare that word as its own trigger.
+    public var capability: String?
+    /// Provider prefix character, e.g. `/`.
+    public var prefix: String?
 
     public init(
         text: String,
         terms: [String]? = nil,
         limit: Int = 20,
         isBound: Bool = true,
-        selectedIDs: Set<String> = []
+        selectedIDs: Set<String> = [],
+        trigger: String? = nil,
+        capability: String? = nil,
+        prefix: String? = nil
     ) {
         self.text = text
         self.terms = terms ?? text.split(whereSeparator: \.isWhitespace).map(String.init)
         self.limit = limit
         self.isBound = isBound
         self.selectedIDs = selectedIDs
+        self.trigger = trigger
+        self.capability = capability
+        self.prefix = prefix
     }
 }
 
@@ -220,6 +298,22 @@ public struct ProviderGroup: Equatable, Hashable, Sendable {
     }
 }
 
+/// Display metadata for one trigger declared by a multi-trigger provider.
+public struct ProviderTriggerDescriptor: Equatable, Sendable {
+    /// Rail child id, the trigger word (`bw`, `bwu`, …).
+    public var id: String
+    public var trigger: String
+    public var title: String
+    public var icon: String?
+
+    public init(id: String, trigger: String, title: String, icon: String? = nil) {
+        self.id = id
+        self.trigger = trigger
+        self.title = title
+        self.icon = icon
+    }
+}
+
 public struct ProviderDescriptor: Identifiable, Equatable, Sendable {
     public var id: String
     public var name: String
@@ -231,6 +325,25 @@ public struct ProviderDescriptor: Identifiable, Equatable, Sendable {
     public var group: ProviderGroup?
     /// Short label for the group strip; falls back to `name`.
     public var shortName: String?
+    /// Additional triggers that route to this provider. `trigger` stays the
+    /// primary one for the rail row.
+    public var extraTriggers: [String]
+    /// Capability names this provider implements, used for `[plugins] prefer`.
+    public var capabilities: [String]
+    /// Per-trigger rail metadata; empty keeps one rail child per provider.
+    public var triggerDescriptors: [ProviderTriggerDescriptor]
+
+    /// Every trigger the registry should map to this provider.
+    public var allTriggers: [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for word in ([trigger].compactMap { $0 } + extraTriggers) {
+            let key = word.lowercased()
+            guard !word.isEmpty, seen.insert(key).inserted else { continue }
+            result.append(word)
+        }
+        return result
+    }
 
     public init(
         id: String,
@@ -241,7 +354,10 @@ public struct ProviderDescriptor: Identifiable, Equatable, Sendable {
         icon: String? = nil,
         keywords: [String] = [],
         group: ProviderGroup? = nil,
-        shortName: String? = nil
+        shortName: String? = nil,
+        extraTriggers: [String] = [],
+        capabilities: [String] = [],
+        triggerDescriptors: [ProviderTriggerDescriptor] = []
     ) {
         self.id = id
         self.name = name
@@ -252,6 +368,9 @@ public struct ProviderDescriptor: Identifiable, Equatable, Sendable {
         self.keywords = keywords
         self.group = group
         self.shortName = shortName
+        self.extraTriggers = extraTriggers
+        self.capabilities = capabilities
+        self.triggerDescriptors = triggerDescriptors
     }
 }
 
@@ -260,12 +379,15 @@ public struct ProviderRailChild: Identifiable, Equatable, Sendable {
     public var title: String
     public var trigger: String
     public var icon: String?
+    /// Owning provider when the child is one trigger of a shared provider.
+    public var providerID: String?
 
-    public init(id: String, title: String, trigger: String, icon: String? = nil) {
+    public init(id: String, title: String, trigger: String, icon: String? = nil, providerID: String? = nil) {
         self.id = id
         self.title = title
         self.trigger = trigger
         self.icon = icon
+        self.providerID = providerID
     }
 }
 
@@ -327,12 +449,33 @@ public enum ProviderRail {
                     groupsByID[group.id] = group
                     groupOrder.append(group.id)
                 }
-                childrenByGroup[group.id, default: []].append(ProviderRailChild(
-                    id: descriptor.id,
-                    title: descriptor.shortName ?? descriptor.name,
-                    trigger: trigger,
-                    icon: descriptor.icon
-                ))
+                if !descriptor.triggerDescriptors.isEmpty {
+                    for trigger in descriptor.triggerDescriptors {
+                        childrenByGroup[group.id, default: []].append(ProviderRailChild(
+                            id: trigger.id,
+                            title: trigger.title,
+                            trigger: trigger.trigger,
+                            icon: trigger.icon,
+                            providerID: descriptor.id
+                        ))
+                    }
+                } else {
+                    childrenByGroup[group.id, default: []].append(ProviderRailChild(
+                        id: descriptor.id,
+                        title: descriptor.shortName ?? descriptor.name,
+                        trigger: trigger,
+                        icon: descriptor.icon
+                    ))
+                }
+            } else if descriptor.triggerDescriptors.count > 1 {
+                for triggerDescriptor in descriptor.triggerDescriptors {
+                    ungrouped.append(ProviderRailEntry(
+                        id: triggerDescriptor.id,
+                        title: triggerDescriptor.title,
+                        icon: triggerDescriptor.icon,
+                        trigger: triggerDescriptor.trigger
+                    ))
+                }
             } else {
                 ungrouped.append(ProviderRailEntry(
                     id: descriptor.id,
@@ -369,7 +512,8 @@ public enum ProviderRail {
     /// The rail row that owns a provider: its group when it belongs to one.
     public static func railID(for providerID: String, in entries: [ProviderRailEntry]) -> String {
         entries.first { entry in
-            entry.id == providerID || entry.children.contains { $0.id == providerID }
+            entry.id == providerID
+                || entry.children.contains { $0.id == providerID || $0.providerID == providerID }
         }?.id ?? providerID
     }
 }
@@ -389,12 +533,37 @@ public extension PaletteProvider {
     func prewarm() async {}
 }
 
+/// A provider that can publish partial row snapshots while a query runs.
+/// `onPartial` receives the accumulated rows so far; the final return value is
+/// the complete list.
+public protocol StreamingPaletteProvider: PaletteProvider {
+    func searchStream(
+        _ request: SearchRequest,
+        onPartial: @escaping @Sendable ([PaletteItem]) -> Void
+    ) async throws -> [PaletteItem]
+}
+
+public extension StreamingPaletteProvider {
+    func search(_ request: SearchRequest) async throws -> [PaletteItem] {
+        try await searchStream(request) { _ in }
+    }
+}
+
+/// Providers that own a process or other resource the registry may clean up.
+/// Plugin-host-owned providers are shut down by their host, not the registry.
+public protocol ShutdownableProvider: AnyObject, Sendable {
+    func shutdown() async
+}
+
 public enum ProviderError: LocalizedError, Equatable {
     case toolMissing(String)
     case failed(String)
     case timedOut
     case cancelled
     case unauthorized
+    /// A streaming provider failed after producing rows. The registry keeps the
+    /// rows and reports the message as a diagnostic.
+    case partial([PaletteItem], String)
 
     public var errorDescription: String? {
         switch self {
@@ -403,6 +572,7 @@ public enum ProviderError: LocalizedError, Equatable {
         case .timedOut: return "Provider timed out"
         case .cancelled: return "Provider cancelled"
         case .unauthorized: return "Permission required"
+        case .partial(_, let message): return message
         }
     }
 }
@@ -441,6 +611,82 @@ public enum PromptValidation: Sendable, Equatable {
     case branchName
 }
 
+public struct ClipboardReadResult: Equatable, Sendable {
+    public var text: String?
+    public var base64: String?
+    public var concealed: Bool
+
+    public init(text: String? = nil, base64: String? = nil, concealed: Bool = false) {
+        self.text = text
+        self.base64 = base64
+        self.concealed = concealed
+    }
+}
+
+/// Capture engine state a capture plugin needs to render rows and browse files.
+/// The kernel owns the actual CaptureService, TCC prompts and AppKit windows.
+public struct CaptureHostState: Equatable, Sendable, Codable {
+    public var delay: Double
+    public var hidePalette: Bool
+    public var directory: String
+    public var gallery: String
+    public var screenshotFormat: String
+    public var recording: Bool
+    public var elapsedMs: Int
+    public var lastScreenshotPath: String?
+
+    public init(
+        delay: Double = 0,
+        hidePalette: Bool = true,
+        directory: String = "~/Pictures/Palette",
+        gallery: String = "all",
+        screenshotFormat: String = "png",
+        recording: Bool = false,
+        elapsedMs: Int = 0,
+        lastScreenshotPath: String? = nil
+    ) {
+        self.delay = delay
+        self.hidePalette = hidePalette
+        self.directory = directory
+        self.gallery = gallery
+        self.screenshotFormat = screenshotFormat
+        self.recording = recording
+        self.elapsedMs = elapsedMs
+        self.lastScreenshotPath = lastScreenshotPath
+    }
+
+    public var jsonValue: JSONValue {
+        var object: [String: JSONValue] = [
+            "delay": .double(delay),
+            "hidePalette": .bool(hidePalette),
+            "directory": .string(directory),
+            "gallery": .string(gallery),
+            "screenshotFormat": .string(screenshotFormat),
+            "recording": .bool(recording),
+            "elapsedMs": .int(elapsedMs),
+        ]
+        if let lastScreenshotPath {
+            object["lastScreenshotPath"] = .string(lastScreenshotPath)
+        }
+        return .object(object)
+    }
+
+    public init?(jsonValue: JSONValue) {
+        guard let object = jsonValue.objectValue,
+              let directory = object["directory"]?.stringValue else { return nil }
+        self.init(
+            delay: object["delay"]?.doubleValue ?? 0,
+            hidePalette: object["hidePalette"]?.boolValue ?? true,
+            directory: directory,
+            gallery: object["gallery"]?.stringValue ?? "all",
+            screenshotFormat: object["screenshotFormat"]?.stringValue ?? "png",
+            recording: object["recording"]?.boolValue ?? false,
+            elapsedMs: object["elapsedMs"]?.intValue ?? 0,
+            lastScreenshotPath: object["lastScreenshotPath"]?.stringValue
+        )
+    }
+}
+
 /// Services the host exposes to providers that need UI or clipboard access.
 public protocol HostBridge: AnyObject, Sendable {
     func prompt(kind: PromptKind, title: String, placeholder: String?) async -> String?
@@ -455,6 +701,37 @@ public protocol HostBridge: AnyObject, Sendable {
     /// Like `notify`, but stays on screen until the next status replaces it.
     /// Used for work that can run longer than a toast.
     func beginProgress(_ message: String) async
+    /// Ask the user to confirm an action. Hosts without UI return false.
+    func confirm(title: String, message: String?, confirmTitle: String?, destructive: Bool) async -> Bool
+    func readClipboard(kind: ClipboardKind, concealedOk: Bool) async -> ClipboardReadResult?
+    func writeClipboardText(_ text: String, concealed: Bool, clearAfterMs: Int?) async
+    /// Writes a base64-encoded image; returns false when the host cannot decode it.
+    func writeClipboardImage(_ base64: String, concealed: Bool, clearAfterMs: Int?) async -> Bool
+    /// Runs argv in a terminal window; returns whether a terminal was opened.
+    func openTerminal(command: [String], cwd: String?, title: String?) async -> Bool
+    /// Opens a path with the host's default handler.
+    func openPath(_ path: String) async -> Bool
+    /// Reveals a path in the host's file manager.
+    func revealPath(_ path: String) async -> Bool
+    /// The active theme id, when the host has a theme manager.
+    func currentTheme() async -> String?
+    /// Theme ids available on this host.
+    func listThemes() async -> [String]
+    /// Applies a theme by id through the host's theme engine.
+    func applyTheme(_ id: String) async -> Bool
+    /// Whether the launcher panel is currently visible.
+    func isPanelOpen() async -> Bool
+    /// Capture engine state for the bundled capture plugins. Nil when the host
+    /// has no capture service.
+    func captureState() async -> CaptureHostState?
+    /// Runs the kernel capture flow for `screen`, `region`, `window` or
+    /// `recording` (which opens the recording options panel).
+    func beginCapture(mode: String, annotate: Bool) async -> Bool
+    /// Stops the active recording and returns the saved file path, when one exists.
+    func stopCaptureRecording() async -> String?
+    /// OCRs the last screenshot; copies the text or opens the first link and
+    /// returns the user-facing outcome message.
+    func recognizeLastScreenshot(openLink: Bool) async -> String?
 }
 
 public extension HostBridge {
@@ -473,6 +750,46 @@ public extension HostBridge {
     func beginProgress(_ message: String) async {
         await notify(message)
     }
+
+    func confirm(title: String, message: String?, confirmTitle: String?, destructive: Bool) async -> Bool {
+        false
+    }
+
+    func readClipboard(kind: ClipboardKind, concealedOk: Bool) async -> ClipboardReadResult? {
+        nil
+    }
+
+    func writeClipboardText(_ text: String, concealed: Bool, clearAfterMs: Int?) async {
+        await copyToClipboard(text, concealed: concealed, clearAfterMs: clearAfterMs)
+    }
+
+    func writeClipboardImage(_ base64: String, concealed: Bool, clearAfterMs: Int?) async -> Bool {
+        false
+    }
+
+    func openTerminal(command: [String], cwd: String?, title: String?) async -> Bool {
+        false
+    }
+
+    func openPath(_ path: String) async -> Bool { false }
+
+    func revealPath(_ path: String) async -> Bool { false }
+
+    func currentTheme() async -> String? { nil }
+
+    func listThemes() async -> [String] { [] }
+
+    func applyTheme(_ id: String) async -> Bool { false }
+
+    func isPanelOpen() async -> Bool { false }
+
+    func captureState() async -> CaptureHostState? { nil }
+
+    func beginCapture(mode: String, annotate: Bool) async -> Bool { false }
+
+    func stopCaptureRecording() async -> String? { nil }
+
+    func recognizeLastScreenshot(openLink: Bool) async -> String? { nil }
 }
 
 public struct WebApp: Identifiable, Equatable, Sendable {

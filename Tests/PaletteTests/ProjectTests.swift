@@ -1,5 +1,6 @@
 import XCTest
 @testable import PaletteProviders
+import GitHubPluginCore
 
 final class ProjectTests: XCTestCase {
     func testGitHubRepoSlug() {

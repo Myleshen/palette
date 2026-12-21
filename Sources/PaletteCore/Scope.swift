@@ -10,6 +10,15 @@ public enum PathExpansion {
         return (value as NSString).standardizingPath
     }
 
+    /// `~`-abbreviated path, shared by every provider that shows one.
+    public static func displayPath(_ path: String, home: String = NSHomeDirectory()) -> String {
+        let normalizedHome = home.hasSuffix("/") ? String(home.dropLast()) : home
+        if !normalizedHome.isEmpty, path.hasPrefix(normalizedHome + "/") {
+            return "~" + path.dropFirst(normalizedHome.count)
+        }
+        return path
+    }
+
     /// Setup rows point at files that may not exist yet; create an empty one so
     /// the editor opens instead of the panel silently closing.
     public static func ensureFileExists(at path: String) {

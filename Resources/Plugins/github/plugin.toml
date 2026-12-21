@@ -1,0 +1,58 @@
+id = "github"
+name = "GitHub"
+version = "3.0.0"
+protocol = 1
+entry = ["./github-plugin"]
+capabilities = ["codehost"]
+permissions = ["terminal", "notify", "network", "files.read"]
+priority = 44
+group_order = 10
+
+[[triggers]]
+trigger = "gh"
+capability = "codehost"
+label = "GitHub"
+short_name = "Overview"
+icon = "chevron.left.forwardslash.chevron.right"
+
+[[triggers]]
+trigger = "ghp"
+capability = "codehost"
+label = "GitHub Pull Requests"
+short_name = "PRs"
+icon = "arrow.triangle.pull"
+
+[[triggers]]
+trigger = "ghi"
+capability = "codehost"
+label = "GitHub Issues"
+short_name = "Issues"
+icon = "exclamationmark.circle"
+
+[[triggers]]
+trigger = "gha"
+capability = "codehost"
+label = "GitHub Actions"
+short_name = "Actions"
+icon = "play.rectangle"
+
+[[triggers]]
+trigger = "ghn"
+capability = "codehost"
+label = "GitHub Notifications"
+short_name = "Notifications"
+icon = "bell"
+
+[[triggers]]
+trigger = "ghr"
+capability = "codehost"
+label = "GitHub Repositories"
+short_name = "Repositories"
+icon = "folder"
+
+[[triggers]]
+trigger = "ghb"
+capability = "codehost"
+label = "GitHub Branches"
+short_name = "Branches"
+icon = "arrow.triangle.branch"

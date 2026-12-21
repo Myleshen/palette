@@ -305,6 +305,41 @@ public actor PaletteStore {
             PRIMARY KEY (prefix_hash, item_key)
         );
         CREATE INDEX IF NOT EXISTS query_memory_last_used ON query_memory(last_used DESC);
+
+        -- Auto wallpaper rotation state keyed by the resolved wallpaper folder.
+        CREATE TABLE IF NOT EXISTS wallpaper_rotation (
+            directory TEXT PRIMARY KEY,
+            mode TEXT NOT NULL,
+            seed INTEGER NOT NULL,
+            files TEXT NOT NULL,
+            current_index INTEGER NOT NULL DEFAULT -1,
+            next_due REAL NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS cron_runs (
+            id TEXT PRIMARY KEY,
+            script_id TEXT NOT NULL,
+            script_name TEXT NOT NULL,
+            started_at REAL NOT NULL,
+            finished_at REAL NOT NULL,
+            exit_code INTEGER,
+            signal INTEGER,
+            spawn_error TEXT,
+            status TEXT NOT NULL,
+            output TEXT NOT NULL DEFAULT '',
+            truncated INTEGER NOT NULL DEFAULT 0,
+            trigger TEXT NOT NULL DEFAULT 'scheduled'
+        );
+        CREATE INDEX IF NOT EXISTS cron_runs_script
+            ON cron_runs(script_id, started_at DESC);
+
+        CREATE TABLE IF NOT EXISTS cron_state (
+            script_id TEXT PRIMARY KEY,
+            last_slot REAL NOT NULL,
+            schedule TEXT,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            updated_at REAL NOT NULL
+        );
         """, on: database)
 
         if try !hasColumn("webapps", "shortcut", on: database) {
@@ -1459,6 +1494,213 @@ public actor PaletteStore {
         try step(usage)
     }
 
+    // MARK: - Scheduled scripts
+
+    /// Inserts a completed run and immediately prunes older rows for that
+    /// script down to its `keep` count, all in one transaction.
+    @discardableResult
+    public func insertCronRun(_ run: CronRun, keep: Int? = nil) throws -> CronRun {
+        try transaction {
+            let statement = try prepare("""
+            INSERT INTO cron_runs
+                (id, script_id, script_name, started_at, finished_at, exit_code,
+                 signal, spawn_error, status, output, truncated, trigger)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """)
+            defer { sqlite3_finalize(statement) }
+            bind(statement, 1, run.id)
+            bind(statement, 2, run.scriptID)
+            bind(statement, 3, run.scriptName)
+            sqlite3_bind_double(statement, 4, run.startedAt.timeIntervalSince1970)
+            sqlite3_bind_double(statement, 5, run.finishedAt.timeIntervalSince1970)
+            if let exitCode = run.exitCode {
+                sqlite3_bind_int64(statement, 6, Int64(exitCode))
+            } else {
+                sqlite3_bind_null(statement, 6)
+            }
+            if let signal = run.signal {
+                sqlite3_bind_int64(statement, 7, Int64(signal))
+            } else {
+                sqlite3_bind_null(statement, 7)
+            }
+            bind(statement, 8, run.spawnError)
+            bind(statement, 9, run.status.rawValue)
+            bind(statement, 10, run.output)
+            sqlite3_bind_int(statement, 11, run.truncated ? 1 : 0)
+            bind(statement, 12, run.trigger.rawValue)
+            try step(statement)
+
+            if let keep {
+                try pruneCronRunsLocked(scriptID: run.scriptID, keeping: keep)
+            }
+        }
+        return run
+    }
+
+    public func pruneCronRuns(scriptID: String, keeping: Int) throws {
+        try transaction {
+            try pruneCronRunsLocked(scriptID: scriptID, keeping: keeping)
+        }
+    }
+
+    private func pruneCronRunsLocked(scriptID: String, keeping: Int) throws {
+        let limit = max(1, keeping)
+        let statement = try prepare("""
+        DELETE FROM cron_runs
+        WHERE script_id = ? AND id NOT IN (
+            SELECT id FROM cron_runs
+            WHERE script_id = ?
+            ORDER BY started_at DESC, rowid DESC
+            LIMIT ?
+        );
+        """)
+        defer { sqlite3_finalize(statement) }
+        bind(statement, 1, scriptID)
+        bind(statement, 2, scriptID)
+        sqlite3_bind_int64(statement, 3, Int64(limit))
+        try step(statement)
+    }
+
+    public func cronRuns(scriptID: String, limit: Int = 50) throws -> [CronRun] {
+        let statement = try prepare("""
+        SELECT id, script_id, script_name, started_at, finished_at, exit_code,
+               signal, spawn_error, status, output, truncated, trigger
+        FROM cron_runs
+        WHERE script_id = ?
+        ORDER BY started_at DESC, rowid DESC
+        LIMIT ?;
+        """)
+        defer { sqlite3_finalize(statement) }
+        bind(statement, 1, scriptID)
+        sqlite3_bind_int64(statement, 2, Int64(max(1, limit)))
+        var runs: [CronRun] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if let run = decodeCronRun(statement) { runs.append(run) }
+        }
+        return runs
+    }
+
+    public func latestCronRun(scriptID: String) throws -> CronRun? {
+        try cronRuns(scriptID: scriptID, limit: 1).first
+    }
+
+    public func deleteCronData(scriptID: String) throws {
+        try transaction {
+            let runs = try prepare("DELETE FROM cron_runs WHERE script_id = ?;")
+            defer { sqlite3_finalize(runs) }
+            bind(runs, 1, scriptID)
+            try step(runs)
+            let state = try prepare("DELETE FROM cron_state WHERE script_id = ?;")
+            defer { sqlite3_finalize(state) }
+            bind(state, 1, scriptID)
+            try step(state)
+        }
+    }
+
+    private func decodeCronRun(_ statement: OpaquePointer?) -> CronRun? {
+        guard let id = sqlite3_column_text(statement, 0),
+              let scriptID = sqlite3_column_text(statement, 1),
+              let scriptName = sqlite3_column_text(statement, 2),
+              let statusText = sqlite3_column_text(statement, 8) else { return nil }
+        let exitCode = sqlite3_column_type(statement, 5) == SQLITE_NULL
+            ? nil
+            : Int(sqlite3_column_int64(statement, 5))
+        let signal = sqlite3_column_type(statement, 6) == SQLITE_NULL
+            ? nil
+            : Int(sqlite3_column_int64(statement, 6))
+        let spawnError = sqlite3_column_text(statement, 7).map { String(cString: $0) }
+        let output = sqlite3_column_text(statement, 9).map { String(cString: $0) } ?? ""
+        let triggerText = sqlite3_column_text(statement, 11).map { String(cString: $0) } ?? "scheduled"
+        return CronRun(
+            id: String(cString: id),
+            scriptID: String(cString: scriptID),
+            scriptName: String(cString: scriptName),
+            startedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 3)),
+            finishedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 4)),
+            exitCode: exitCode,
+            signal: signal,
+            spawnError: spawnError,
+            status: CronRunStatus(rawValue: String(cString: statusText)) ?? .failed,
+            output: output,
+            truncated: sqlite3_column_int(statement, 10) != 0,
+            trigger: CronRunTrigger(rawValue: triggerText) ?? .scheduled
+        )
+    }
+
+    private func decodeCronState(_ statement: OpaquePointer?) -> CronState? {
+        guard let id = sqlite3_column_text(statement, 0) else { return nil }
+        let schedule = sqlite3_column_text(statement, 2).map { String(cString: $0) }
+        return CronState(
+            scriptID: String(cString: id),
+            lastSlot: Date(timeIntervalSince1970: sqlite3_column_double(statement, 1)),
+            schedule: schedule,
+            enabled: sqlite3_column_int(statement, 3) != 0,
+            updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 4))
+        )
+    }
+
+    public func cronStates() throws -> [String: CronState] {
+        let statement = try prepare(
+            "SELECT script_id, last_slot, schedule, enabled, updated_at FROM cron_state;"
+        )
+        defer { sqlite3_finalize(statement) }
+        var states: [String: CronState] = [:]
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if let state = decodeCronState(statement) {
+                states[state.scriptID] = state
+            }
+        }
+        return states
+    }
+
+    public func cronState(scriptID: String) throws -> CronState? {
+        let statement = try prepare(
+            "SELECT script_id, last_slot, schedule, enabled, updated_at FROM cron_state WHERE script_id = ?;"
+        )
+        defer { sqlite3_finalize(statement) }
+        bind(statement, 1, scriptID)
+        guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+        return decodeCronState(statement)
+    }
+
+    public func setCronLastSlot(
+        scriptID: String,
+        slot: Date,
+        schedule: String? = nil,
+        enabled: Bool = true,
+        at date: Date = Date()
+    ) throws {
+        let statement = try prepare("""
+        INSERT INTO cron_state (script_id, last_slot, schedule, enabled, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(script_id) DO UPDATE SET
+            last_slot = excluded.last_slot,
+            schedule = excluded.schedule,
+            enabled = excluded.enabled,
+            updated_at = excluded.updated_at;
+        """)
+        defer { sqlite3_finalize(statement) }
+        bind(statement, 1, scriptID)
+        sqlite3_bind_double(statement, 2, slot.timeIntervalSince1970)
+        bind(statement, 3, schedule)
+        sqlite3_bind_int(statement, 4, enabled ? 1 : 0)
+        sqlite3_bind_double(statement, 5, date.timeIntervalSince1970)
+        try step(statement)
+    }
+
+    /// Drops state rows whose script was removed from cron.toml.
+    public func pruneCronState(keeping scriptIDs: Set<String>) throws {
+        try transaction {
+            let existing = try stringValues("SELECT script_id FROM cron_state;")
+            for id in existing where !scriptIDs.contains(id) {
+                let statement = try prepare("DELETE FROM cron_state WHERE script_id = ?;")
+                defer { sqlite3_finalize(statement) }
+                bind(statement, 1, id)
+                try step(statement)
+            }
+        }
+    }
+
     // MARK: - Pins
 
     @discardableResult
@@ -1879,6 +2121,57 @@ public actor PaletteStore {
             bind(statement, 1, key)
             try step(statement)
         }
+    }
+
+    // MARK: - Auto wallpaper rotation
+
+    /// The persisted rotation for one folder, or nil before the first apply.
+    public func wallpaperRotation(directory: String) throws -> AutoWallpaperState? {
+        let statement = try prepare("""
+        SELECT mode, seed, files, current_index, next_due FROM wallpaper_rotation
+        WHERE directory = ? LIMIT 1;
+        """)
+        defer { sqlite3_finalize(statement) }
+        bind(statement, 1, directory)
+        guard sqlite3_step(statement) == SQLITE_ROW,
+              let modeText = sqlite3_column_text(statement, 0),
+              let filesText = sqlite3_column_text(statement, 2) else { return nil }
+        let decoded = (try? JSONDecoder().decode(
+            [String].self,
+            from: Data(String(cString: filesText).utf8)
+        )) ?? []
+        return AutoWallpaperState(
+            directory: directory,
+            mode: AutoWallpaperOrder(rawValue: String(cString: modeText)) ?? .sequential,
+            seed: sqlite3_column_int64(statement, 1),
+            files: decoded,
+            currentIndex: Int(sqlite3_column_int64(statement, 3)),
+            nextDue: Date(timeIntervalSince1970: sqlite3_column_double(statement, 4))
+        )
+    }
+
+    public func saveWallpaperRotation(_ state: AutoWallpaperState) throws {
+        let files = try JSONEncoder().encode(state.files)
+        let filesText = String(decoding: files, as: UTF8.self)
+        let statement = try prepare("""
+        INSERT INTO wallpaper_rotation
+            (directory, mode, seed, files, current_index, next_due)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(directory) DO UPDATE SET
+            mode = excluded.mode,
+            seed = excluded.seed,
+            files = excluded.files,
+            current_index = excluded.current_index,
+            next_due = excluded.next_due;
+        """)
+        defer { sqlite3_finalize(statement) }
+        bind(statement, 1, state.directory)
+        bind(statement, 2, state.mode.rawValue)
+        sqlite3_bind_int64(statement, 3, state.seed)
+        bind(statement, 4, filesText)
+        sqlite3_bind_int64(statement, 5, Int64(state.currentIndex))
+        sqlite3_bind_double(statement, 6, state.nextDue.timeIntervalSince1970)
+        try step(statement)
     }
 
     /// Keeps the newest `maxEntries` unpinned rows of one kind. Kinds are

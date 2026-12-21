@@ -1,14 +1,14 @@
 # Provider and plugin platform — design RFC
 
-- Status: proposed
-- Date: 2026-11-29
+- Status: shipped (v3.0.0; milestones 1–6 implemented)
+- Date: 2026-11-29 (design), implemented 2026-12-21
 - Decisions: [0011](openspec/decisions/0011-plugin-transport-jsonrpc.md), [0012](openspec/decisions/0012-capabilities-over-tools.md)
 - Change: [provider-plugin-api](openspec/changes/provider-plugin-api/proposal.md)
 - Current tree: [ARCHITECTURE.md](ARCHITECTURE.md), provider protocol today: [PROVIDERS.md](PROVIDERS.md)
 
-This document is the target design, not a description of the shipped build. It
-supersedes the provider half of `ARCHITECTURE.md` once the migration lands; the
-rest of that file (stack, storage, clipboard, packaging) still applies.
+This document is the design of the shipped v3.0.0 plugin platform. It
+supersedes the provider half of `ARCHITECTURE.md`; the rest of that file
+(stack, storage, clipboard, packaging) still applies.
 
 ## 1. Goals
 
@@ -112,7 +112,7 @@ Newline-delimited JSON-RPC 2.0 over stdio, one request or response per line.
 // host → plugin (request, id "h1")
 {"jsonrpc":"2.0","id":"h1","method":"initialize","params":{
   "protocol":1,
-  "host":{"version":"2.21.0"},
+  "host":{"version":"3.0.0"},
   "granted":["clipboard","notify","secret.op_token"],
   "capabilities":["passwords"],
   "triggers":[{"trigger":"pw","capability":"passwords"}],
@@ -135,9 +135,13 @@ silent downgrade and no "best effort" parse.
 | `action` | notification | `id`, `state` (`running`/`done`/`failed`), `message?` | — |
 | `notify` | request | `level` (`info`/`warning`/`error`), `message` | `{}` |
 | `log` | notification | `level`, `message` | — |
+| `changed` | notification | `capability?` | — (background rows changed; the host re-runs a bound query) |
 | `readClipboard` | request | `kind` (`text`/`image`), `concealedOk?` | `{text?, base64?, concealed}` |
 | `writeClipboard` | request | `text` or `base64`, `concealed?`, `clearAfterMs?` | `{}` |
 | `openTerminal` | request | `command` (argv), `cwd?`, `title?` | `{ok}` |
+| `openPath` | request | `path` | `{ok}` (requires `files.read`) |
+| `revealPath` | request | `path` | `{ok}` (requires `files.read`) |
+| `capture` | request | `op` (`state`/`begin`/`stop`/`recognize`), `mode?`, `annotate?`, `openLink?` | state object, `{ok, path?}`, or `{message?}` (begin/stop/recognize require `notify`; capture UI stays in the kernel) |
 | `prompt` | request | `kind` (`text`/`secure_text`/`confirm`), `title`, `placeholder?`, `validation?` | `{value, cancelled}` |
 | `theme` | request | `op` (`current`/`list`) | `{id?, themes?}` |
 | `confirm` | request | `title`, `message?`, `confirmTitle?`, `destructive?` | `{confirmed}` |
@@ -163,7 +167,7 @@ action and the kernel runs it as a user action. `theme` reads are free.
 | `search` | request | `id`, `query`, `hints{trigger,capability,prefix,bound}`, `limit`, `fields?` | `{items[]?, partial?}` |
 | `invoke` | request | `id`, `action{id,kind,value}`, `item{id,title,subtitle,payload?}` | `{ok, message?}` |
 | `cancel` | notification | `id` | — |
-| `reload` | request | `reason` (`settings`/`config`/`manual`) | `{ok}` |
+| `reload` | request | `reason` (`settings`/`config`/`manual`), `settings?` | `{ok}` |
 
 Capability operations are host → plugin requests named `<capability>.<op>`, e.g.
 `passwords.list`. They are documented per capability in §4.
@@ -292,52 +296,103 @@ not learn git.
 
 ### 4.3 Clipboard
 
-Host-implemented in v1, plugin-compatible later. Kernel ops: `list`,
-`search`, `get`, `pin`, `delete`, `clear`, `transform`. Row shape adds `kind`
+Kernel-implemented in 3.0.0 (Shipped); plugin-compatible later. Kernel ops:
+`list`, `search`, `get`, `pin`, `delete`, `clear`, `transform`; socket exposes
+`clipboard.read`/`clipboard.write`. Row shape adds `kind`
 (`text`/`image`/`files`), `hash`, `pinned`, `created`. The kernel keeps polling
-the pasteboard and writing history; a plugin that claims `clipboard` replaces
-only the query side, so a broken clipboard plugin cannot stop history.
+the pasteboard and writing history; `/clip` is a kernel-owned generic trigger
+and no plugin implements this capability in 3.0.0.
 
 ### 4.4 AppIndex
 
-Host-implemented in v1, plugin-compatible later. Kernel ops: `list`, `search`,
-`launch`, `reveal`, `icon`. Row shape adds `bundleID`, `path`. The bundled scan
-stays in the kernel so hotkey-to-first-row latency does not depend on a child
-process.
+Kernel-implemented in 3.0.0 (Shipped); plugin-compatible later. Kernel ops:
+`list`, `search`, `launch`, `reveal`, `icon`. Row shape adds `bundleID`,
+`path`. The bundled scan stays in the kernel so hotkey-to-first-row latency does
+not depend on a child process; `/apps` is a kernel-owned generic trigger.
 
 ### 4.5 Files, Snippets, Capture, Theme
 
-| Capability | Ops | Row extras |
-|---|---|---|
-| `files` | `search`, `open`, `reveal`, `roots` | `path`, `isDirectory`, `size`, `modified` |
-| `snippets` | `list`, `expand`, `save` | `body`, `language`, `placeholders[]` |
-| `capture` | `begin`, `stop`, `list`, `open` | `kind` (`screenshot`/`recording`), `path`, `durationMs` |
-| `theme` | `current`, `list` | `palette[]`, `appearance` (`dark`/`light`) |
+| Capability | Ops | Row extras | 3.0.0 bundled implementation |
+|---|---|---|---|
+| `files` | `search`, `open`, `reveal`, `roots` | `path`, `isDirectory`, `size`, `modified` | `neo`/`neof` share `FilesPlugin`/`FilesPluginCore` |
+| `snippets` | `list`, `expand`, `save` | `body`, `language`, `placeholders[]` | `snip` (`SnippetsPlugin`) |
+| `capture` | `begin`, `stop`, `list`, `open` | `kind` (`screenshot`/`recording`), `path`, `durationMs` | `shot`/`rec` share `CapturePlugin`/`CapturePluginCore` |
+| `theme` | `current`, `list` | `palette[]`, `appearance` (`dark`/`light`) | `theme` (`ThemePlugin`); applying is the kernel `theme.apply` action |
 
 `files` absorbs today's declarative paths engine: the fd/fzf walk becomes the
 first-party plugin, and `[scopes.*]` stays kernel config passed through
-`initialize`.
+`initialize`/`reload` settings. The bundled `neo` (`edit`) and `neof` (`editf`)
+plugins share one executable and select `kind`/settings per manifest.
+
+Capture keeps its UI and platform work in the kernel: the capture plugins only
+render screenshot/recording rows and ask the host through `capture.begin`,
+`capture.stop`, `capture.list` and `capture.open` plus search/invoke. Screen
+Recording permission, the display chooser, annotator, recording options bar,
+control bar, boundary overlay and OCR stay kernel-owned. `/shots` (capture
+gallery with async previews) and `/ocr` remain kernel providers; `/shot` and
+`/rec` are the capture plugins' triggers.
+
+### 4.6 Generic triggers and selection
+
+Each capability has one kernel-owned generic trigger. The 3.0.0 routing is:
+
+| Capability | Generic trigger | 3.0.0 effective implementation |
+|---|---|---|
+| `passwords` | `pw` | selected/bundled plugin (`bitwarden` by default) |
+| `codehost` | `code` | selected/bundled plugin (`github` by default) |
+| `clipboard` | `clip` | kernel clipboard provider (always) |
+| `appindex` | `apps` | kernel app provider (always) |
+| `files` | `files` | selected/bundled plugin (`neo`/`neof`) |
+| `snippets` | `snip` | selected/bundled plugin (`snip`) |
+| `capture` | `cap` | selected/bundled plugin (`shot`/`rec`; id tie-break picks `rec`) |
+| `theme` | `theme` | selected/bundled plugin (`theme`) |
+
+`[capabilities] <capability> = "<plugin-id>"` selects the implementation. The
+selected plugin must be installed, valid, enabled, not pin-refused and declare
+the capability; otherwise Palette falls back to the next eligible implementation
+(§6 precedence) and shows a row naming the disabled or missing plugin and the
+fallback, plus a diagnostic. With no eligible plugin and no kernel fallback,
+the generic trigger returns one row naming the capability and how to install or
+select one instead of an empty list. Plugin-specific triggers keep working
+alongside the generic trigger, and switching the selection changes only where
+the generic trigger routes. `/clip` and `/apps` always serve the kernel
+providers.
 
 ## 5. Manifest
 
-`plugin.toml` is canonical and the only manifest format — one config language across Palette.
+`plugin.toml` is canonical and the only plugin manifest format — one config language across Palette.
 
-```json
-{
-  "id": "sh.1password",
-  "name": "1Password",
-  "version": "1.2.0",
-  "protocol": 1,
-  "entry": ["./bin/onepassword-palette", "--stdio"],
-  "capabilities": ["passwords"],
-  "triggers": [{"trigger": "pw", "capability": "passwords"}],
-  "permissions": ["clipboard", "notify", "secret.op_token"],
-  "requires": {"platform": "macos>=14", "tool": ["op"]},
-  "settings": {
-    "type": "object",
-    "properties": {"vault": {"type": "string", "default": "Personal"}}
-  }
-}
+```toml
+id = "sh.1password"
+name = "1Password"
+version = "1.2.0"
+protocol = 1
+entry = ["./bin/onepassword-palette", "--stdio"]
+capabilities = ["passwords"]
+permissions = ["clipboard", "notify", "secret.op_token"]
+priority = 30
+group_order = 30
+
+[[triggers]]
+trigger = "pw"
+capability = "passwords"
+label = "1Password"
+short_name = "1Password"
+icon = "key.fill"
+
+[env]
+OP_SERVICE_ACCOUNT_TOKEN = "secret.op_token"
+
+[requires]
+platform = "macos>=14"
+tool = ["op"]
+
+[settings]
+type = "object"
+
+[settings.properties.vault]
+type = "string"
+default = "Personal"
 ```
 
 | Field | Rule |
@@ -348,10 +403,13 @@ first-party plugin, and `[scopes.*]` stays kernel config passed through
 | `protocol` | integer; `1` is the only accepted value |
 | `entry` | non-empty argv; first element resolved against the plugin directory; must be executable; no shell |
 | `capabilities` | subset of the kernel's capability names; at least one |
-| `triggers` | `^[a-z0-9][a-z0-9._-]*$`, lowercase, unique within the manifest, at most one per capability, and each must name a declared capability |
+| `triggers` | `^[a-z0-9][a-z0-9._-]*$`, lowercase, unique within the manifest, one or more per capability allowed (the capability's generic trigger stays owned by the kernel), and each must name a declared capability; optional `label`, `short_name`, `icon` for rail metadata |
 | `permissions` | subset of §7; each `secret.<key>` matches `^secret\.[a-z0-9._-]+$` |
 | `requires` | `platform`, `tool[]` (resolved by ToolLocator), `plugin` (`id@range`) |
-| `settings` | flat JSON Schema: `string`, `number`, `boolean`, `enum`; rendered as a Settings form |
+| `settings` | flat JSON Schema: `string`, `integer`, `number`, `boolean`, `enum`; defaults delivered to the plugin through `initialize`/`reload` |
+| `env` | declares env names mapping to declared `secret.<key>` grants; only granted keys reach the environment |
+| `priority` | integer tie-break for triggers (higher wins) |
+| `group_order` | integer rail group order for multi-trigger plugins |
 
 Validation rules beyond the table: an unknown key is a warning, not a failure;
 an unknown capability, permission or protocol is an error; a manifest that fails
@@ -369,13 +427,26 @@ dropping the plugin silently.
 | Grants and secrets | `$XDG_STATE_HOME/palette/plugins.db` (0600) |
 | Socket | `$XDG_STATE_HOME/palette/palette.sock` (0600, dir 0700) |
 
-- **Override by id.** A user plugin with a bundled plugin's id replaces it, as
-  today (`ManifestLoader.load`, `Sources/PaletteRuntime/Manifest.swift:111`).
+- **Override by id.** A user plugin with a bundled plugin's id replaces it.
+- **Bundled plugins.** `Resources/Plugins/` ships `bitwarden` (`passwords`:
+  `bw`, `bwu`, `bwt`, `bwn`, `bwo`), `github` (`codehost`: `gh`, `ghp`,
+  `ghi`, `gha`, `ghn`, `ghr`, `ghb`), `neo`/`neof` (`files`: `edit`/`editf`),
+  `snip` (`snippets`: `snip`), `theme` (`theme`: `theme`) and `shot`/`rec`
+  (`capture`: `shot`/`rec`). `shot` and `rec` share priority 47, so the id
+  tie-break selects `rec` for `/cap`; select `shot` via `[capabilities]` or
+  `[plugins.prefer]`. `clipboard` and `appindex` stay kernel providers, as do
+  `/shots` and `/ocr`.
+- **Capability selection.** `[capabilities] <capability> = "<id>"` picks the
+  implementation the generic trigger routes to. If that plugin is disabled,
+  missing, invalid, pinned out or does not declare the capability, Palette
+  falls back to the next eligible implementation (below) or the built-in
+  provider and shows a row naming the plugin and the reason, plus a diagnostic.
 - **Trigger precedence.** Two different ids claiming one trigger: an explicit
-  `[plugins] prefer = { pw = "sh.1password" }` wins; otherwise higher `priority`,
-  then the lexicographically smaller id. The loser stays installed and callable
-  through `palette action`, and both are listed with a warning. Today the rule is
-  id-only (`Sources/PaletteRuntime/ProviderRegistry.swift:139`).
+  `[plugins] prefer = { pw = "sh.1password" }` wins (keys are matched
+  lowercased; a capability key matches every provider declaring it); otherwise
+  higher `priority`, then the lexicographically smaller id. The loser stays
+  installed and callable through its own triggers or `palette action`, and both
+  are listed with a warning.
 - **Enable/disable.** `[plugins] disabled = ["…"]` in `config.toml`, plus a
   toggle in Settings → Plugins. Disabled means no process, no trigger, no rail
   row, and a disabled capability falls back to the next implementation.
@@ -384,9 +455,11 @@ dropping the plugin silently.
   `version` changed. A new plugin is discovered without a restart.
 - **Version pinning.** `[plugins.pin] "sh.1password" = ">=1.2,<2"`; a manifest
   outside its range is refused with a visible diagnostic.
-- **Install from git (after v1).** `palette plugins install git+https://…` clones
-  into the plugin directory, validates, and prompts for permissions. Nothing
-  else in v1 assumes it exists.
+- **Install from git.** `palette plugins install git+https://… [--ref
+  <branch|tag>] [--force]` shallow-clones, validates, atomically moves the tree
+  into `plugins/<id>/` and refuses an existing id unless `--force`; the app
+  discovers the plugin on its next refresh and asks for its permissions on
+  first use.
 
 ## 7. Permissions and secrets
 
@@ -404,22 +477,26 @@ Declared permissions:
 First run of a plugin shows what it declared, in the plugin's own words plus the
 kernel's plain-English line, and stores the answer per `(plugin id, version)`.
 Allow / Allow once / Deny. A denied permission is not retried on every query; the
-call returns `-32001`, the row explains it, and Settings → Plugins has a button
-to change the answer. No permission is implied by another.
+call returns `-32001`, the row explains it, and Settings → Plugins has Allow and
+Reset buttons to change the answer. No permission is implied by another.
 
 Secrets: the kernel holds per-plugin key/value pairs in `plugins.db` (0600).
 They are never passed in argv. They reach the environment only when the manifest
-maps an env name to a granted key — `"env": {"OP_TOKEN": "secret.op_token"}` —
-and only with that key granted. Plugins that store secrets themselves are not
+maps an env name to a granted key — `[env] OP_TOKEN = "secret.op_token"` — and
+only with that key granted. Plugins that store secrets themselves are not
 prevented, but the documented path is `secret`, so the values are not duplicated
-into dotfiles and shell history.
+into dotfiles and shell history. In 3.0.0 Settings → Plugins shows permissions
+and Allow/Reset but does not edit arbitrary plugin settings or secret values;
+plugins write secrets through `secret.set` after consent (the example plugin
+README shows seeding `api_token` in `plugins.db`).
 
 ## 8. Clients
 
 Unix socket, same NDJSON JSON-RPC. Default
-`$XDG_STATE_HOME/palette/palette.sock`; the app creates it at startup, removes a
-stale socket, and refuses a second instance. Framing and error codes are
-identical to §3.1 and §3.6.
+`$XDG_STATE_HOME/palette/palette.sock` (`~/.local/state/palette/palette.sock`);
+mode 0600 in a 0700 directory. The app creates it at startup, removes a stale
+socket, refuses to replace a non-socket path, and refuses a second server
+instance. Framing and error codes are identical to §3.1 and §3.6.
 
 Client handshake: host → client `initialize` is not used; the client sends
 `initialize` as a request with `{"client":{"name":"palette-cli","version":"1.0"}}`
@@ -435,20 +512,26 @@ and gets `{protocol, version, capabilities[]}`.
 | `theme.current` / `.list` | as §4.5 | as §4.5 |
 | `theme.apply` | `id` | `{ok}` (applies through the kernel's theme engine) |
 
-CLI:
+CLI (packaged at `Palette.app/Contents/Helpers/palette`, built from the
+`PaletteCLI` product):
 
 ```
 palette search "github pr" [--json] [--limit 20] [--trigger ghp]
 palette action "gh:pr:1842" [--action open]
-palette watch            # search updates as JSON lines
+palette watch "github pr"    # search updates as JSON lines until final or Ctrl-C
 palette plugins list|validate|enable|disable [id|path]
-palette mcp              # MCP server on stdio
+palette plugins install git+https://… [--ref <branch|tag>] [--force]
+palette mcp                  # MCP server on stdio
 ```
 
 `palette search` returns the same rows, in the same order, as the panel for the
-same query — it calls the kernel's registry, not a reimplementation. If the app
-is not running the CLI exits 2 with "Palette is not running"; v1 does not
-auto-launch the GUI.
+same query — it calls the kernel's registry, not a reimplementation. `palette
+plugins validate` and `palette plugins install` run locally without the app;
+every other command requires the app, exits 2 with "Palette is not running"
+when it is not running, and never auto-launches the GUI. `plugins
+enable`/`disable` mutate `[plugins] disabled` and take effect without restart.
+Environment overrides `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `PALETTE_HOME`,
+`PALETTE_CONFIG_DIR` and `PALETTE_STATE_DIR` resolve paths in both app and CLI.
 
 MCP tools map onto socket methods with no extra logic:
 
@@ -462,23 +545,22 @@ MCP tools map onto socket methods with no extra logic:
 A plugin and a client can be the same binary: `palette watch` inside a TUI, or a
 plugin that calls `palette action` for rows another plugin produced.
 
-## 9. Migration plan
+## 9. Migration plan (landed in 3.0.0)
 
-Each milestone ships on `main` with the existing UX intact. Membership changes
-only when its gate passes.
+All six milestones shipped together in v3.0.0 with the existing UX kept intact.
 
-| # | Milestone | Acceptance gate |
+| # | Milestone | Status and acceptance gate |
 |---|---|---|
-| 1 | **Protocol and plugin host.** JSON-RPC 2.0 codec, handshake, host bridge methods, permissions, discovery under `plugins/`, `palette plugins validate`, streaming rows. `provider.toml` command providers keep working through a translation shim. | `swift test` green with the existing 843 tests, the `Resources/Examples/hello` provider answers through the new codec, and every prefix, rail row, and badge in the app is unchanged. |
-| 2 | **Bitwarden extracted.** The bundled Bitwarden provider becomes a first-party plugin implementing `passwords`, shipped in `Resources/Plugins/`, with `/bw`, `/bwu`, `/bwt`, `/bwn`, `/bwo` declared as its triggers. | All five triggers return the same rows as 2.20.1; unlock, TOTP, copy, paste, 30 s clear and the login/install rows verified by hand; tests green; no Bitwarden code left in `Sources/PaletteProviders`. |
-| 3 | **1Password, third-party.** An external repository implements `passwords` on the public API only, installed by copying a directory. | Installed from a clean `~/.config/palette/plugins/` with no repo change; `/pw` lists and copies; every secret goes through `secret`; the consent sheet shows `clipboard`, `notify`, `secret.*`; denied permission is visible, not silent. |
-| 4 | **Capability registry.** `[capabilities]` selection, generic triggers, fallback when the chosen implementation is disabled or missing, Settings → Plugins picker. | With both password plugins installed, switching the implementation changes `/pw` without touching config by hand; disabling the chosen one falls back with a row that names the reason; two plugins on one trigger follow §6 precedence. |
-| 5 | **The rest of the built-ins.** `codehost` (GitHub family), `files` (paths engine), `snippets`, `capture`, `theme` move to plugins; `clipboard` and `appindex` stay host-implemented behind the same API. | Each capability has a first-party plugin and a conformance test; the kernel no longer links the provider code it replaced; the rail groups and closed-trigger behaviour are unchanged. |
-| 6 | **CLI and MCP.** `palette` executable, socket server, `search`/`action`/`watch`/`plugins`, MCP server. | `palette search` matches the panel for the same query including order; `palette action` runs a real copy and a real open; `palette_search`/`palette_action`/`palette_clipboard`/`palette_theme` work from an MCP client; the GUI is unaffected when the socket is unused. |
+| 1 | **Protocol and plugin host.** JSON-RPC 2.0 codec, handshake, host bridge methods, permissions, discovery under `plugins/`, `palette plugins validate`, streaming rows. `provider.toml` command providers keep working through a translation shim. | Landed: `swift test` green, the `Resources/Examples/hello` provider answers through the shim, and every existing prefix, rail row and badge is unchanged. |
+| 2 | **Bitwarden extracted.** The bundled Bitwarden provider becomes a first-party plugin implementing `passwords`, shipped in `Resources/Plugins/`, with `/bw`, `/bwu`, `/bwt`, `/bwn`, `/bwo` declared as its triggers. | Landed: all five triggers keep their rows and actions; unlock, TOTP, copy, paste, 30 s clear and login/install rows verified; no Bitwarden code left in `Sources/PaletteProviders`. |
+| 3 | **1Password, third-party.** An external repository implements `passwords` on the public API only, installed by copying a directory. | Landed as `Resources/Examples/plugins/sh.1password`: clean-directory install, `/pw`, capability ops, consent denial and host `secret` verified with a fake `op`. |
+| 4 | **Capability registry.** `[capabilities]` selection, generic triggers, fallback when the chosen implementation is disabled or missing, Settings → Plugins picker. | Landed: switching password implementations changes `/pw`; disabling the chosen one falls back with a reason row; trigger collision precedence is explicit. |
+| 5 | **The rest of the built-ins.** `codehost` (GitHub family), `files` (paths engine), `snippets`, `capture`, `theme` move to plugins; `clipboard` and `appindex` stay host-implemented behind the same API. | Landed: bundled `github`, `neo`/`neof`, `snip`, `shot`/`rec`, `theme` plugins and capability ops; capture UI/TCC/OCR and `/shots`/`/ocr` stay kernel; conformance/integration tests cover each. |
+| 6 | **CLI and MCP.** `palette` executable helper, socket server, `search`/`action`/`watch`/`plugins`, MCP server. | Landed: helper packaged at `Palette.app/Contents/Helpers/palette`, socket/CLI/MCP wired in `PaletteCore`/`PaletteApp`, `PaletteSocketTests`/`PaletteCLITests`/`PaletteMCPTests` green. |
 
-Rollback is per milestone: each one is additive until its gate, and milestones 2
-and 5 keep the old provider compiled until the plugin is verified on `main`.
-There is no data migration; frecency survives because item ids stay
+The legacy `provider.toml` command shim remains for existing command providers;
+`engine = "paths"` manifests are rejected with a migration diagnostic. There is
+no data migration; frecency survives because item ids stay
 `<plugin-id>:<item-id>`.
 
 ## 10. Non-goals for v1
@@ -487,25 +569,36 @@ There is no data migration; frecency survives because item ids stay
   so in the install copy; do not pretend otherwise.
 - **Remote plugins over the network.** No HTTP transport, no plugin server, no
   multi-machine search.
-- **Plugin marketplace UI.** Discovery is a directory, a git URL later, and a
-  README.
+- **Plugin marketplace UI.** Discovery is a directory, a git URL and a README.
 - **Signing and notarisation of plugins.** Ad-hoc signing already prevents a
   meaningful chain; content hashes and trust prompts stay on the roadmap.
 
-## 11. Gaps in the current tree (2.20.1)
+## 11. Implementation notes (v3.0.0)
 
-What the proposed contracts need that the code cannot do yet. Line numbers as of
-this RFC; none of these is a protocol flaw, they are the kernel work in
-milestone 1.
+What shipped relative to the original RFC, and current known limits:
 
-| Need | Today | Change |
-|---|---|---|
-| Streamed rows reach the list | `search` returns a finished array (`Sources/PaletteCore/Models.swift:364`), partial results are accumulated until `done` (`Sources/PaletteRuntime/ExternalProvider.swift:270`) | Provider protocol gains a partial-results channel; the registry already publishes on the main actor |
-| Clipboard, terminal, theme, confirm, secret for plugins | `HostBridge` exposes prompt, notify, copy, progress only (`Sources/PaletteCore/Models.swift:430`) | Extend the host protocol and the proxy (`Sources/PaletteApp/AppDelegate.swift:11`) |
-| Action outcome | `activate` is fire-and-forget (`Sources/PaletteRuntime/ExternalProvider.swift:100`, `ProviderRegistry.swift:283`) | `invoke` request/response plus `action` notifications |
-| Permissions and consent | No manifest field, no gate (`Sources/PaletteRuntime/Manifest.swift:35`) | Manifest field, store, prompt, enforcement |
-| Two triggers per capability, capability mapping | One `trigger` string per provider (`Manifest.swift:38`), validated as a bare word (`Manifest.swift:173`) | Capability-scoped triggers and a trigger → capability table |
-| Manifest schema | TOML only, no version/permissions fields (`Manifest.swift:138`, `:155`) | Versioned `plugin.toml` schema with capabilities, triggers and permissions |
-| Socket, CLI, MCP | One executable target (`Package.swift:7`); no socket code in `Sources` | New client target plus a listener in the kernel |
-| Trigger collision policy | Lexicographically smaller provider id wins (`ProviderRegistry.swift:139`) | Explicit preference, then priority, then id |
-| Plugin directory | `~/.config/palette/providers` (`Sources/PaletteCore/Config.swift:669`) | `plugins/` added beside it; `providers/` keeps working until the TOML shim is deleted |
+- **Manifest.** `plugin.toml` is the only plugin manifest format (no
+  `plugin.json`/`manifest.yaml`). Triggers allow one or more per capability
+  with optional `label`/`short_name`/`icon`; `priority` and `group_order` are
+  top-level fields; `[env]` maps env names to granted `secret.<key>` values.
+- **Capabilities.** `passwords`, `codehost`, `files`, `snippets`, `capture`
+  and `theme` are implemented by bundled Swift plugins; `clipboard` and
+  `appindex` remain kernel providers behind the same API. Capture plugins only
+  render rows and call `capture.begin`/`stop`/`list`/`open`; capture UI, TCC,
+  display chooser, annotator, recording bars/boundary and OCR stay in the
+  kernel, and `/shots` and `/ocr` remain kernel providers.
+- **Host services.** `openPath`, `revealPath`, `changed` notifications and the
+  `capture` host service were added to the RFC's §3.3 table; `reload` also
+  carries updated settings so plugins reconfigure without restart.
+- **Clients.** `palette` is the `PaletteCLI` product packaged at
+  `Palette.app/Contents/Helpers/palette`; the socket is 0600 in a 0700 state
+  directory; `palette plugins install` and `validate` run locally; every other
+  client command requires the running app and exits 2 otherwise.
+- **Settings.** Settings has 23 panes including Plugins (capability pickers,
+  enable/disable toggles, Allow/Reset permissions, diagnostics), Linkwarden and
+  Scheduled scripts. Plugin settings schema defaults and kernel settings are
+  sent to plugins, but Settings → Plugins does not yet render arbitrary plugin
+  settings or edit secret values; secrets are written by plugins through the
+  `secret` service.
+- **Not yet.** Plugin signing/content hashes, a marketplace UI, remote
+  transport, a WASM sandbox and a secret editor UI remain future work.

@@ -7,6 +7,7 @@ import ServiceManagement
 import SwiftUI
 import PaletteCore
 import PalettePlatform
+import PaletteRuntime
 
 struct ProviderSettingsInfo: Identifiable, Equatable {
     var id: String
@@ -25,6 +26,30 @@ private struct ProviderAliasEntry: Identifiable, Equatable {
     var id = UUID()
     var word: String
     var enabled: Bool
+}
+
+private enum AutoWallpaperIntervalUnit: String, CaseIterable {
+    case minutes
+    case hours
+
+    var title: String {
+        switch self {
+        case .minutes: return "Minutes"
+        case .hours: return "Hours"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .minutes: return "min"
+        case .hours: return "h"
+        }
+    }
+}
+
+private enum AutoWallpaperIntervalChoice: Hashable {
+    case preset(Int)
+    case custom
 }
 
 enum SettingsTab: Int, CaseIterable, Identifiable {
@@ -50,6 +75,9 @@ enum SettingsTab: Int, CaseIterable, Identifiable {
     case configFiles
     case diagnostics
     case theming
+    case plugins
+    case linkwarden
+    case scheduledScripts
 
     var id: Int { rawValue }
     var title: String {
@@ -74,6 +102,9 @@ enum SettingsTab: Int, CaseIterable, Identifiable {
         case .configFiles: return "Config Files"
         case .diagnostics: return "Diagnostics"
         case .theming: return "Theming"
+        case .plugins: return "Plugins"
+        case .linkwarden: return "Linkwarden"
+        case .scheduledScripts: return "Scheduled scripts"
         }
     }
     var icon: String {
@@ -98,6 +129,9 @@ enum SettingsTab: Int, CaseIterable, Identifiable {
         case .configFiles: return "doc.text.fill"
         case .diagnostics: return "stethoscope"
         case .theming: return "paintbrush.pointed.fill"
+        case .plugins: return "puzzlepiece.extension.fill"
+        case .linkwarden: return "bookmark"
+        case .scheduledScripts: return "calendar.badge.clock"
         }
     }
     /// Fixed tile colours like System Settings, deliberately not read from the
@@ -124,6 +158,9 @@ enum SettingsTab: Int, CaseIterable, Identifiable {
         case .configFiles: return Color(red: 0.36, green: 0.42, blue: 0.50)
         case .diagnostics: return Color(red: 0.20, green: 0.62, blue: 0.52)
         case .theming: return Color(red: 0.80, green: 0.36, blue: 0.22)
+        case .plugins: return Color(red: 0.45, green: 0.35, blue: 0.72)
+        case .linkwarden: return Color(red: 0.10, green: 0.52, blue: 0.70)
+        case .scheduledScripts: return Color(red: 0.46, green: 0.36, blue: 0.78)
         }
     }
 }
@@ -138,12 +175,12 @@ private extension SettingsTab {
     static let sidebarGroups: [SettingsTabGroup] = [
         SettingsTabGroup(title: "Basics", tabs: [.general, .launcher, .appearance, .shortcuts]),
         SettingsTabGroup(title: "Features", tabs: [
-            .search, .ask, .terminal, .bookmarks, .cheatsheets, .webApps,
-            .screenshots, .afterCapture, .recordings, .captures,
+            .search, .ask, .linkwarden, .terminal, .bookmarks, .cheatsheets, .webApps,
+            .screenshots, .afterCapture, .recordings, .captures, .scheduledScripts,
         ]),
         SettingsTabGroup(title: "Theming", tabs: [.theming]),
         SettingsTabGroup(title: "Advanced", tabs: [.providerFiles, .configFiles, .diagnostics]),
-        SettingsTabGroup(title: "System", tabs: [.about, .providers]),
+        SettingsTabGroup(title: "System", tabs: [.about, .providers, .plugins]),
     ]
 }
 
@@ -288,6 +325,10 @@ struct SettingsView: View {
     @State private var askKeyInput = ""
     @State private var askKeyStored: Bool
     @State private var askKeyMessage: String?
+    @State private var linkwardenTokenInput = ""
+    @State private var linkwardenTokenStored: Bool
+    @State private var linkwardenTokenMessage: String?
+    @State private var clearLinkwardenTokenPending = false
     @State private var providerOrder: [String]
     @State private var providerAliasesDraft: [String: [ProviderAliasEntry]]
     @State private var newAlias: [String: String]
@@ -298,6 +339,13 @@ struct SettingsView: View {
     @State private var bookmarksError: String?
     @State private var bookmarksDirty = false
     @State private var bookmarksSaveError: String?
+    @State private var cronScripts: [CronScript]
+    @State private var cronParseError: String?
+    @State private var cronDirty = false
+    @State private var cronSaveError: String?
+    @State private var cronPendingDeleteID: String?
+    @State private var cronLatestRuns: [String: CronRun] = [:]
+    @State private var cronShellChoices: [String] = []
     @State private var bindingRowIDs: [UUID]
     /// Typed binding values stay here until commit (Return or focus loss), so
     /// quitting mid-typing never registers a truncated shell command.
@@ -312,6 +360,7 @@ struct SettingsView: View {
     @State private var wallpaperVariants: [WallpaperVariant: PalettePalette] = [:]
     @State private var wallpaperApplyMessage: String?
     @State private var wallpaperApplyFailed = false
+    @State private var autoWallpaperIntervalUnit: AutoWallpaperIntervalUnit = .minutes
     @State private var copiedInclude: String?
     @State private var copiedAdvice: String?
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
@@ -332,6 +381,7 @@ struct SettingsView: View {
     @State private var microphones: [(id: String, name: String)] = []
     @State private var captureDisplays: [CaptureDisplay] = []
     @State private var fontFamilies: [String] = []
+    @State private var pluginPermissionMessage: [String: String] = [:]
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -342,6 +392,8 @@ struct SettingsView: View {
     private let providers: [ProviderSettingsInfo]
     private let commands: [CatalogCommand]
     private let diagnostics: [String]
+    private let plugins: [PluginInfo]
+    private let pluginDiagnostics: [String]
     private let initialWebAppBrowser: String
     private let onApply: (PaletteConfig) -> String?
     private let onOpen: (URL) -> Void
@@ -350,6 +402,12 @@ struct SettingsView: View {
     private let onExportBackup: () -> Void
     /// Clears the learned-ranking rows; returns an error message on failure.
     private let onForgetLearned: () async -> String?
+    /// Called after cron.toml is written so the scheduler reloads immediately.
+    private let onCronChanged: () -> Void
+    /// Reads the newest saved run for a scheduled script.
+    private let onLoadCronRun: @MainActor (String) async -> CronRun?
+    /// Allows or resets a plugin's permission decisions; returns an error message.
+    private let onPluginPermissions: ((String, String, [String], Bool) async -> String?)?
 
     private let contentWidth: CGFloat = 640
     private let providerTabWidth: CGFloat = 26
@@ -368,19 +426,25 @@ struct SettingsView: View {
         providers: [ProviderSettingsInfo],
         commands: [CatalogCommand],
         diagnostics: [String],
+        plugins: [PluginInfo] = [],
+        pluginDiagnostics: [String] = [],
         updates: UpdateService,
         onApply: @escaping (PaletteConfig) -> String?,
         onOpen: @escaping (URL) -> Void,
         onThemeCards: @escaping () -> Void,
         onOpenThemedZellij: @escaping () -> Void,
         onExportBackup: @escaping () -> Void,
-        onForgetLearned: @escaping () async -> String?
+        onForgetLearned: @escaping () async -> String?,
+        onCronChanged: @escaping () -> Void = {},
+        onLoadCronRun: @escaping @MainActor (String) async -> CronRun? = { _ in nil },
+        onPluginPermissions: ((String, String, [String], Bool) async -> String?)? = nil
     ) {
         _config = State(initialValue: config)
         _savedConfig = State(initialValue: config)
         _engines = State(initialValue: config.webSearchEngines)
         _accessibilityTrusted = State(initialValue: accessibilityTrusted)
         _askKeyStored = State(initialValue: AskKeychain.hasStoredKey(for: config.ask.endpoint))
+        _linkwardenTokenStored = State(initialValue: LinkwardenTokenStore.hasStoredToken())
         do {
             _bookmarks = State(initialValue: try BookmarkStore.load(from: PalettePaths.resolve().bookmarksFile))
         } catch {
@@ -389,6 +453,10 @@ struct SettingsView: View {
             _bookmarks = State(initialValue: [])
             _bookmarksError = State(initialValue: error.localizedDescription)
         }
+        let cronResult = CronConfigLoader.load(from: PalettePaths.resolve().cronFile)
+        _cronScripts = State(initialValue: cronResult.config.scripts)
+        _cronParseError = State(initialValue: cronResult.parseError)
+        _cronShellChoices = State(initialValue: CronShellDiscovery.discover())
         _bindingRowIDs = State(initialValue: config.bindings.map { _ in UUID() })
         let order = config.providerOrder.isEmpty ? providers.map(\.id) : config.providerOrder
         let ordered = order.filter { id in providers.contains { $0.id == id } }
@@ -432,6 +500,8 @@ struct SettingsView: View {
         self.providers = providers
         self.commands = commands
         self.diagnostics = diagnostics
+        self.plugins = plugins
+        self.pluginDiagnostics = pluginDiagnostics
         self.initialWebAppBrowser = config.webAppBrowser
         self.onApply = onApply
         self.onOpen = onOpen
@@ -439,6 +509,9 @@ struct SettingsView: View {
         self.onOpenThemedZellij = onOpenThemedZellij
         self.onExportBackup = onExportBackup
         self.onForgetLearned = onForgetLearned
+        self.onCronChanged = onCronChanged
+        self.onLoadCronRun = onLoadCronRun
+        self.onPluginPermissions = onPluginPermissions
         _theming = ObservedObject(wrappedValue: theming)
     }
 
@@ -483,6 +556,24 @@ struct SettingsView: View {
             } message: {
                 Text("Every template returns to Palette's built-in content. Your palette colours are unaffected, and generated files are refreshed on the next Apply.")
             }
+            .alert(
+                "Delete scheduled script?",
+                isPresented: Binding(
+                    get: { cronPendingDeleteID != nil },
+                    set: { if !$0 { cronPendingDeleteID = nil } }
+                )
+            ) {
+                Button("Delete", role: .destructive) {
+                    if let id = cronPendingDeleteID {
+                        cronScripts.removeAll { $0.id == id }
+                        cronLatestRuns.removeValue(forKey: id)
+                    }
+                    cronPendingDeleteID = nil
+                }
+                Button("Cancel", role: .cancel) { cronPendingDeleteID = nil }
+            } message: {
+                Text("This removes the script from cron.toml and deletes its saved runs.")
+            }
             .alert("Forget learned ranking?", isPresented: $forgetLearnedPending) {
                 Button("Forget", role: .destructive) { forgetLearned() }
                 Button("Cancel", role: .cancel) {}
@@ -504,6 +595,21 @@ struct SettingsView: View {
             } message: {
                 Text("The key is deleted from the encrypted local key file. This cannot be undone.")
             }
+            .confirmationDialog(
+                "Clear the saved Linkwarden API token?",
+                isPresented: $clearLinkwardenTokenPending,
+                titleVisibility: .visible
+            ) {
+                Button("Clear token", role: .destructive) {
+                    LinkwardenTokenStore.delete()
+                    linkwardenTokenStored = false
+                    linkwardenTokenInput = ""
+                    linkwardenTokenMessage = "Token removed."
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("The token is deleted from the encrypted local secret file. This cannot be undone.")
+            }
     }
 
     private var observedView: some View {
@@ -512,6 +618,10 @@ struct SettingsView: View {
             .onChange(of: engines) { _, _ in schedulePersist() }
             .onChange(of: bookmarks) { _, _ in
                 bookmarksDirty = true
+                schedulePersist()
+            }
+            .onChange(of: cronScripts) { _, _ in
+                cronDirty = true
                 schedulePersist()
             }
             .onChange(of: cheatsheetFolders) { _, _ in schedulePersist() }
@@ -1080,6 +1190,9 @@ struct SettingsView: View {
         case .configFiles: configFilesPane
         case .diagnostics: diagnosticsPane
         case .theming: themingPane
+        case .plugins: pluginsPane
+        case .linkwarden: linkwardenPane
+        case .scheduledScripts: scheduledScriptsPane
         }
     }
 
@@ -1147,6 +1260,8 @@ struct SettingsView: View {
             .init(title: "Cheatsheet folders", tab: .cheatsheets, anchor: "cheatsheets-folders", keywords: "cheatsheet reference pdf html markdown text image folder book"),
             .init(title: "Web Apps", tab: .webApps, anchor: "webapps-browser", keywords: "browser helium chrome chromium web app"),
             .init(title: "Web app browser", tab: .webApps, anchor: "webapps-browser", keywords: "browser helium chrome chromium web app"),
+            .init(title: "Scheduled scripts", tab: .scheduledScripts, anchor: "cron-scripts", keywords: "cron schedule scheduled script unattended automation cron.toml shell command enabled keep output"),
+            .init(title: "Scheduled script list", tab: .scheduledScripts, anchor: "cron-script-list", keywords: "cron scripts add delete edit shell cwd keep last run output"),
             .init(title: "Screenshots", tab: .screenshots, anchor: "screenshots-destination", keywords: "screenshot capture delay format save folder"),
             .init(title: "Screenshot destination", tab: .screenshots, anchor: "screenshots-destination", keywords: "screenshot capture delay format save folder"),
             .init(title: "After a capture", tab: .afterCapture, anchor: "search-after-capture", keywords: "cursor clicks shutter thumbnail annotator preview hide palette"),
@@ -1161,13 +1276,18 @@ struct SettingsView: View {
             .init(title: "Provider aliases", tab: .providers, anchor: "providers-default", keywords: "provider alias shortcut"),
             .init(title: "Provider Files", tab: .providerFiles, anchor: "providers-files", keywords: "provider commands.toml folder"),
             .init(title: "Missing tools", tab: .providers, anchor: "providers-missing-tools", keywords: "install brew missing tool devx gh fzf copy command"),
+            .init(title: "Plugins", tab: .plugins, anchor: "plugins-list", keywords: "plugins capabilities capability implementation picker selection fallback prefer disabled enable permissions allow reset manifests incompatible degraded diagnostics"),
             .init(title: "File indexing", tab: .providers, anchor: "providers-indexing", keywords: "home folder index consent fd walk permissions privacy"),
             .init(title: "Config Files", tab: .configFiles, anchor: "config-files", keywords: "config log crash backup export reveal diagnostics"),
             .init(title: "Diagnostics", tab: .diagnostics, anchor: "diagnostics-lines", keywords: "diagnostics startup warnings log"),
             .init(title: "Theming", tab: .theming, anchor: "theming-section", keywords: "theming cross app palette terminal editor export managed files"),
-            .init(title: "Other apps", tab: .theming, anchor: "theming-section", keywords: "other apps palette source theme wallpaper extract desktop picture follow"),
-            .init(title: "Palette source", tab: .theming, anchor: "theming-section", keywords: "palette source theme wallpaper toggle disable override follow extract"),
-            .init(title: "Other apps palette", tab: .theming, anchor: "theming-section", keywords: "palette source theme wallpaper extract desktop picture override"),
+            .init(title: "Other apps", tab: .theming, anchor: "theming-section", keywords: "other apps palette source theme wallpaper extract desktop picture follow auto rotation"),
+            .init(title: "Palette source", tab: .theming, anchor: "theming-section", keywords: "palette source theme wallpaper toggle disable override follow extract auto rotation"),
+            .init(title: "Other apps palette", tab: .theming, anchor: "theming-section", keywords: "palette source theme wallpaper extract desktop picture override auto rotation"),
+            .init(title: "Auto wallpaper", tab: .theming, anchor: "row-Auto wallpaper", keywords: "auto wallpaper rotation slideshow timer rotate shuffle"),
+            .init(title: "Rotation interval", tab: .theming, anchor: "row-Rotation interval", keywords: "auto wallpaper interval timer minutes hours custom rotation"),
+            .init(title: "Rotation order", tab: .theming, anchor: "row-Rotation order", keywords: "auto wallpaper order sequential shuffled shuffle cycle rotation"),
+            .init(title: "Appearance", tab: .theming, anchor: "row-Appearance", keywords: "appearance dark light auto wallpaper theme macOS system dark_mode"),
             .init(title: "Terminal transparency", tab: .theming, anchor: "row-Terminal transparency", keywords: "transparent transparency opacity neovide kitty ghostty nvim background blur"),
             .init(title: "Targets", tab: .theming, anchor: "theming-targets", keywords: "targets kitty ghostty zellij neovim fish zsh starship bat delta btop yazi vscode zed apps"),
             .init(title: "Recommendations", tab: .theming, anchor: "theming-recommendations", keywords: "recommendations conflicts config conflict nvim starship zellij kitty ghostty fish zsh neovide palette overridden"),
@@ -1177,6 +1297,9 @@ struct SettingsView: View {
             .init(title: "Customise templates", tab: .theming, anchor: "theming-templates", keywords: "templates customise customize edit placeholders folder reset"),
             .init(title: "Reset templates", tab: .theming, anchor: "theming-templates", keywords: "templates reset restore built-in defaults"),
             .init(title: "Apply", tab: .theming, anchor: "theming-section", keywords: "apply palette revert previous generated files"),
+            .init(title: "Linkwarden", tab: .linkwarden, anchor: "linkwarden-server", keywords: "linkwarden bookmarks server base url LINKWARDEN_URL"),
+            .init(title: "Server", tab: .linkwarden, anchor: "linkwarden-server", keywords: "linkwarden server base url LINKWARDEN_URL"),
+            .init(title: "API token", tab: .linkwarden, anchor: "linkwarden-token", keywords: "linkwarden api token api key secret environment LINKWARDEN_TOKEN"),
         ]
     }
 
@@ -1267,6 +1390,7 @@ struct SettingsView: View {
         guard config != savedConfig
             || engines != savedConfig.webSearchEngines
             || bookmarksDirty
+            || cronDirty
             || providerDraftsDiffer
         else {
             saveState = .saved
@@ -1379,11 +1503,25 @@ struct SettingsView: View {
             }
         }
 
+        if cronDirty, cronParseError == nil {
+            do {
+                try CronConfigStore.save(cronScripts, to: PalettePaths.resolve().cronFile)
+                cronDirty = false
+                cronSaveError = nil
+                onCronChanged()
+            } catch {
+                cronSaveError = error.localizedDescription
+            }
+        }
+
         if let error = onApply(next) {
             saveState = .failed(error)
         } else if let bookmarksSaveError {
             savedConfig = next
             saveState = .failed("bookmarks.toml: \(bookmarksSaveError)")
+        } else if let cronSaveError {
+            savedConfig = next
+            saveState = .failed("cron.toml: \(cronSaveError)")
         } else {
             savedConfig = next
             saveState = .saved
@@ -1413,7 +1551,32 @@ struct SettingsView: View {
         case "provider_filter": providerFilter = value
         case "settings_search": settingsSearch = value
         default:
-            Log.shared.warn("Unknown settings script edit: \(key)", source: "settings")
+            if key.hasPrefix("capability:") {
+                let capability = String(key.dropFirst("capability:".count))
+                    .trimmingCharacters(in: .whitespaces)
+                    .lowercased()
+                let id = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard !capability.isEmpty else { return }
+                if id.isEmpty {
+                    config.capabilitySelection.removeValue(forKey: capability)
+                } else {
+                    config.capabilitySelection[capability] = id
+                }
+            } else if key.hasPrefix("plugin_disabled:") {
+                let id = String(key.dropFirst("plugin_disabled:".count))
+                    .trimmingCharacters(in: .whitespaces)
+                    .lowercased()
+                guard !id.isEmpty else { return }
+                var disabled = Set(config.plugins.disabled.map { $0.lowercased() })
+                if ["1", "true", "on", "enable"].contains(value.lowercased()) {
+                    disabled.insert(id)
+                } else {
+                    disabled.remove(id)
+                }
+                config.plugins.disabled = disabled.sorted()
+            } else {
+                Log.shared.warn("Unknown settings script edit: \(key)", source: "settings")
+            }
         }
     }
 
@@ -2134,7 +2297,70 @@ struct SettingsView: View {
     // MARK: - Theming
 
     private var sourceControls: ThemingSourceControls {
-        ThemingSourceControls(source: config.theming.source)
+        ThemingSourceControls(source: config.theming.autoWallpaper ? .wallpaper : config.theming.source)
+    }
+
+    private var paletteSourceBinding: Binding<ThemingSource> {
+        Binding(
+            get: { config.theming.autoWallpaper ? .wallpaper : config.theming.source },
+            set: { source in
+                config.theming.source = source
+                if source == .theme {
+                    config.theming.autoWallpaper = false
+                }
+            }
+        )
+    }
+
+    private static let autoWallpaperIntervalPresets = [10, 30, 60, 360, 720, 1440]
+
+    private func autoWallpaperIntervalLabel(_ minutes: Int) -> String {
+        switch minutes {
+        case 10: return "10m"
+        case 30: return "30m"
+        case 60: return "1h"
+        case 360: return "6h"
+        case 720: return "12h"
+        case 1440: return "24h"
+        default: return "\(minutes)m"
+        }
+    }
+
+    private var autoWallpaperIntervalChoice: Binding<AutoWallpaperIntervalChoice> {
+        Binding(
+            get: {
+                let value = config.theming.autoWallpaperInterval
+                return Self.autoWallpaperIntervalPresets.contains(value)
+                    ? .preset(value)
+                    : .custom
+            },
+            set: { choice in
+                switch choice {
+                case .preset(let minutes):
+                    config.theming.autoWallpaperInterval = minutes
+                case .custom:
+                    let value = config.theming.autoWallpaperInterval
+                    autoWallpaperIntervalUnit = value >= 60 && value % 60 == 0 ? .hours : .minutes
+                }
+            }
+        )
+    }
+
+    private var customAutoWallpaperInterval: Binding<Double> {
+        Binding(
+            get: {
+                let minutes = config.theming.autoWallpaperInterval
+                return autoWallpaperIntervalUnit == .hours
+                    ? Double(minutes) / 60
+                    : Double(minutes)
+            },
+            set: { value in
+                let minutes = autoWallpaperIntervalUnit == .hours ? value * 60 : value
+                config.theming.autoWallpaperInterval = AutoWallpaperPlanner.clampedInterval(
+                    Int(minutes.rounded())
+                )
+            }
+        )
     }
 
     private var themeGalleryShortcutLabel: String {
@@ -2160,7 +2386,7 @@ struct SettingsView: View {
                     themeManager: themeManager,
                     selection: $config.theme,
                     themesDirectory: themesDirectory,
-                    paletteSource: config.theming.source
+                    paletteSource: config.theming.autoWallpaper ? .wallpaper : config.theming.source
                 )
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -2207,9 +2433,9 @@ struct SettingsView: View {
                 } else {
                     pickerRow(
                         "Palette source",
-                        help: "Theme follows the theme picker; Wallpaper samples the desktop picture for the files Palette writes for other apps."
+                        help: "Theme follows the theme picker; Wallpaper samples the desktop picture for the files Palette writes for other apps. Auto wallpaper forces Wallpaper; choosing Theme turns Auto wallpaper off."
                     ) {
-                        Picker("Palette source", selection: $config.theming.source) {
+                        Picker("Palette source", selection: paletteSourceBinding) {
                             Text("Theme").tag(ThemingSource.theme)
                             Text("Wallpaper").tag(ThemingSource.wallpaper)
                         }
@@ -2244,6 +2470,75 @@ struct SettingsView: View {
                     .opacity(sourceControls.themeEnabled ? 1 : 0.45)
 
                     VStack(alignment: .leading, spacing: 8) {
+                        toggleRow(
+                            "Auto wallpaper",
+                            isOn: Binding(
+                                get: { config.theming.autoWallpaper },
+                                set: { enabled in
+                                    config.theming.autoWallpaper = enabled
+                                    if enabled {
+                                        config.theming.source = .wallpaper
+                                    }
+                                }
+                            ),
+                            help: "Rotates through the images in the wallpaper folder on a timer, sets each on every display and Space, and applies its palette. Turns Palette source to Wallpaper."
+                        )
+                        if config.theming.autoWallpaper {
+                            pickerRow(
+                                "Rotation interval",
+                                help: "How often the next image is chosen. Custom accepts minutes or hours and is clamped to 10 minutes–24 hours."
+                            ) {
+                                HStack(spacing: 8) {
+                                    PaletteMenuPicker(
+                                        selection: autoWallpaperIntervalChoice,
+                                        choices: Self.autoWallpaperIntervalPresets.map { minutes in
+                                            PaletteMenuChoice(
+                                                value: AutoWallpaperIntervalChoice.preset(minutes),
+                                                label: autoWallpaperIntervalLabel(minutes)
+                                            )
+                                        } + [
+                                            PaletteMenuChoice(
+                                                value: AutoWallpaperIntervalChoice.custom,
+                                                label: "Custom…"
+                                            ),
+                                        ],
+                                        theme: theme
+                                    )
+                                    .frame(width: 120, alignment: .leading)
+                                    if autoWallpaperIntervalChoice.wrappedValue == .custom {
+                                        numberField(
+                                            "Interval",
+                                            value: customAutoWallpaperInterval,
+                                            unit: autoWallpaperIntervalUnit.shortTitle
+                                        )
+                                        Picker("Unit", selection: $autoWallpaperIntervalUnit) {
+                                            ForEach(AutoWallpaperIntervalUnit.allCases, id: \.self) { unit in
+                                                Text(unit.title).tag(unit)
+                                            }
+                                        }
+                                        .labelsHidden()
+                                        .pickerStyle(.segmented)
+                                        .frame(width: 140)
+                                    }
+                                }
+                            }
+                            pickerRow(
+                                "Rotation order",
+                                help: "Sequential walks the folder in its normal order; Shuffled keeps one seeded shuffle; Shuffle each cycle reshuffles after the list wraps."
+                            ) {
+                                PaletteMenuPicker(
+                                    selection: $config.theming.autoWallpaperOrder,
+                                    choices: AutoWallpaperOrder.allCases.map { order in
+                                        PaletteMenuChoice(value: order, label: order.title)
+                                    },
+                                    theme: theme
+                                )
+                                .frame(width: 200, alignment: .leading)
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
                         pickerRow(
                             "Wallpaper folder",
                             help: "Both this palette and the Theme Cards wallpapers group read it. Empty shows the desktop picture card only."
@@ -2252,8 +2547,6 @@ struct SettingsView: View {
                                 .textFieldStyle(.roundedBorder)
                                 .frame(maxWidth: 380)
                         }
-                        .disabled(!sourceControls.wallpaperEnabled)
-                        .opacity(sourceControls.wallpaperEnabled ? 1 : 0.45)
                         if wallpaperFolderMissing {
                             Text("Folder not found")
                                 .font(.caption)
@@ -2324,26 +2617,28 @@ struct SettingsView: View {
                             isOn: $config.theming.followWallpaper,
                             help: "Checks the desktop image every five seconds while Palette is running. Only wallpaper-sourced palettes auto-apply."
                         )
-                        .disabled(!sourceControls.wallpaperEnabled)
-                        .opacity(sourceControls.wallpaperEnabled ? 1 : 0.45)
-                        pickerRow("Appearance") {
-                            Picker("Appearance", selection: $config.theming.darkMode) {
-                                Text("Auto").tag("auto")
-                                Text("Dark").tag("dark")
-                                Text("Light").tag("light")
-                            }
-                            .labelsHidden()
-                            .pickerStyle(.segmented)
-                            .frame(maxWidth: 260)
-                        }
-                        .disabled(!sourceControls.wallpaperEnabled)
-                        .opacity(sourceControls.wallpaperEnabled ? 1 : 0.45)
                         if let reason = sourceControls.wallpaperDisabledReason {
                             Text(reason)
                                 .font(.caption)
                                 .foregroundStyle(muted)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
+                    }
+                    .disabled(!sourceControls.wallpaperEnabled)
+                    .opacity(sourceControls.wallpaperEnabled ? 1 : 0.45)
+
+                    pickerRow(
+                        "Appearance",
+                        help: "Auto follows a wallpaper's own brightness (or the theme's appearance) for both the palette and macOS. Dark and Light force the palette variant and macOS appearance whenever a palette is applied."
+                    ) {
+                        Picker("Appearance", selection: $config.theming.darkMode) {
+                            Text("Auto").tag("auto")
+                            Text("Dark").tag("dark")
+                            Text("Light").tag("light")
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(maxWidth: 260)
                     }
 
                     pickerRow(
@@ -2358,19 +2653,6 @@ struct SettingsView: View {
                         .labelsHidden()
                         .pickerStyle(.segmented)
                         .frame(maxWidth: 260)
-                    }
-
-                    pickerRow(
-                        "Match macOS appearance",
-                        help: "Auto switches macOS to dark or light whenever a palette is applied. Off leaves the system appearance alone."
-                    ) {
-                        Picker("Match macOS appearance", selection: $config.theming.systemAppearance) {
-                            Text("Auto").tag(ThemingSystemAppearance.auto)
-                            Text("Off").tag(ThemingSystemAppearance.off)
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
-                        .frame(maxWidth: 160)
                     }
 
                     Divider().padding(.vertical, 4)
@@ -3298,6 +3580,173 @@ struct SettingsView: View {
 
     // MARK: - Bookmarks
 
+    // MARK: - Scheduled scripts
+
+    private var scheduledScriptsPane: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            card("Scheduled scripts", anchor: "cron-scripts") {
+                if let cronParseError {
+                    Text("\(cronParseError) The file is left untouched; fix or restore cron.toml, then reopen Settings.")
+                        .font(.caption)
+                        .foregroundStyle(dangerText)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Reveal cron.toml") {
+                        reveal(PalettePaths.resolve().cronFile.path)
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if cronScripts.isEmpty {
+                            Text("No scheduled scripts yet.")
+                                .font(.caption)
+                                .foregroundStyle(muted)
+                        }
+                        ForEach($cronScripts) { $script in
+                            let issues = CronScriptValidator.issues(for: script)
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 8) {
+                                    Text(script.displayName)
+                                        .font(theme.font(size: 13, weight: .semibold))
+                                    Spacer()
+                                    Toggle("Enabled", isOn: $script.enabled)
+                                        .toggleStyle(.checkbox)
+                                    Button {
+                                        cronPendingDeleteID = script.id
+                                    } label: {
+                                        Image(systemName: "trash")
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .help("Delete script")
+                                    .accessibilityLabel("Delete script")
+                                }
+                                if !issues.isEmpty {
+                                    ForEach(issues, id: \.self) { issue in
+                                        Text(issue)
+                                            .font(.caption)
+                                            .foregroundStyle(dangerText)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                                fieldRow("Name", anchor: "row-cron-\(script.id)-name") {
+                                    TextField("Name", text: $script.name)
+                                        .settingsField()
+                                }
+                                fieldRow("Command", anchor: "row-cron-\(script.id)-command") {
+                                    TextField("echo hello", text: $script.command)
+                                        .settingsField()
+                                        .font(.system(.body, design: .monospaced))
+                                }
+                                fieldRow(
+                                    "Schedule",
+                                    help: "5 fields: minute hour day-of-month month day-of-week, e.g. 0 9 * * 1-5.",
+                                    anchor: "row-cron-\(script.id)-schedule"
+                                ) {
+                                    TextField("0 9 * * *", text: $script.schedule)
+                                        .settingsField()
+                                        .font(.system(.body, design: .monospaced))
+                                }
+                                fieldRow(
+                                    "Shell",
+                                    help: "Absolute path to an installed shell. Discovered from /etc/shells and $SHELL.",
+                                    anchor: "row-cron-\(script.id)-shell"
+                                ) {
+                                    PaletteMenuPicker(
+                                        selection: $script.shell,
+                                        choices: cronShellOptions(for: script.shell).map { shell in
+                                            PaletteMenuChoice(value: shell, label: shell)
+                                        },
+                                        theme: theme
+                                    )
+                                    .frame(maxWidth: 280, alignment: .leading)
+                                }
+                                fieldRow(
+                                    "Working directory",
+                                    help: "Blank uses your home folder. ~ is expanded.",
+                                    anchor: "row-cron-\(script.id)-cwd"
+                                ) {
+                                    TextField("~/dev", text: $script.cwd)
+                                        .settingsField()
+                                }
+                                numericRow(
+                                    "Keep last outputs",
+                                    value: $script.keep,
+                                    in: 1...100,
+                                    step: 1,
+                                    unit: "runs",
+                                    anchor: "row-cron-\(script.id)-keep"
+                                )
+                                if let run = cronLatestRuns[script.id] {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text("Last run: \(run.summary) · \(DateFormatter.localizedString(from: run.startedAt, dateStyle: .medium, timeStyle: .short))")
+                                            .font(.caption)
+                                            .foregroundStyle(muted)
+                                        if !run.output.isEmpty {
+                                            Text(String(run.output.suffix(1_200)))
+                                                .font(.system(.caption, design: .monospaced))
+                                                .foregroundStyle(muted)
+                                                .lineLimit(6)
+                                                .textSelection(.enabled)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 4)
+                            .searchTarget("cron-script-\(script.id)")
+                            Divider()
+                        }
+                        HStack(spacing: 8) {
+                            Button("Add script") {
+                                let shell = cronShellChoices.first ?? CronShellDiscovery.defaultShell()
+                                cronScripts.append(CronScript.makeNew(
+                                    existingIDs: cronScripts.map(\.id),
+                                    shell: shell
+                                ))
+                            }
+                            Button("Reveal cron.toml") {
+                                reveal(PalettePaths.resolve().cronFile.path)
+                            }
+                        }
+                    }
+                }
+            } footer: {
+                Text("Scripts run while Palette is open, in local time, and notify on success and failure. Settings writes cron.toml for you; invalid rows stay visible and are skipped by the scheduler.")
+            }
+            if let cronSaveError {
+                Text("Could not save cron.toml: \(cronSaveError)")
+                    .font(.caption)
+                    .foregroundStyle(dangerText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .task(id: cronScripts.map(\.id).joined(separator: ",")) {
+            await loadCronLatestRuns()
+        }
+    }
+
+    private func cronShellOptions(for current: String) -> [String] {
+        var choices = cronShellChoices
+        if choices.isEmpty {
+            choices = CronShellDiscovery.discover()
+        }
+        if !current.isEmpty, !choices.contains(current) {
+            choices.append(current)
+        }
+        if choices.isEmpty {
+            choices.append(CronShellDiscovery.defaultShell())
+        }
+        return choices
+    }
+
+    private func loadCronLatestRuns() async {
+        var runs: [String: CronRun] = [:]
+        for script in cronScripts {
+            if let run = await onLoadCronRun(script.id) {
+                runs[script.id] = run
+            }
+        }
+        cronLatestRuns = runs
+    }
+
     private var bookmarksPane: some View {
         VStack(alignment: .leading, spacing: 20) {
             card("Bookmarks", anchor: "bookmarks-list") {
@@ -3850,10 +4299,387 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: - Linkwarden
+
+    private var linkwardenPane: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            card("Server", anchor: "linkwarden-server") {
+                fieldRow(
+                    "Base URL",
+                    help: "Leave empty for \(LinkwardenConfig.defaultBaseURL). Used by /lw, /lwc, and /lwt; LINKWARDEN_URL overrides this for shell launches."
+                ) {
+                    TextField(LinkwardenConfig.defaultBaseURL, text: $config.linkwarden.baseURL)
+                        .settingsField()
+                }
+                if let tokenPage = config.linkwarden.accessTokensURL {
+                    Link("Create an access token", destination: tokenPage)
+                } else {
+                    Text("Create an access token at \(config.linkwarden.normalizedBaseURL)/settings/access-tokens.")
+                        .font(.caption)
+                        .foregroundStyle(muted)
+                }
+            } footer: {
+                Text("/lw lists and manages bookmarks, /lwc collections, and /lwt tags.")
+                    .font(.caption)
+                    .foregroundStyle(muted)
+            }
+
+            card("API token", anchor: "linkwarden-token") {
+                if linkwardenTokenStored {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(success)
+                        Text("Token saved locally (encrypted, user-only)")
+                        Spacer()
+                        Button("Clear token", role: .destructive) {
+                            clearLinkwardenTokenPending = true
+                        }
+                    }
+                    Text("The saved value is never shown in Palette or written to config.toml.")
+                        .font(.caption)
+                        .foregroundStyle(muted)
+                } else {
+                    fieldRow("API token") {
+                        SecureField("Paste Linkwarden API token", text: $linkwardenTokenInput)
+                            .settingsField()
+                    }
+                    HStack(spacing: 8) {
+                        Button("Save token") { saveLinkwardenToken() }
+                        Spacer()
+                    }
+                    Text("The token is saved immediately in an encrypted user-only file. After saving, Palette only shows that a token exists and never displays the value again.")
+                        .font(.caption)
+                        .foregroundStyle(muted)
+                }
+                let environmentToken = ProcessInfo.processInfo.environment["LINKWARDEN_TOKEN", default: ""]
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !environmentToken.isEmpty {
+                    Text("LINKWARDEN_TOKEN is set in the environment and takes precedence over the saved token.")
+                        .font(.caption)
+                        .foregroundStyle(muted)
+                }
+                if let linkwardenTokenMessage {
+                    Text(linkwardenTokenMessage).font(.caption).foregroundStyle(muted)
+                }
+            } footer: {
+                Text("Tokens can also come from LINKWARDEN_TOKEN for a shell-launched build. The app never logs a token.")
+                    .font(.caption)
+                    .foregroundStyle(muted)
+            }
+        }
+    }
+
+    private func saveLinkwardenToken() {
+        let trimmed = linkwardenTokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            linkwardenTokenMessage = "Paste a token first."
+            return
+        }
+        if LinkwardenTokenStore.save(trimmed) {
+            linkwardenTokenStored = true
+            linkwardenTokenInput = ""
+            linkwardenTokenMessage = "Token saved. It will not be shown again."
+        } else {
+            linkwardenTokenMessage = "Could not save the token to the local secret file."
+        }
+    }
+
     // MARK: - Providers
 
     /// One row per provider: tab, name, plain-query membership, trigger, aliases,
     /// and order live in the same table so a provider is configured in one place.
+    // MARK: - Plugins
+
+    private func pluginStatusProblem(_ status: PluginStatus) -> String? {
+        switch status {
+        case .disabled: return "disabled"
+        case .invalid(let reason): return "invalid: \(reason)"
+        case .incompatible(let reason): return "incompatible: \(reason)"
+        default: return nil
+        }
+    }
+
+    private func pluginProblems() -> [String: String] {
+        var problems: [String: String] = [:]
+        let disabled = Set(config.plugins.disabled.map { $0.lowercased() })
+        for plugin in plugins {
+            let id = plugin.id.lowercased()
+            if disabled.contains(id) {
+                problems[id] = "disabled"
+            } else if let problem = pluginStatusProblem(plugin.status) {
+                problems[id] = problem
+            }
+        }
+        return problems
+    }
+
+    private func pluginCandidates() -> [CapabilityCandidate] {
+        let problems = pluginProblems()
+        return plugins.compactMap { plugin in
+            guard problems[plugin.id.lowercased()] == nil else { return nil }
+            return CapabilityCandidate(
+                id: plugin.id,
+                priority: plugin.priority,
+                capabilities: plugin.capabilities
+            )
+        }
+    }
+
+    private func capabilityResolution(_ capability: String, explicitSelection: String?) -> CapabilityResolution {
+        let problems = pluginProblems()
+        let known = Set(plugins.map { $0.id.lowercased() }).union(problems.keys)
+        return CapabilitySelector.resolve(
+            capability: capability,
+            candidates: pluginCandidates(),
+            explicitSelection: explicitSelection,
+            prefer: config.plugins.prefer,
+            knownPluginIDs: known,
+            pluginProblems: problems,
+            nativeProviderID: CapabilityTriggers.kernelProviderIDs[capability]
+        )
+    }
+
+    private func capabilityEffectiveLabel(_ resolution: CapabilityResolution) -> String {
+        if let pluginID = resolution.effectivePluginID {
+            let name = plugins.first { $0.id.lowercased() == pluginID.lowercased() }?.name ?? pluginID
+            return "\(name) (\(pluginID))"
+        }
+        if let nativeID = resolution.effectiveProviderID {
+            return "Built-in (\(nativeID))"
+        }
+        return "Not installed"
+    }
+
+    private func capabilitySelectionBinding(_ capability: String) -> Binding<String> {
+        Binding(
+            get: { config.capabilitySelection[capability.lowercased()] ?? "" },
+            set: { value in
+                let key = capability.lowercased()
+                let id = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if id.isEmpty {
+                    config.capabilitySelection.removeValue(forKey: key)
+                } else {
+                    config.capabilitySelection[key] = id
+                }
+            }
+        )
+    }
+
+    private func capabilityChoices(_ capability: String) -> [PaletteMenuChoice<String>] {
+        let trigger = CapabilityTriggers.trigger(for: capability) ?? capability
+        let problems = pluginProblems()
+        let eligible = plugins.filter { plugin in
+            problems[plugin.id.lowercased()] == nil
+                && plugin.capabilities.contains { $0.lowercased() == capability.lowercased() }
+        }
+        let ranked = CapabilitySelector.ranked(
+            eligible.map {
+                CapabilityCandidate(id: $0.id, priority: $0.priority, capabilities: $0.capabilities)
+            },
+            capability: capability,
+            trigger: trigger,
+            prefer: config.plugins.prefer
+        )
+        let byID = Dictionary(
+            plugins.map { ($0.id.lowercased(), $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let automatic = capabilityEffectiveLabel(capabilityResolution(capability, explicitSelection: nil))
+        var choices = [PaletteMenuChoice(value: "", label: "Automatic — \(automatic)")]
+        for candidate in ranked {
+            let name = byID[candidate.id.lowercased()]?.name ?? candidate.id
+            choices.append(PaletteMenuChoice(value: candidate.id, label: "\(name) (\(candidate.id))"))
+        }
+        let selected = config.capabilitySelection[capability.lowercased()] ?? ""
+        if !selected.isEmpty, !choices.contains(where: { $0.value.lowercased() == selected.lowercased() }) {
+            let name = byID[selected.lowercased()]?.name ?? selected
+            choices.append(PaletteMenuChoice(value: selected, label: "\(name) (\(selected)) — unavailable"))
+        }
+        return choices
+    }
+
+    private func capabilityRow(_ capability: String) -> some View {
+        let trigger = CapabilityTriggers.trigger(for: capability) ?? capability
+        let selected = config.capabilitySelection[capability.lowercased()]
+        let resolution = capabilityResolution(capability, explicitSelection: selected)
+        let issue: String? = {
+            if let notice = resolution.notice { return notice }
+            if let explicit = resolution.explicitSelection, let reason = resolution.unavailableReason {
+                return "\(explicit) \(reason)"
+            }
+            if resolution.isPlaceholder, selected == nil {
+                return "No plugin implements this capability."
+            }
+            return nil
+        }()
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(capability).fontWeight(.medium)
+                Text("/\(trigger)")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(muted)
+                Spacer()
+                Text(capabilityEffectiveLabel(resolution))
+                    .font(.caption)
+                    .foregroundStyle(muted)
+                    .lineLimit(1)
+            }
+            PaletteMenuPicker(
+                selection: capabilitySelectionBinding(capability),
+                choices: capabilityChoices(capability),
+                theme: theme
+            )
+            .frame(maxWidth: 320, alignment: .leading)
+            if let issue {
+                Text(issue)
+                    .font(.caption)
+                    .foregroundStyle(dangerText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func pluginToggleBinding(_ plugin: PluginInfo) -> Binding<Bool> {
+        Binding(
+            get: {
+                !config.plugins.disabled.contains { $0.lowercased() == plugin.id.lowercased() }
+            },
+            set: { enabled in
+                var disabled = Set(config.plugins.disabled.map { $0.lowercased() })
+                if enabled {
+                    disabled.remove(plugin.id.lowercased())
+                } else {
+                    disabled.insert(plugin.id.lowercased())
+                }
+                config.plugins.disabled = disabled.sorted()
+            }
+        )
+    }
+
+    private func pluginDisplayStatus(_ plugin: PluginInfo) -> String {
+        if config.plugins.disabled.contains(where: { $0.lowercased() == plugin.id.lowercased() }) {
+            return "disabled"
+        }
+        if case .disabled = plugin.status {
+            return "not started"
+        }
+        return plugin.status.label
+    }
+
+    private func updatePluginPermissions(_ plugin: PluginInfo, allow: Bool, version: String) {
+        guard let onPluginPermissions else { return }
+        Task { @MainActor in
+            let error = await onPluginPermissions(plugin.id, version, plugin.permissions, allow)
+            pluginPermissionMessage[plugin.id] = error ?? (allow
+                ? "Permissions allowed"
+                : "Permissions reset; the next call asks again")
+        }
+    }
+
+    private func pluginRow(_ plugin: PluginInfo) -> some View {
+        let status = pluginDisplayStatus(plugin)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(plugin.name).fontWeight(.medium)
+                Text(plugin.version ?? "—")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(muted)
+                if plugin.isBundled {
+                    Text("BUNDLED")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(muted)
+                }
+                Spacer()
+                Text(status)
+                    .font(.caption)
+                    .foregroundStyle(status.hasPrefix("ready") || status == "not started" ? muted : dangerText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("id: \(plugin.id) · triggers: \(plugin.triggers.isEmpty ? "none" : plugin.triggers.joined(separator: ", ")) · capabilities: \(plugin.capabilities.isEmpty ? "none" : plugin.capabilities.joined(separator: ", "))")
+                .font(.caption)
+                .foregroundStyle(muted)
+                .fixedSize(horizontal: false, vertical: true)
+            if !plugin.permissions.isEmpty {
+                Text("permissions: \(plugin.permissions.map { PluginPermissionDescriptions.plainEnglish($0) }.joined(separator: ", "))")
+                    .font(.caption)
+                    .foregroundStyle(muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                Toggle("Enabled", isOn: pluginToggleBinding(plugin))
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+                if onPluginPermissions != nil, !plugin.permissions.isEmpty, let version = plugin.version {
+                    Button("Allow permissions") {
+                        updatePluginPermissions(plugin, allow: true, version: version)
+                    }
+                    .controlSize(.small)
+                    Button("Reset permissions") {
+                        updatePluginPermissions(plugin, allow: false, version: version)
+                    }
+                    .controlSize(.small)
+                }
+                if let message = pluginPermissionMessage[plugin.id] {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            ForEach(plugin.diagnostics, id: \.self) { line in
+                Text(line)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private var pluginsPane: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            card("Plugins", anchor: "plugins-list") {
+                HStack(spacing: 8) {
+                    Button("Open plugins folder") { onOpen(PalettePaths.resolve().pluginsDir) }
+                    Text("\(plugins.count) installed")
+                        .font(.caption)
+                        .foregroundStyle(muted)
+                }
+                Text("Capabilities")
+                    .font(.caption)
+                    .fontWeight(.medium)
+                    .foregroundStyle(muted)
+                ForEach(CapabilityTriggers.order, id: \.self) { capability in
+                    capabilityRow(capability)
+                }
+                Divider()
+                if plugins.isEmpty {
+                    Text("No plugins installed. Add a folder with plugin.toml under the plugins directory, or drop a legacy provider under providers/.")
+                        .font(.caption)
+                        .foregroundStyle(muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    ForEach(plugins) { plugin in
+                        pluginRow(plugin)
+                        Divider()
+                    }
+                }
+                if !pluginDiagnostics.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Lifecycle diagnostics").font(.caption).fontWeight(.medium)
+                        ForEach(pluginDiagnostics, id: \.self) { line in
+                            Text(line)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            } footer: {
+                Text("Plugins come from the bundled Resources/Plugins folder and ~/.config/palette/plugins; a user plugin with the same id overrides the bundled one. Invalid manifests never run and are listed here with their diagnostics. Choosing an implementation writes [capabilities]; disabling a plugin writes [plugins] disabled. A disabled or missing choice falls back to the next implementation or the built-in provider, and its trigger says why.")
+            }
+        }
+    }
+
     private var providerSettings: some View {
         VStack(alignment: .leading, spacing: 20) {
             if !pendingToolRows.isEmpty {
@@ -4431,6 +5257,12 @@ struct SettingsView: View {
             return "Diagnostics is read-only; there is nothing to reset."
         case .theming:
             return "Restores Palette's default theme and turns cross-app theming off. Generated files already on disk are left alone until the next Apply."
+        case .plugins:
+            return "Restores automatic capability selection and re-enables every plugin. Plugin files and permission decisions are left alone."
+        case .linkwarden:
+            return "Restores the Linkwarden server URL default. The saved API token is left alone."
+        case .scheduledScripts:
+            return "Removes every scheduled script. cron.toml is rewritten with an empty list."
         }
     }
 
@@ -4518,8 +5350,18 @@ struct SettingsView: View {
             // Same as the master switch going off: reset must not leave the
             // marked blocks behind in the apps' configs.
             Task { @MainActor in _ = theming.removeAllIncludes() }
+        case .linkwarden:
+            config.linkwarden = LinkwardenConfig()
+            linkwardenTokenMessage = nil
+        case .scheduledScripts:
+            cronScripts = []
+            cronLatestRuns = [:]
+            cronSaveError = nil
         case .about, .providerFiles, .configFiles, .diagnostics:
             break
+        case .plugins:
+            config.capabilitySelection = [:]
+            config.plugins.disabled = []
         case .providers:
             providerOrder = providers.map(\.id)
             disabledProviders = []

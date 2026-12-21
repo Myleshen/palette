@@ -1,4 +1,5 @@
 import Foundation
+import PaletteCore
 
 /// Zellij has no config watcher, but it can switch its active theme at runtime
 /// (`set-dark-theme` / `set-light-theme`) from the `theme_dark` / `theme_light`

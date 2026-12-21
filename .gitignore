@@ -9,3 +9,5 @@ dist/
 *.sqlite-wal
 *.log
 xcuserdata/
+
+.build-*/

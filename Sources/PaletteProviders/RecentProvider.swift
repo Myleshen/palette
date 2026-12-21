@@ -93,7 +93,7 @@ public final class RecentProvider: PaletteProvider, @unchecked Sendable {
 
     /// Keeps the tail of a long path, which is the part that identifies it.
     private func compact(_ path: String, limit: Int = 44) -> String {
-        let display = PathsProvider.displayPath(path)
+        let display = PathExpansion.displayPath(path)
         guard display.count > limit else { return display }
         return "…" + display.suffix(limit - 1)
     }

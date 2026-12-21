@@ -2,8 +2,15 @@ import Foundation
 import XCTest
 import PaletteCore
 import PalettePlatform
+import PalettePathEngine
 @testable import PaletteProviders
 import PaletteRuntime
+import BitwardenPluginCore
+import PalettePluginSDK
+import GitHubPluginCore
+import FilesPluginCore
+import SnippetsPluginCore
+import ThemePluginCore
 
 private actor ScaleBridge: HostBridge {
     private(set) var notes: [String] = []
@@ -15,6 +22,167 @@ private actor ScaleBridge: HostBridge {
     }
 
     func copyToClipboard(_ text: String, concealed: Bool, clearAfterMs: Int?) async {}
+}
+
+
+private struct ScaleBitwardenHost: BitwardenHost {
+    func prompt(kind: PromptKind, title: String, placeholder: String?) async -> String? { nil }
+    func notify(_ message: String) async {}
+    func copyToClipboard(_ text: String, concealed: Bool, clearAfterMs: Int?) async throws {}
+    func beginProgress(_ message: String) async {}
+    func openTerminal(command: [String]) async throws -> Bool { true }
+}
+
+/// Minimal PaletteProvider adapter so the registry budget test still exercises
+/// the bundled GitHub core once the native provider is gone.
+private final class GitHubCoreScaleProvider: PaletteProvider {
+    let core: GitHubCore
+    let kind: GitHubKind
+    let descriptor: ProviderDescriptor
+
+    init(core: GitHubCore, kind: GitHubKind) {
+        self.core = core
+        self.kind = kind
+        self.descriptor = ProviderDescriptor(
+            id: "github",
+            name: "GitHub",
+            trigger: "gh",
+            priority: 44,
+            icon: "symbol:chevron.left.forwardslash.chevron.right",
+            group: ProviderGroup(id: "github", name: "GitHub", order: 10),
+            extraTriggers: ["ghp", "ghi", "gha", "ghn", "ghr", "ghb"],
+            capabilities: ["codehost"]
+        )
+    }
+
+    func search(_ request: SearchRequest) async throws -> [PaletteItem] {
+        let rows = await core.search(kind: kind, query: request.text)
+        return rows.map { row in
+            PaletteItem(
+                id: row.id,
+                title: row.title,
+                subtitle: row.subtitle,
+                badge: row.badge,
+                group: row.group,
+                score: row.score ?? 0,
+                providerID: descriptor.id,
+                providerName: descriptor.name
+            )
+        }
+    }
+}
+
+/// Minimal PaletteProvider adapter so the scale/registry budgets exercise the
+/// bundled files core once the native paths provider is gone.
+private final class FilesCoreScaleProvider: PaletteProvider {
+    let core: FilesPluginCore
+    let descriptor: ProviderDescriptor
+
+    init(
+        core: FilesPluginCore,
+        id: String = "neo",
+        name: String = "Editor",
+        trigger: String = "edit"
+    ) {
+        self.core = core
+        self.descriptor = ProviderDescriptor(
+            id: id,
+            name: name,
+            trigger: trigger,
+            priority: 60,
+            icon: "symbol:pencil",
+            capabilities: ["files"]
+        )
+    }
+
+    func search(_ request: SearchRequest) async throws -> [PaletteItem] {
+        let rows = try await core.search(
+            query: request.text,
+            isBound: request.isBound,
+            limit: request.limit
+        )
+        return rows.map { row in
+            PaletteItem(
+                id: row.id,
+                title: row.title,
+                subtitle: row.subtitle,
+                badge: row.badge,
+                score: row.score ?? 0,
+                providerID: descriptor.id,
+                providerName: descriptor.name
+            )
+        }
+    }
+}
+
+private struct ScaleSnippetsHost: SnippetsHost {
+    func readClipboard() async throws -> String { "" }
+    func writeClipboard(_ text: String) async throws {}
+    func notify(_ message: String) async throws {}
+}
+
+/// Minimal adapter so the registry budget exercises the bundled theme core.
+private final class ThemeCoreScaleProvider: PaletteProvider {
+    let core: ThemeCore
+    let descriptor = ProviderDescriptor(
+        id: "theme",
+        name: "Themes",
+        trigger: "theme",
+        priority: 5,
+        icon: "symbol:circle.lefthalf.filled"
+    )
+
+    init(core: ThemeCore) {
+        self.core = core
+    }
+
+    func search(_ request: SearchRequest) async throws -> [PaletteItem] {
+        let rows = await core.search(query: request.text, currentThemeID: nil, themingEnabled: false)
+        return rows.map { row in
+            PaletteItem(
+                id: row.id,
+                title: row.title,
+                subtitle: row.subtitle,
+                badge: row.badge,
+                group: row.group,
+                score: row.score ?? 0,
+                providerID: descriptor.id,
+                providerName: descriptor.name
+            )
+        }
+    }
+}
+
+/// Minimal adapter so the registry budget exercises the bundled snippet core.
+private final class SnippetsCoreScaleProvider: PaletteProvider {
+    let core: SnippetsCore
+    let descriptor = ProviderDescriptor(
+        id: "snip",
+        name: "Snippets",
+        trigger: "snip",
+        priority: 59,
+        icon: "symbol:doc.text"
+    )
+
+    init(core: SnippetsCore) {
+        self.core = core
+    }
+
+    func search(_ request: SearchRequest) async throws -> [PaletteItem] {
+        let rows = try await core.search(query: request.text, isBound: request.isBound, host: ScaleSnippetsHost())
+        return rows.map { row in
+            PaletteItem(
+                id: row.id,
+                title: row.title,
+                subtitle: row.subtitle,
+                badge: row.badge,
+                group: row.group,
+                score: row.score ?? 0,
+                providerID: descriptor.id,
+                providerName: descriptor.name
+            )
+        }
+    }
 }
 
 private func elapsedMilliseconds(_ duration: Duration) -> Double {
@@ -79,30 +247,25 @@ final class ProviderScaleTests: XCTestCase {
     // MARK: - Paths
 
     private func waitForPathsSnapshot(
-        _ provider: PathsProvider,
+        _ core: FilesPluginCore,
         minimum: Int,
         timeout: TimeInterval = 15
-    ) async throws -> [PaletteItem] {
+    ) async throws -> [PluginRow] {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            let items = try await provider.search(SearchRequest(text: "", limit: 2000, isBound: true))
-            if items.count >= minimum { return items }
+            let rows = try await core.search(query: "", isBound: true, limit: 2000)
+            if rows.count >= minimum { return rows }
             try await Task.sleep(nanoseconds: 25_000_000)
         }
-        return try await provider.search(SearchRequest(text: "", limit: 2000, isBound: true))
+        return try await core.search(query: "", isBound: true, limit: 2000)
     }
 
-    private func makePathsProvider(
-        fixture: ScaleFixtures,
-        launcher: LauncherService
-    ) throws -> PathsProvider {
+    private func makeFilesCore(fixture: ScaleFixtures) throws -> FilesPluginCore {
         let cacheDir = fixture.root.appendingPathComponent("paths-cache", isDirectory: true)
         try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
-        return PathsProvider(
-            configuration: PathsProviderConfiguration(
+        return FilesPluginCore(
+            configuration: FilesPluginConfiguration(
                 id: "neo",
-                name: "Editor",
-                trigger: "edit",
                 kind: .any,
                 scopeName: "scale",
                 maxResults: 2000,
@@ -112,34 +275,32 @@ final class ProviderScaleTests: XCTestCase {
                 homeIndexingAllowed: true
             ),
             scope: Scope(roots: [fixture.filesDir.path], exclude: [], maxDepth: 4),
-            launcher: launcher,
             cacheDirectory: cacheDir
         )
     }
 
-    func testPathsProviderOnThousandFiles() async throws {
+    func testFilesPluginCoreOnThousandFiles() async throws {
         guard ToolLocator.shared.path(for: "fd") != nil,
               ToolLocator.shared.path(for: "fzf") != nil else {
             throw XCTSkip("fd and fzf are required for the paths scale test")
         }
         let fx = try await fixture()
-        let launcher = await MainActor.run { LauncherService() }
-        let provider = try makePathsProvider(fixture: fx, launcher: launcher)
+        let core = try makeFilesCore(fixture: fx)
 
         let clock = ContinuousClock()
         let start = clock.now
-        await provider.prewarm(homeConsent: true)
-        let items = try await waitForPathsSnapshot(provider, minimum: 1000)
+        await core.prewarm()
+        let items = try await waitForPathsSnapshot(core, minimum: 1000)
         let cold = elapsedMilliseconds(start.duration(to: clock.now))
         XCTAssertGreaterThanOrEqual(items.count, 1000)
         XCTAssertEqual(items.count, 1000)
 
         let (warmItems, warm) = try await timed {
-            try await provider.search(SearchRequest(text: "", limit: 2000, isBound: true))
+            try await core.search(query: "", isBound: true, limit: 2000)
         }
         XCTAssertEqual(warmItems.count, 1000)
 
-        let filtered = try await provider.search(SearchRequest(text: "scale-file-0999", limit: 20, isBound: true))
+        let filtered = try await core.search(query: "scale-file-0999", isBound: true, limit: 20)
         XCTAssertEqual(filtered.first?.title, "scale-file-0999.txt")
 
         // fzf is the ranker above fzfThreshold; exercise it directly on the 1000 paths.
@@ -233,31 +394,28 @@ final class ProviderScaleTests: XCTestCase {
 
     func testGitHubProviderThousandRowJSON() async throws {
         let fx = try await fixture()
-        let launcher = await MainActor.run { LauncherService() }
         let payload = fx.ghReposJSON
-        try await withFakeBin(fx.fakeBin) {
-            let provider = GitHubProvider(
-                kind: .repos,
-                launcher: launcher,
-                bridge: ScaleBridge(),
-                run: { _, _, _ in
-                    try await Task.sleep(for: .milliseconds(150))
-                    return ProcessResult(status: 0, stdout: payload, stderr: Data())
-                }
-            )
-            let request = SearchRequest(text: "", limit: 5000, isBound: true)
-            let (items, cold) = try await timed { try await provider.search(request) }
-            XCTAssertEqual(items.count, 1000)
-            let (warmItems, warm) = try await timed { try await provider.search(request) }
-            XCTAssertEqual(warmItems.count, 1000)
-            let filtered = try await provider.search(SearchRequest(text: "repo-0999", limit: 20, isBound: true))
-            XCTAssertTrue(filtered.contains { $0.title == "repo-0999" })
-            XCTAssertLessThan(filtered.count, 100, "local matching narrows the 1000-row listing")
+        let core = GitHubCore(
+            run: { _, _, _ in
+                try await Task.sleep(for: .milliseconds(150))
+                return ProcessResult(status: 0, stdout: payload, stderr: Data())
+            },
+            resolveTool: { _ in "/usr/bin/gh" },
+            cwd: { "/tmp/not-a-repo" },
+            devxRoots: { [] },
+            home: { "/Users/test" }
+        )
+        let (rows, cold) = try await timed { await core.search(kind: .repos, query: "") }
+        XCTAssertEqual(rows.count, 1000)
+        let (warmRows, warm) = try await timed { await core.search(kind: .repos, query: "") }
+        XCTAssertEqual(warmRows.count, 1000)
+        let filtered = await core.search(kind: .repos, query: "repo-0999")
+        XCTAssertTrue(filtered.contains { $0.title == "repo-0999" })
+        XCTAssertLessThan(filtered.count, 100, "local matching narrows the 1000-row listing")
 
-            XCTAssertGreaterThanOrEqual(cold, 140)
-            XCTAssertLessThan(warm, 100)
-            report("gh (repo list)", entries: 1000, cold: cold, warm: warm, results: items.count)
-        }
+        XCTAssertGreaterThanOrEqual(cold, 140)
+        XCTAssertLessThan(warm, 100)
+        report("gh (repo list)", entries: 1000, cold: cold, warm: warm, results: rows.count)
     }
 
     // MARK: - Atlas
@@ -304,16 +462,18 @@ final class ProviderScaleTests: XCTestCase {
         report("emoji", entries: entries, cold: cold, warm: warm, results: items.count)
     }
 
-    func testThemeProviderThousandThemes() async throws {
+    func testThemeCoreThousandThemes() async throws {
         let fx = try await fixture()
-        let launcher = await MainActor.run { LauncherService() }
-        let provider = ThemeProvider(themesDirectory: fx.themesDir, launcher: launcher)
-        let request = SearchRequest(text: "", limit: 5000, isBound: true)
-        let (items, cold) = try await timed { try await provider.search(request) }
+        let core = ThemeCore(themesDirectory: fx.themesDir, bundledThemesDirectory: nil)
+        let (items, cold) = try await timed {
+            await core.search(query: "", currentThemeID: nil, themingEnabled: false)
+        }
         XCTAssertGreaterThanOrEqual(items.count, 1000)
-        let (warmItems, warm) = try await timed { try await provider.search(request) }
+        let (warmItems, warm) = try await timed {
+            await core.search(query: "", currentThemeID: nil, themingEnabled: false)
+        }
         XCTAssertEqual(warmItems.count, items.count)
-        let filtered = try await provider.search(SearchRequest(text: "Scale 0999", limit: 20, isBound: true))
+        let filtered = await core.search(query: "Scale 0999", currentThemeID: nil, themingEnabled: false)
         XCTAssertTrue(filtered.contains { $0.title == "Scale 0999" })
 
         XCTAssertLessThan(cold, 10_000)
@@ -338,13 +498,13 @@ final class ProviderScaleTests: XCTestCase {
         XCTAssertLessThan(bookmarkWarm, 1_000)
         report("bookmark", entries: 1000, cold: bookmarkCold, warm: bookmarkWarm, results: bookmarks.count)
 
-        let snippet = SnippetProvider(bridge: bridge, fileURL: fx.snippetsFile)
+        let snippet = SnippetsCore(fileURL: fx.snippetsFile)
         let (snippets, snippetCold) = try await timed {
-            try await snippet.search(SearchRequest(text: "", limit: 5000, isBound: true))
+            try await snippet.search(query: "", isBound: true, host: ScaleSnippetsHost())
         }
         XCTAssertEqual(snippets.count, 1000)
         let (_, snippetWarm) = try await timed {
-            try await snippet.search(SearchRequest(text: "", limit: 5000, isBound: true))
+            try await snippet.search(query: "", isBound: true, host: ScaleSnippetsHost())
         }
         XCTAssertLessThan(snippetCold, 5_000)
         XCTAssertLessThan(snippetWarm, 1_000)
@@ -482,7 +642,7 @@ final class ProviderScaleTests: XCTestCase {
         let provider = PortProvider(
             launcher: launcher,
             bridge: ScaleBridge(),
-            run: { args, _ in
+            run: { args, _, _ in
                 if args.contains("-d") {
                     return ProcessResult(status: 0, stdout: Data(), stderr: Data())
                 }
@@ -547,22 +707,28 @@ final class ProviderScaleTests: XCTestCase {
 
     func testBitwardenProviderThousandItems() async throws {
         let fx = try await fixture()
-        let launcher = await MainActor.run { LauncherService() }
         let bwPath = fx.fakeBin.appendingPathComponent("bw").path
         let vault = BitwardenVault(persistCache: false, session: "scale-session")
-        let provider = BitwardenProvider(
-            kind: .passwords,
+        let service = BitwardenService(
             vault: vault,
-            bridge: ScaleBridge(),
-            launcher: launcher,
+            environment: [:],
             resolveTool: { bwPath }
         )
-        let request = SearchRequest(text: "", limit: 5000, isBound: true)
-        let (items, cold) = try await timed { try await provider.search(request) }
+        let host = ScaleBitwardenHost()
+        let request = SearchRequest(text: "", limit: 5000, isBound: true, trigger: "bw")
+        let (items, cold) = try await timed {
+            await service.search(request, kind: .passwords, host: host)
+        }
         XCTAssertEqual(items.count, 1000)
-        let (warmItems, warm) = try await timed { try await provider.search(request) }
+        let (warmItems, warm) = try await timed {
+            await service.search(request, kind: .passwords, host: host)
+        }
         XCTAssertEqual(warmItems.count, 1000)
-        let filtered = try await provider.search(SearchRequest(text: "Scale Item 0999", limit: 20, isBound: true))
+        let filtered = await service.search(
+            SearchRequest(text: "Scale Item 0999", limit: 20, isBound: true, trigger: "bw"),
+            kind: .passwords,
+            host: host
+        )
         XCTAssertTrue(filtered.contains { $0.title == "Scale Item 0999" })
 
         XCTAssertGreaterThanOrEqual(cold, 140)
@@ -601,9 +767,10 @@ final class ProviderScaleTests: XCTestCase {
         let launcher = await MainActor.run { LauncherService() }
         try await withFakeBin(fx.fakeBin) {
             let bridge = ScaleBridge()
-            let paths = try makePathsProvider(fixture: fx, launcher: launcher)
-            await paths.prewarm(homeConsent: true)
-            _ = try await waitForPathsSnapshot(paths, minimum: 1000)
+            let filesCore = try makeFilesCore(fixture: fx)
+            await filesCore.prewarm()
+            _ = try await waitForPathsSnapshot(filesCore, minimum: 1000)
+            let paths = FilesCoreScaleProvider(core: filesCore)
 
             let ghPayload = fx.ghReposJSON
             let lsofPayload = Data(fx.lsofPayload.utf8)
@@ -626,7 +793,7 @@ final class ProviderScaleTests: XCTestCase {
             let port = PortProvider(
                 launcher: launcher,
                 bridge: bridge,
-                run: { args, _ in
+                run: { args, _, _ in
                     if args.contains("-d") { return ProcessResult(status: 0, stdout: Data(), stderr: Data()) }
                     return ProcessResult(status: 0, stdout: lsofPayload, stderr: Data())
                 }
@@ -638,19 +805,15 @@ final class ProviderScaleTests: XCTestCase {
                 bridge: bridge,
                 resolveTool: { dockerPath }
             )
-            let bwPath = fx.fakeBin.appendingPathComponent("bw").path
-            let bw = BitwardenProvider(
-                kind: .passwords,
-                vault: BitwardenVault(persistCache: false, session: "scale-session"),
-                bridge: bridge,
-                launcher: launcher,
-                resolveTool: { bwPath }
-            )
-            let gh = GitHubProvider(
-                kind: .repos,
-                launcher: launcher,
-                bridge: bridge,
-                run: { _, _, _ in ProcessResult(status: 0, stdout: ghPayload, stderr: Data()) }
+            let gh = GitHubCoreScaleProvider(
+                core: GitHubCore(
+                    run: { _, _, _ in ProcessResult(status: 0, stdout: ghPayload, stderr: Data()) },
+                    resolveTool: { _ in "/usr/bin/gh" },
+                    cwd: { "/tmp/not-a-repo" },
+                    devxRoots: { [] },
+                    home: { "/Users/test" }
+                ),
+                kind: .repos
             )
             let zj = ZellijProvider(terminal: "kitty", launcher: launcher, bridge: bridge)
             let proj = ProjectProvider(launcher: launcher, bridge: bridge, terminal: "kitty")
@@ -674,9 +837,9 @@ final class ProviderScaleTests: XCTestCase {
                     toolPath: { "/usr/bin/true" }
                 ),
                 EmojiProvider(),
-                ThemeProvider(themesDirectory: fx.themesDir, launcher: launcher),
+                ThemeCoreScaleProvider(core: ThemeCore(themesDirectory: fx.themesDir, bundledThemesDirectory: nil)),
                 BookmarkProvider(fileURL: fx.bookmarksFile),
-                SnippetProvider(bridge: bridge, fileURL: fx.snippetsFile),
+                SnippetsCoreScaleProvider(core: SnippetsCore(fileURL: fx.snippetsFile)),
                 CommandProvider(launcher: launcher, bridge: bridge, fileURL: fx.commandsFile),
                 external,
                 SSHProvider(launcher: launcher, terminalApp: "kitty", configURL: fx.sshConfig),
@@ -685,7 +848,6 @@ final class ProviderScaleTests: XCTestCase {
                 port,
                 docker,
                 zj,
-                bw,
                 proj,
                 paths,
             ]
@@ -745,7 +907,6 @@ final class ProviderScaleTests: XCTestCase {
                 ("port", "/port"),
                 ("docker", "/docker"),
                 ("zj", "/zj"),
-                ("bw", "/bw"),
                 ("proj", "/proj"),
                 ("paths", "/neo"),
             ]

@@ -1,6 +1,7 @@
 import Foundation
 import PalettePlatform
 import ServiceManagement
+import PaletteCore
 
 /// Login item and LaunchServices reconciliation, run off the main actor after
 /// launch. `sfltool dumpbtm` can write more than a pipe buffer and `lsregister`

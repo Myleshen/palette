@@ -13,31 +13,55 @@ DEBUG_BINARY := $(DEBUG_BIN_PATH)/$(APP_NAME)
 # Missing git (a source tarball, CI without history) just skips the key.
 COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null)
 
-.PHONY: all build app install run test clean debug debug-app layout-check e2e e2e-live e2e-scale specs release-check
+.PHONY: all build palette app install run test clean debug debug-app layout-check e2e e2e-live e2e-scale specs release-check
 
 all: app
 
 build:
 	swift build -c release
 
-# assemble_bundle <bundle> <binary>
+palette:
+	swift build -c release --product PaletteCLI
+
+# assemble_bundle <bundle> <binary> <bin-dir> <bundle-id>
 define assemble_bundle
 	rm -rf "$(1)"
 	mkdir -p "$(1)/Contents/MacOS" "$(1)/Contents/Resources"
 	@# Keep the dev build out of Spotlight so it does not shadow the installed app.
 	touch "$(BUILD_DIR)/.metadata_never_index"
 	cp "$(2)" "$(1)/Contents/MacOS/$(APP_NAME)"
+	mkdir -p "$(1)/Contents/Helpers"
+	cp "$(3)/PaletteCLI" "$(1)/Contents/Helpers/palette"
+	chmod +x "$(1)/Contents/Helpers/palette"
+	codesign --force --sign - --identifier "$(4)" --requirements '=designated => identifier "$(4)"' "$(1)/Contents/Helpers/palette"
 	cp Resources/Info.plist "$(1)/Contents/Info.plist"
 	if [ -n "$(COMMIT)" ]; then plutil -insert PaletteCommit -string "$(COMMIT)" "$(1)/Contents/Info.plist"; fi
 	cp Resources/AppIcon.icns "$(1)/Contents/Resources/AppIcon.icns"
 	cp -R Resources/Themes "$(1)/Contents/Resources/Themes"
 	cp -R Resources/Providers "$(1)/Contents/Resources/Providers"
 	cp -R Resources/Examples "$(1)/Contents/Resources/Examples"
+	cp -R Resources/Plugins "$(1)/Contents/Resources/Plugins"
+	cp "$(3)/BitwardenPlugin" "$(1)/Contents/Resources/Plugins/bitwarden/bitwarden-plugin"
+	chmod +x "$(1)/Contents/Resources/Plugins/bitwarden/bitwarden-plugin"
+	cp "$(3)/SnippetsPlugin" "$(1)/Contents/Resources/Plugins/snip/snippets-plugin"
+	chmod +x "$(1)/Contents/Resources/Plugins/snip/snippets-plugin"
+	cp "$(3)/ThemePlugin" "$(1)/Contents/Resources/Plugins/theme/theme-plugin"
+	chmod +x "$(1)/Contents/Resources/Plugins/theme/theme-plugin"
+	cp "$(3)/GitHubPlugin" "$(1)/Contents/Resources/Plugins/github/github-plugin"
+	chmod +x "$(1)/Contents/Resources/Plugins/github/github-plugin"
+	cp "$(3)/FilesPlugin" "$(1)/Contents/Resources/Plugins/neo/files-plugin"
+	chmod +x "$(1)/Contents/Resources/Plugins/neo/files-plugin"
+	cp "$(3)/FilesPlugin" "$(1)/Contents/Resources/Plugins/neof/files-plugin"
+	chmod +x "$(1)/Contents/Resources/Plugins/neof/files-plugin"
+	cp "$(3)/CapturePlugin" "$(1)/Contents/Resources/Plugins/shot/capture-plugin"
+	chmod +x "$(1)/Contents/Resources/Plugins/shot/capture-plugin"
+	cp "$(3)/CapturePlugin" "$(1)/Contents/Resources/Plugins/rec/capture-plugin"
+	chmod +x "$(1)/Contents/Resources/Plugins/rec/capture-plugin"
 endef
 
 app: build
-	$(call assemble_bundle,$(APP),$(BINARY))
-	codesign --force --deep --sign - --requirements '=designated => identifier "$(BUNDLE_ID)"' "$(APP)"
+	$(call assemble_bundle,$(APP),$(BINARY),$(BIN_PATH),$(BUNDLE_ID))
+	codesign --force --sign - --requirements '=designated => identifier "$(BUNDLE_ID)"' "$(APP)"
 	@echo "Built $(APP)"
 
 install: app
@@ -53,11 +77,11 @@ run: app
 # to the debug bundle id, not the terminal or agent that spawned the process.
 debug-app:
 	swift build
-	$(call assemble_bundle,$(DEBUG_APP),$(DEBUG_BINARY))
+	$(call assemble_bundle,$(DEBUG_APP),$(DEBUG_BINARY),$(DEBUG_BIN_PATH),$(DEBUG_BUNDLE_ID))
 	plutil -replace CFBundleIdentifier -string "$(DEBUG_BUNDLE_ID)" "$(DEBUG_APP)/Contents/Info.plist"
 	plutil -replace CFBundleName -string "Palette Debug" "$(DEBUG_APP)/Contents/Info.plist"
 	plutil -replace CFBundleDisplayName -string "Palette Debug" "$(DEBUG_APP)/Contents/Info.plist"
-	codesign --force --deep --sign - --requirements '=designated => identifier "$(DEBUG_BUNDLE_ID)"' "$(DEBUG_APP)"
+	codesign --force --sign - --requirements '=designated => identifier "$(DEBUG_BUNDLE_ID)"' "$(DEBUG_APP)"
 	@echo "Built $(DEBUG_APP)"
 	open "$(DEBUG_APP)"
 

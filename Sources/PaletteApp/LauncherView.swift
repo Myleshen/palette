@@ -700,6 +700,7 @@ struct ActionRow: View {
         case .run: return "terminal"
         case .openPath, .openPathWith: return "arrow.up.forward.app"
         case .reveal: return "folder"
+        case .themeApply: return "paintbrush.pointed"
         case .custom: return "sparkles"
         }
     }

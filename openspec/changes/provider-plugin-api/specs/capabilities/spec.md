@@ -40,15 +40,27 @@ SHALL only warn.
 
 ### Requirement: Capability declarations
 
-A plugin SHALL declare each capability it implements and MAY declare a trigger
-per capability. Palette SHALL route a trigger to the plugin that declares it,
-and SHALL route a capability's generic trigger to the selected implementation of
-that capability rather than to a fixed integration.
+A plugin SHALL declare each capability it implements and MAY declare one or more
+triggers per capability. Palette SHALL route a declared trigger to the plugin
+that declares it, and SHALL route a capability's generic trigger to the selected
+implementation of that capability rather than to a fixed integration.
 
 #### Scenario: Declared trigger
 
 - **WHEN** a plugin declares the `passwords` capability with trigger `pw`
 - **THEN** typing `/pw` queries that plugin
+
+#### Scenario: Multiple declared triggers
+
+- **WHEN** a plugin declares the `passwords` capability with triggers `bw`,
+  `bwu`, `bwt`, `bwn` and `bwo`
+- **THEN** every one of those triggers is accepted and routed to that plugin
+
+#### Scenario: Multiple codehost triggers
+
+- **WHEN** a plugin declares the `codehost` capability with triggers `gh`,
+  `ghp`, `ghi`, `gha`, `ghn`, `ghr` and `ghb`
+- **THEN** every one of those triggers is accepted and routed to that plugin
 
 #### Scenario: Generic trigger without an implementation
 
@@ -57,12 +69,120 @@ that capability rather than to a fixed integration.
 - **THEN** the list shows one row that names the capability and says what to
   install, instead of an empty list
 
+### Requirement: Generic capability triggers
+
+Palette SHALL own one generic trigger per capability: `passwords` (`pw`),
+`codehost` (`code`), `clipboard` (`clip`), `appindex` (`apps`), `files`
+(`files`), `snippets` (`snip`), `capture` (`cap`) and `theme` (`theme`). Each
+SHALL route to the selected eligible implementation, or to the kernel provider
+for `clipboard` and `appindex`.
+
+#### Scenario: Plugin capability triggers
+
+- **WHEN** the user types `/pw`, `/code`, `/files`, `/snip`, `/cap` or `/theme`
+- **THEN** each query routes to the selected implementation for that capability
+
+#### Scenario: Kernel capabilities
+
+- **WHEN** the user types `/clip` or `/apps`
+- **THEN** the kernel clipboard or app index provider answers
+
+### Requirement: Bundled plugin coverage
+
+Palette SHALL ship first-party JSON-RPC plugins: `bitwarden` (`passwords`:
+`bw`, `bwu`, `bwt`, `bwn`, `bwo`), `github` (`codehost`: `gh`, `ghp`, `ghi`,
+`gha`, `ghn`, `ghr`, `ghb`), `neo`/`neof` (`files`: `edit`/`editf`), `snip`
+(`snippets`: `snip`), `theme` (`theme`: `theme`) and `shot`/`rec` (`capture`:
+`shot`/`rec`). Clipboard, app index, `/shots` and `/ocr` SHALL stay in the kernel.
+
+#### Scenario: Bundled triggers
+
+- **WHEN** the user types `/bwt`, `/ghb`, `/editf`, `/snip`, `/theme`, `/shot`
+  or `/rec`
+- **THEN** the matching bundled plugin answers
+
+#### Scenario: Capture plugin tie
+
+- **WHEN** both bundled capture plugins implement `capture` with equal priority
+  and no selection or preference is configured
+- **THEN** `/cap` routes to `rec`, and selecting `shot` in `[capabilities]` or
+  `[plugins.prefer]` routes `/cap` to `shot`
+
+### Requirement: Capture capability boundary
+
+Capture plugins SHALL expose only `capture.begin`, `capture.stop`, `capture.list`
+and `capture.open` plus row search and actions. Palette SHALL keep capture UI,
+Screen Recording permission, display choice, annotator, recording options,
+control bar, boundary overlay and OCR in the kernel, and `/shots` and `/ocr`
+SHALL remain kernel providers.
+
+#### Scenario: Capture action asks the kernel
+
+- **WHEN** the user activates a `/shot` or `/rec` row
+- **THEN** the plugin calls the capture host service and the kernel runs the
+  capture UI and permission checks
+
+#### Scenario: Capture listing shape
+
+- **WHEN** `capture.list` returns rows
+- **THEN** each row carries `kind`, `path` and optional `durationMs`, and
+  `capture.open` opens a path through the kernel
+
+### Requirement: Capability selection and fallback
+
+Palette SHALL select one implementation per capability from
+`[capabilities] <capability> = "<plugin-id>"` or the Settings → Plugins picker.
+When the selected plugin is unavailable Palette SHALL fall back to the next
+eligible implementation and show a row naming it and the reason; the kernel
+SHALL keep serving `clipboard` and `appindex` generic triggers.
+
+#### Scenario: Selected implementation routes the generic trigger
+
+- **WHEN** the `passwords` capability selects `sh.1password` and the user types
+  `/pw github`
+- **THEN** the query goes to `sh.1password` with capability `passwords` and
+  trigger `pw`
+- **AND** switching the selection changes where `/pw` routes without editing
+  the trigger
+
+#### Scenario: Selected implementation disabled
+
+- **WHEN** `[capabilities] passwords = "sh.1password"` and `sh.1password` is
+  disabled while `bitwarden` is installed
+- **THEN** `/pw` routes to `bitwarden`
+- **AND** a visible row says `sh.1password is disabled — using bitwarden`
+- **AND** a diagnostic records the fallback
+
+#### Scenario: Fallback ordering
+
+- **WHEN** the explicit selection is unavailable and several plugins implement
+  the capability
+- **THEN** `[plugins] prefer` (keyed by trigger or capability) wins, then higher
+  `priority`, then the lexicographically smaller plugin id
+
+#### Scenario: Two plugins claim one trigger
+
+- **WHEN** two installed plugins declare the same trigger and no preference is
+  configured
+- **THEN** the higher-priority plugin answers, the lexicographically smaller id
+  breaks a tie, the loser stays installed and listable, and a diagnostic names
+  both
+
+#### Scenario: Kernel fallback
+
+- **WHEN** no plugin implements `clipboard` or `appindex` and the user types
+  `/clip` or `/apps`
+- **THEN** the kernel clipboard or app index provider answers, as it did before
+  plugins existed
+
+
 ### Requirement: Permission consent
 
 Palette SHALL show the permissions a plugin declares the first time that plugin
 is used, SHALL record the answer per plugin version, and SHALL allow the answer
-to be changed later. A call to a service the user denied SHALL fail with the
-permission-denied error and a visible explanation, never with an empty result.
+to be changed later in Settings → Plugins. A call to a service the user denied
+SHALL fail with the permission-denied error and a visible explanation, never
+with an empty result.
 
 #### Scenario: Granting clipboard access
 
@@ -129,3 +249,52 @@ degraded with a reason instead of disappearing.
 - **WHEN** an installed plugin's manifest changes on disk
 - **THEN** Palette reloads it without a restart and keeps the rest of the
   plugins running
+
+### Requirement: Headless plugin validation and git install
+
+Palette SHALL ship a headless `palette` helper (built as `PaletteCLI`, packaged
+at `Palette.app/Contents/Helpers/palette`) whose `plugins validate [path]` and
+`plugins install git+<url> [--ref <branch|tag>] [--force]` commands run without
+the app. Validation SHALL print one diagnostic per line and exit non-zero on
+errors; install SHALL shallow-clone, validate, refuse an existing id unless
+`--force`, and atomically move the plugin into
+`$XDG_CONFIG_HOME/palette/plugins/<id>/`.
+
+#### Scenario: Validate without the app
+
+- **WHEN** the user runs `palette plugins validate <dir>` while Palette is not running
+- **THEN** it checks `plugin.toml` locally, prints diagnostics and exits
+  non-zero only on errors
+
+#### Scenario: Install from git
+
+- **WHEN** the user runs `palette plugins install git+file:///path/to/repo`
+- **THEN** the plugin is cloned, validated, installed under the user plugins
+  directory without `.git`, and an existing id is refused unless `--force`
+
+### Requirement: Socket CLI and MCP clients
+
+While running, Palette SHALL listen on
+`$XDG_STATE_HOME/palette/palette.sock` (socket 0600, directory 0700) speaking
+NDJSON JSON-RPC 2.0. The `palette` helper SHALL provide `search`, `action`,
+`watch`, `plugins list|enable|disable` and `mcp`; every socket command SHALL
+exit 2 with `Palette is not running` when the app is not running and SHALL NOT
+launch the GUI. MCP tools `palette_search`, `palette_action`,
+`palette_clipboard` and `palette_theme` SHALL map onto socket methods.
+
+#### Scenario: App not running
+
+- **WHEN** the user runs `palette search "x"` with Palette closed
+- **THEN** the command prints `Palette is not running` and exits 2
+
+#### Scenario: Search matches the panel
+
+- **WHEN** the user runs `palette search "github pr" --json --trigger ghp` with
+  Palette running
+- **THEN** the helper returns the same rows in the same order as the panel
+
+#### Scenario: MCP tools
+
+- **WHEN** an MCP client calls `tools/list` on `palette mcp`
+- **THEN** the server lists `palette_search`, `palette_action`,
+  `palette_clipboard` and `palette_theme`

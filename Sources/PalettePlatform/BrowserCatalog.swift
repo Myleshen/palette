@@ -1,4 +1,5 @@
 import Foundation
+import PaletteCore
 
 /// The Chromium-based browsers Palette is willing to hand web apps to.
 /// Validation lives here so the Settings UI and tests share one rule.

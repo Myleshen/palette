@@ -5,14 +5,6 @@ import XCTest
 @testable import PaletteProviders
 @testable import PaletteApp
 
-private actor RecordingGlassBridge: HostBridge {
-    private(set) var messages: [String] = []
-
-    func prompt(kind: PromptKind, title: String, placeholder: String?) async -> String? { nil }
-    func notify(_ message: String) async { messages.append(message) }
-    func copyToClipboard(_ text: String, concealed: Bool, clearAfterMs: Int?) async {}
-}
-
 final class RecordingGlassControlsTests: XCTestCase {
     private let displays = [
         CaptureDisplay(index: 1, name: "Built-in", width: 1728, height: 1117, displayID: 10),
@@ -73,93 +65,6 @@ final class RecordingGlassControlsTests: XCTestCase {
         XCTAssertFalse(cancelled)
         XCTAssertEqual(cancelledChooserCalls, 1)
         XCTAssertEqual(cancelledCaptured, 0, "Escape cancels the full-screen capture")
-    }
-
-    @MainActor
-    func testShotProviderSkipsChooseDisplayForRegionAndWindow() async throws {
-        let service = CaptureService()
-        let bridge = RecordingGlassBridge()
-        var chooserCalls = 0
-        var captured: [(CaptureMode, Int?)] = []
-        let provider = ShotProvider(
-            service: service,
-            bridge: bridge,
-            lastScreenshot: { nil },
-            beforeCapture: {},
-            chooseDisplay: {
-                chooserCalls += 1
-                return .capture(display: 2)
-            },
-            capture: { mode, display in captured.append((mode, display)) }
-        )
-
-        for mode in [CaptureMode.region, CaptureMode.window] {
-            let item = PaletteItem(
-                id: "shot:\(mode.rawValue)",
-                title: "Capture",
-                icon: .symbol("camera.viewfinder"),
-                group: "Screenshot",
-                score: 1,
-                actions: [PaletteAction(
-                    id: mode.rawValue,
-                    title: "Capture",
-                    kind: .custom,
-                    value: .text(mode.rawValue)
-                )],
-                providerID: "shot",
-                providerName: "Screenshot"
-            )
-            try await provider.activate(item, action: item.actions[0])
-        }
-        XCTAssertEqual(chooserCalls, 0, "region and window drags do not ask for a display")
-        XCTAssertEqual(captured.map(\.0), [.region, .window])
-        XCTAssertEqual(captured.map(\.1), [nil, nil], "no display flag reaches screencapture")
-
-        let screenItem = PaletteItem(
-            id: "shot:screen",
-            title: "Capture",
-            icon: .symbol("camera.viewfinder"),
-            group: "Screenshot",
-            score: 1,
-            actions: [PaletteAction(id: "screen", title: "Capture", kind: .custom, value: .text("screen"))],
-            providerID: "shot",
-            providerName: "Screenshot"
-        )
-        try await provider.activate(screenItem, action: screenItem.actions[0])
-        XCTAssertEqual(chooserCalls, 1, "full-screen still asks through chooseDisplay")
-        XCTAssertEqual(captured.last?.0, .screen)
-        XCTAssertEqual(captured.last?.1, 2)
-
-        let messages = await bridge.messages
-        XCTAssertTrue(messages.isEmpty)
-    }
-
-    @MainActor
-    func testShotProviderReportsCancelledScreenCapture() async throws {
-        let bridge = RecordingGlassBridge()
-        var captureCalls = 0
-        let provider = ShotProvider(
-            service: CaptureService(),
-            bridge: bridge,
-            lastScreenshot: { nil },
-            beforeCapture: {},
-            chooseDisplay: { .cancelled },
-            capture: { _, _ in captureCalls += 1 }
-        )
-        let item = PaletteItem(
-            id: "shot:screen",
-            title: "Capture",
-            icon: .symbol("camera.viewfinder"),
-            group: "Screenshot",
-            score: 1,
-            actions: [PaletteAction(id: "screen", title: "Capture", kind: .custom, value: .text("screen"))],
-            providerID: "shot",
-            providerName: "Screenshot"
-        )
-        try await provider.activate(item, action: item.actions[0])
-        XCTAssertEqual(captureCalls, 0)
-        let messages = await bridge.messages
-        XCTAssertEqual(messages, ["Screenshot cancelled"])
     }
 
     // MARK: - Recording control bar lifecycle

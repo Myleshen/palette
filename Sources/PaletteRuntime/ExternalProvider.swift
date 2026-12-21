@@ -32,7 +32,7 @@ private final class LineReader: @unchecked Sendable {
 /// An out-of-process command provider speaking the NDJSON protocol from
 /// PROVIDERS.html. It is started lazily, queries are serialized, and a crash is
 /// isolated from the host.
-public actor ExternalProvider: PaletteProvider {
+public actor ExternalProvider: PaletteProvider, ShutdownableProvider {
     private struct ActiveQuery {
         var id: String
         var items: [PaletteItem]

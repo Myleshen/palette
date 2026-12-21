@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import PaletteCore
 
 /// Launches a configured web app as a Chromium app window (`--app=…`), using a
 /// dedicated Palette profile. That keeps web apps out of normal browser tabs and

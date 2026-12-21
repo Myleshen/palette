@@ -1,4 +1,5 @@
 import Foundation
+import PaletteCore
 
 /// macOS appearance is user-wide. A light palette applied onto a dark system
 /// looks like two different desktops, so Palette mirrors the palette's

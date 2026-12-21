@@ -1,0 +1,51 @@
+id = "neo"
+name = "Editor"
+version = "3.0.0"
+protocol = 1
+entry = ["./files-plugin"]
+capabilities = ["files"]
+permissions = ["files.read", "terminal", "notify"]
+priority = 60
+
+[[triggers]]
+trigger = "edit"
+capability = "files"
+label = "Editor"
+short_name = "Editor"
+icon = "pencil"
+
+[settings]
+type = "object"
+
+[settings.properties.kind]
+type = "string"
+default = "any"
+enum = ["any", "files", "directories"]
+
+[settings.properties.scope_name]
+type = "string"
+default = "home"
+
+[settings.properties.open_with]
+type = "string"
+default = "editor"
+
+[settings.properties.secondary]
+type = "string"
+default = "reveal"
+
+[settings.properties.max_results]
+type = "integer"
+default = 2000
+
+[settings.properties.max_entries]
+type = "integer"
+default = 150000
+
+[settings.properties.refresh_interval]
+type = "integer"
+default = 300
+
+[settings.properties.freeform]
+type = "boolean"
+default = true

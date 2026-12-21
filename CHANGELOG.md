@@ -1,5 +1,107 @@
 # Changelog
 
+## 3.0.0 — 2026-12-21
+
+### Added
+
+- **Provider/plugin platform v3.** Plugins are directories under
+  `~/.config/palette/plugins/<id>/` with a validated `plugin.toml` manifest and
+  speak newline-delimited JSON-RPC 2.0 over stdio (protocol 1, streaming rows,
+  host services, permissions, timeouts, backoff, debounced hot reload).
+  Capabilities (`passwords`, `codehost`, `clipboard`, `appindex`, `files`,
+  `snippets`, `capture`, `theme`) select one implementation each, with
+  kernel-owned generic triggers (`/pw`, `/code`, `/clip`, `/apps`, `/files`,
+  `/snip`, `/cap`, `/theme`), `[capabilities]` selection, `[plugins]
+  prefer/disabled/pin`, and visible fallback rows plus diagnostics.
+- **Permissions and keyed secrets.** First use of a plugin asks for its
+  declared permissions (Allow / Allow once / Deny), recorded per plugin
+  version. Denials return permission-denied and a visible row; Settings →
+  Plugins can Allow or Reset. Plugins read and write per-plugin secrets through
+  the host `secret` service behind `secret.<key>` grants; values live in
+  `plugins.db` (0600), never in argv, and reach the environment only through a
+  declared, granted `[env]` mapping.
+- **Bundled first-party plugins.** `bitwarden` (`passwords`; `/bw`, `/bwu`,
+  `/bwt`, `/bwn`, `/bwo`), `github` (`codehost`; `/gh`, `/ghp`, `/ghi`, `/gha`,
+  `/ghn`, `/ghr`, `/ghb`), `neo` and `neof` (`files`; `/edit`, `/editf` with
+  the fd + fzf paths engine), `snip` (`snippets`), `theme` (`theme`) and
+  `shot`/`rec` (`capture`) ship as Swift executables under
+  `Resources/Plugins/`. Capture UI, Screen Recording permission, the display
+  chooser, annotator, recording options/control/boundary and OCR stay in the
+  kernel; `/shots`, `/ocr`, `/clip` and `/apps` remain kernel providers.
+- **Settings → Plugins.** Capability implementation pickers, enable/disable
+  toggles, Allow/Reset permissions, open plugins folder and lifecycle
+  diagnostics; choices persist to `[capabilities]` and `[plugins] disabled`
+  and reload without restarting. Settings has 23 panes, including Linkwarden
+  and Scheduled scripts.
+- **Headless `palette` CLI, Unix socket and MCP.** Packaged inside the app at
+  `Palette.app/Contents/Helpers/palette` (SwiftPM product `PaletteCLI`) with
+  `search`, `action`, `watch`,
+  `plugins list|validate|enable|disable|install git+<url>` and `mcp`. The app
+  listens on `$XDG_STATE_HOME/palette/palette.sock` (socket 0600, directory
+  0700); commands exit 2 with `Palette is not running` when the app is not
+  running. `plugins validate` and `plugins install` run locally without the
+  app. MCP stdio exposes `palette_search`, `palette_action`, `palette_clipboard`
+  and `palette_theme`.
+- **Plugin examples.** `Resources/Examples/plugins/sh.1password/` is a
+  third-party-style `passwords` plugin installed by copying its directory;
+  `Resources/Examples/hello/` remains the legacy `provider.toml` command shim
+  example.
+
+### Changed
+
+- Legacy `provider.toml` command providers keep working through the JSON-RPC
+  translation shim. Old `engine = "paths"` manifests are rejected with a
+  migration diagnostic in favour of the bundled `neo`/`neof` files plugins.
+- **Carried 2.25.0 features.** Scheduled scripts (`/cron`, `cron.toml`,
+  Settings → Scheduled scripts), Linkwarden (`/lw`, `/lwc`, `/lwt`), GitHub
+  branches (`/ghb`), auto wallpaper rotation, the single Auto/Dark/Light
+  Appearance setting, and `/port` full-command preview/search are included in
+  3.0.0 (see 2.25.0 below for details).
+
+## 2.25.0 — 2026-12-21
+
+### Added
+
+- **Scheduled scripts (`/cron` and Settings → Scheduled scripts).** Palette runs
+  `cron.toml` scripts while it is open in local time, coalesces missed runs
+  after sleep or relaunch to one per script, never overlaps the same script,
+  captures the last 256 KB of output into SQLite, keeps the last 5 runs by
+  default, and notifies on success and failure. The provider lists, filters,
+  adds, runs now, views output, toggles and deletes entries; Settings edits the
+  same file with shell discovery and validation. Invalid rows stay visible and
+  are skipped, and the scheduler reloads as soon as Settings saves.
+- **Linkwarden provider (`/lw`, `/lwc`, `/lwt`).** Self-hosted Linkwarden
+  bookmarks, collections and tags with search, create/edit/move/pin/archive/
+  delete, confirmed destructive actions, and full CRUD for collections and
+  tags. Settings → Linkwarden stores the server URL in `config.toml` and the
+  API token in an encrypted user-only local file (or `LINKWARDEN_TOKEN`), never
+  shown again, logged, or written to `config.toml`.
+- **GitHub branches via `/ghb` and devx.** Lists Local and Origin branches for
+  the current repository or a registered devx project, marks the current
+  branch, checks out (tracking origin-only branches), fetches origin, creates
+  devx worktrees, copies branch names and opens branches on GitHub.
+- **Auto wallpaper.** Rotates the wallpaper folder on a configurable interval
+  (10 minutes–24 hours) in sequential, shuffled or shuffle-each-cycle order,
+  spreads each picture across every display and Space, applies its palette,
+  and persists rotation state in SQLite so restarts resume the interval.
+  Manual picks reseed the rotation and external desktop changes reset it.
+- **One Appearance setting.** The Auto / Dark / Light picker now drives both
+  the palette variant and macOS appearance for themes and wallpapers. Legacy
+  `system_appearance` keys are ignored quietly and dropped on the next save.
+- **Ports preview and search.** `/port` now shows the full command line,
+  executable path, PID/user and working directory in the preview, and search
+  matches arguments and executable paths as well as process names.
+
+### Fixed
+
+- **Ports provider stays stale-while-revalidate.** The new full-command
+  listing keeps the shared stale cache and tool locator so repeated `/port`
+  queries answer immediately while refreshing in the background.
+- **Theming settings keep templates, zsh and transparency controls.** The
+  merged Settings window preserves main's template editor/reset, zsh target
+  and per-host transparency controls alongside auto wallpaper and the single
+  Appearance picker.
+
 ## 2.24.2 — 2026-12-20
 
 ### Changed

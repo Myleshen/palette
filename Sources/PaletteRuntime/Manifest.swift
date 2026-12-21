@@ -1,36 +1,6 @@
 import Foundation
 import PaletteCore
-import PalettePlatform
 import TOMLKit
-
-public struct PathsManifest: Sendable, Equatable {
-    public var kind: PathKind
-    public var scope: String
-    public var openWith: String
-    public var secondary: String
-    public var maxResults: Int
-    public var freeform: Bool
-    /// Hard cap on one walk, `max_entries` in provider.toml.
-    public var maxEntries: Int
-
-    public init(
-        kind: PathKind,
-        scope: String = "projects",
-        openWith: String = "neovide",
-        secondary: String = "reveal",
-        maxResults: Int = 50,
-        freeform: Bool = false,
-        maxEntries: Int = 150_000
-    ) {
-        self.kind = kind
-        self.scope = scope
-        self.openWith = openWith
-        self.secondary = secondary
-        self.maxResults = maxResults
-        self.freeform = freeform
-        self.maxEntries = maxEntries
-    }
-}
 
 public struct ProviderManifest: Sendable, Identifiable, Equatable {
     public var id: String
@@ -44,7 +14,6 @@ public struct ProviderManifest: Sendable, Identifiable, Equatable {
     public var command: [String]
     public var timeoutMs: Int
     public var idleTimeoutS: Int
-    public var paths: PathsManifest?
     public var directory: URL
     public var isBundled: Bool
 
@@ -60,7 +29,6 @@ public struct ProviderManifest: Sendable, Identifiable, Equatable {
         command: [String] = [],
         timeoutMs: Int = 2_000,
         idleTimeoutS: Int = 300,
-        paths: PathsManifest? = nil,
         directory: URL = URL(fileURLWithPath: "."),
         isBundled: Bool = false
     ) {
@@ -75,7 +43,6 @@ public struct ProviderManifest: Sendable, Identifiable, Equatable {
         self.command = command
         self.timeoutMs = timeoutMs
         self.idleTimeoutS = idleTimeoutS
-        self.paths = paths
         self.directory = directory
         self.isBundled = isBundled
     }
@@ -182,30 +149,21 @@ public enum ManifestLoader {
 
         let engine = table.str("engine")
         let command = table.strArray("command") ?? []
-        var paths: PathsManifest?
 
         if engine == "paths" {
-            let kindRaw = table.str("kind") ?? "directories"
-            guard let kind = PathKind(rawValue: kindRaw) else {
-                diagnostics.append(Diagnostic(.error, "Provider '\(id)' has unknown kind '\(kindRaw)'.", source: "providers"))
-                return nil
-            }
-            paths = PathsManifest(
-                kind: kind,
-                scope: table.str("scope") ?? "projects",
-                openWith: table.str("open_with") ?? "neovide",
-                secondary: table.str("secondary") ?? "reveal",
-                maxResults: max(1, table.int("max_results") ?? 50),
-                freeform: table.bool("freeform") ?? false,
-                maxEntries: max(1, table.int("max_entries") ?? FDEnumerator.defaultMaxEntries)
-            )
+            diagnostics.append(Diagnostic(
+                .error,
+                "Provider '\(id)' uses engine \"paths\", which moved to the bundled neo/neof files plugins; remove \(url.path) or convert it to a command provider.",
+                source: "providers"
+            ))
+            return nil
         } else if engine != nil, engine != "command" {
             diagnostics.append(Diagnostic(.error, "Provider '\(id)' uses unknown engine '\(engine ?? "")'.", source: "providers"))
             return nil
         }
 
-        if command.isEmpty, engine != "paths" {
-            diagnostics.append(Diagnostic(.error, "Provider '\(id)' needs either engine = \"paths\" or a command array.", source: "providers"))
+        if command.isEmpty {
+            diagnostics.append(Diagnostic(.error, "Provider '\(id)' needs a command array.", source: "providers"))
             return nil
         }
 
@@ -221,7 +179,6 @@ public enum ManifestLoader {
             command: command,
             timeoutMs: max(100, table.int("timeout_ms") ?? 2_000),
             idleTimeoutS: max(10, table.int("idle_timeout_s") ?? 300),
-            paths: paths,
             directory: url.deletingLastPathComponent(),
             isBundled: isBundled
         )
