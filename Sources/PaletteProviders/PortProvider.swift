@@ -15,15 +15,17 @@ public final class PortProvider: PaletteProvider, @unchecked Sendable {
         icon: "symbol:network"
     )
 
+    public typealias CommandRunner = @Sendable ([String], String?, TimeInterval?) async throws -> ProcessResult
+
     private struct Listener: Sendable {
         var port: Int
         var pid: Int
         var command: String
+        var commandLine: String
+        var executablePath: String?
         var user: String
         var cwd: String?
     }
-
-    public typealias CommandRunner = @Sendable ([String], TimeInterval) async throws -> ProcessResult
 
     private let launcher: LauncherService
     private let bridge: HostBridge
@@ -33,7 +35,7 @@ public final class PortProvider: PaletteProvider, @unchecked Sendable {
     public init(
         launcher: LauncherService,
         bridge: HostBridge,
-        run: @escaping CommandRunner = { try await ProcessRunner.run($0, timeout: $1) }
+        run: @escaping CommandRunner = { try await ProcessRunner.run($0, cwd: $1, timeout: $2) }
     ) {
         self.launcher = launcher
         self.bridge = bridge
@@ -42,7 +44,7 @@ public final class PortProvider: PaletteProvider, @unchecked Sendable {
 
     public func search(_ request: SearchRequest) async throws -> [PaletteItem] {
         let listeners = try await cache.value(for: "listeners") {
-            try await self.listeners()
+            try await self.loadListeners()
         }
         guard !listeners.isEmpty else {
             guard request.isBound else { return [] }
@@ -61,7 +63,7 @@ public final class PortProvider: PaletteProvider, @unchecked Sendable {
         }
         let query = request.text.trimmingCharacters(in: .whitespacesAndNewlines)
         return listeners.compactMap { listener in
-            let haystack = "\(listener.port) \(listener.command) \(listener.pid) \(listener.cwd ?? "")"
+            let haystack = "\(listener.port) \(listener.command) \(listener.commandLine) \(listener.executablePath ?? "") \(listener.user) \(listener.pid) \(listener.cwd ?? "")"
             if !query.isEmpty, Ranking.score(query: query, candidate: haystack) == nil { return nil }
             return item(listener)
         }
@@ -114,6 +116,13 @@ public final class PortProvider: PaletteProvider, @unchecked Sendable {
                                          value: .object(["path": cwd])))
         }
         let subtitle = [listener.user, listener.command, cwd].compactMap { $0 }.joined(separator: " · ")
+        let executable = listener.executablePath ?? listener.command
+        var details = [
+            "Command: \(listener.commandLine)",
+            "Executable: \(executable)",
+            "PID: \(listener.pid) · User: \(listener.user)",
+        ]
+        if let cwd { details.append("CWD: \(cwd)") }
         return PaletteItem(
             id: "port:\(listener.port):\(listener.pid)",
             title: "localhost:\(listener.port)",
@@ -122,7 +131,7 @@ public final class PortProvider: PaletteProvider, @unchecked Sendable {
             badge: "TCP",
             score: 1_000,
             actions: actions,
-            preview: cwd.map { .files(paths: [$0]) },
+            preview: .text(details.joined(separator: "\n")),
             providerID: descriptor.id,
             providerName: descriptor.name
         )
@@ -132,9 +141,10 @@ public final class PortProvider: PaletteProvider, @unchecked Sendable {
         ToolLocator.shared.path(for: "lsof") ?? "/usr/sbin/lsof"
     }
 
-    private func listeners() async throws -> [Listener] {
+    private func loadListeners() async throws -> [Listener] {
         let result = try await run(
             [lsofPath, "-nP", "-iTCP", "-sTCP:LISTEN", "-FpcuLn"],
+            nil,
             8
         )
         var found: [(port: Int, pid: Int, command: String, user: String)] = []
@@ -158,10 +168,22 @@ public final class PortProvider: PaletteProvider, @unchecked Sendable {
             default: break
             }
         }
+        let pids = Array(Set(found.map(\.pid)))
         // One lsof call for every listener's cwd instead of one spawn per row.
-        let directories = await workingDirectories(pids: Array(Set(found.map(\.pid))))
+        let directories = await workingDirectories(pids: pids)
+        let processes = await processDetails(pids: pids)
         return found
-            .map { Listener(port: $0.port, pid: $0.pid, command: $0.command, user: $0.user, cwd: directories[$0.pid]) }
+            .map { entry in
+                Listener(
+                    port: entry.port,
+                    pid: entry.pid,
+                    command: entry.command,
+                    commandLine: processes.commands[entry.pid] ?? entry.command,
+                    executablePath: processes.executables[entry.pid],
+                    user: entry.user,
+                    cwd: directories[entry.pid]
+                )
+            }
             .sorted { $0.port < $1.port }
     }
 
@@ -169,6 +191,7 @@ public final class PortProvider: PaletteProvider, @unchecked Sendable {
         guard !pids.isEmpty,
               let result = try? await run(
                 [lsofPath, "-a", "-p", pids.map(String.init).joined(separator: ","), "-d", "cwd", "-Fn"],
+                nil,
                 5
               ) else { return [:] }
         var directories: [Int: String] = [:]
@@ -183,5 +206,31 @@ public final class PortProvider: PaletteProvider, @unchecked Sendable {
             }
         }
         return directories
+    }
+
+    private func processDetails(pids: [Int]) async -> (commands: [Int: String], executables: [Int: String]) {
+        guard !pids.isEmpty else { return ([:], [:]) }
+        let list = pids.map(String.init).joined(separator: ",")
+        let commandResult = try? await run(["/bin/ps", "-ww", "-p", list, "-o", "pid=,command="], nil, 5)
+        let executableResult = try? await run(["/bin/ps", "-ww", "-p", list, "-o", "pid=,comm="], nil, 5)
+        return (
+            commands: Self.parsePS(commandResult?.stdoutString ?? ""),
+            executables: Self.parsePS(executableResult?.stdoutString ?? "")
+        )
+    }
+
+    /// Parses `ps -o pid=,field=` lines. The value may contain spaces and
+    /// non-ASCII characters, so only the leading PID is split off.
+    static func parsePS(_ output: String) -> [Int: String] {
+        var values: [Int: String] = [:]
+        for line in output.split(separator: "\n", omittingEmptySubsequences: true) {
+            let trimmed = line.drop { $0 == " " || $0 == "\t" }
+            guard let separator = trimmed.firstIndex(where: { $0 == " " || $0 == "\t" }),
+                  let pid = Int(trimmed[..<separator]) else { continue }
+            let value = trimmed[separator...].drop { $0 == " " || $0 == "\t" }
+            guard !value.isEmpty else { continue }
+            values[pid] = String(value)
+        }
+        return values
     }
 }

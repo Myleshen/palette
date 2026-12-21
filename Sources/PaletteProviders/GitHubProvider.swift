@@ -47,6 +47,8 @@ public enum GitHubKind: String, Sendable, CaseIterable {
     case actions
     /// The account's notification inbox.
     case notifications
+    /// Local and cached origin branches through `devx`.
+    case branches
 
     public var trigger: String {
         switch self {
@@ -56,6 +58,7 @@ public enum GitHubKind: String, Sendable, CaseIterable {
         case .issues: return "ghi"
         case .actions: return "gha"
         case .notifications: return "ghn"
+        case .branches: return "ghb"
         }
     }
 
@@ -67,6 +70,7 @@ public enum GitHubKind: String, Sendable, CaseIterable {
         case .issues: return "GitHub Issues"
         case .actions: return "GitHub Actions"
         case .notifications: return "GitHub Notifications"
+        case .branches: return "GitHub Branches"
         }
     }
 
@@ -79,6 +83,7 @@ public enum GitHubKind: String, Sendable, CaseIterable {
         case .issues: return "Issues"
         case .actions: return "Actions"
         case .notifications: return "Notifications"
+        case .branches: return "Branches"
         }
     }
 
@@ -91,6 +96,7 @@ public enum GitHubKind: String, Sendable, CaseIterable {
         case .actions: return 3
         case .notifications: return 4
         case .repos: return 5
+        case .branches: return 6
         }
     }
 
@@ -102,6 +108,7 @@ public enum GitHubKind: String, Sendable, CaseIterable {
         case .issues: return "exclamationmark.circle"
         case .actions: return "play.rectangle"
         case .notifications: return "bell"
+        case .branches: return "arrow.triangle.branch"
         }
     }
 
@@ -113,6 +120,8 @@ public enum GitHubKind: String, Sendable, CaseIterable {
             return ["github", "actions", "workflow", "runs", "ci", trigger]
         case .notifications:
             return ["github", "notifications", "inbox", "unread", trigger]
+        case .branches:
+            return ["github", "branches", "branch", "checkout", "worktree", "devx", trigger]
         default:
             return ["github", "pr", "pull request", "issue", "review", trigger]
         }
@@ -152,11 +161,26 @@ public enum GitHubNotification {
     }
 }
 
+/// The exact JSON contract of `devx branches --json`.
+struct GitHubBranchesListing: Equatable, Sendable {
+    var repository: String
+    var current: String?
+    var local: [String]
+    var origin: [String]
+}
+
+/// `/ghb [project] [filter]`, resolved against the registered devx projects.
+struct GitHubBranchesTarget: Equatable, Sendable {
+    var project: String?
+    var filter: String
+}
+
 /// Pull requests and issues via the `gh` CLI, split by what the user is
 /// looking for: the current repository, their repos, their PRs, or their
 /// assigned issues.
 public final class GitHubProvider: PaletteProvider, @unchecked Sendable {
     public typealias CommandRunner = @Sendable ([String], String?, TimeInterval?) async throws -> ProcessResult
+    public typealias DevxResolver = @Sendable () -> String?
 
     private let kind: GitHubKind
     public let descriptor: ProviderDescriptor
@@ -174,13 +198,60 @@ public final class GitHubProvider: PaletteProvider, @unchecked Sendable {
     private let terminalApp: String
     private let terminal: String
     private let run: CommandRunner
+    private let devxPathResolver: DevxResolver
     private let cache: StaleCache<[PaletteItem]>
 
     /// Custom action ids `activate` routes; the host owns the embedded panel.
     static let handledCustomActions: Set<String> = [
         "auth", "clone", "copy-slug", "checkout", "rerun", "cancel", "mark-done", "open",
+        "fetch", "create-worktree", "open-github",
     ]
     static let hostHandledCustomActions: Set<String> = ["cmd-run-panel"]
+
+    private struct BranchContext: Sendable {
+        var listing: GitHubBranchesListing
+        var slug: String?
+        var projectName: String?
+        var primaryProject: String?
+        var at: Date
+    }
+
+    /// Branches are cached per target, not per keystroke: the typed text is
+    /// only a local filter. `devx project list` changes only when projects or
+    /// worktrees change, so it gets a longer life.
+    private actor BranchesCache {
+        private var projects: (entries: [ProjectProvider.DevxProject], at: Date)?
+        private var listings: [String: BranchContext] = [:]
+        private let projectTTL: TimeInterval = 60
+        private let listingTTL: TimeInterval = 20
+
+        func cachedProjects() -> [ProjectProvider.DevxProject]? {
+            guard let projects, Date().timeIntervalSince(projects.at) < projectTTL else { return nil }
+            return projects.entries
+        }
+
+        func storeProjects(_ entries: [ProjectProvider.DevxProject]) {
+            projects = (entries, Date())
+        }
+
+        func cachedListing(_ key: String) -> BranchContext? {
+            guard let entry = listings[key], Date().timeIntervalSince(entry.at) < listingTTL else { return nil }
+            return entry
+        }
+
+        func storeListing(_ context: BranchContext, key: String) {
+            if listings.count > 40 { listings.removeAll() }
+            listings[key] = context
+        }
+
+        func invalidateListings() { listings.removeAll() }
+
+        func invalidateAll() {
+            listings.removeAll()
+            projects = nil
+        }
+    }
+    private let branchesCache = BranchesCache()
 
     public init(
         kind: GitHubKind = .context,
@@ -188,6 +259,7 @@ public final class GitHubProvider: PaletteProvider, @unchecked Sendable {
         bridge: HostBridge,
         terminalApp: String = "kitty",
         terminal: String = "kitty",
+        devxPath: @escaping DevxResolver = { ToolLocator.shared.path(for: "devx") },
         run: @escaping CommandRunner = { try await ProcessRunner.run($0, cwd: $1, timeout: $2) },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
@@ -196,6 +268,7 @@ public final class GitHubProvider: PaletteProvider, @unchecked Sendable {
         self.bridge = bridge
         self.terminalApp = terminalApp
         self.terminal = terminal
+        self.devxPathResolver = devxPath
         self.run = run
         // `gh` is spawned per keystroke otherwise. Results live for 20 s and a
         // stale listing answers immediately while one refresh runs.
@@ -214,8 +287,10 @@ public final class GitHubProvider: PaletteProvider, @unchecked Sendable {
     }
 
     private var ghPath: String? { ToolLocator.shared.path(for: "gh") }
+    private var devxPath: String? { devxPathResolver() }
 
     public func search(_ request: SearchRequest) async throws -> [PaletteItem] {
+        if kind == .branches { return await branchesSearch(request) }
         let query = request.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let gh = ghPath else {
             return [infoRow(
@@ -255,6 +330,7 @@ public final class GitHubProvider: PaletteProvider, @unchecked Sendable {
         case .issues: return await issueItems(gh)
         case .actions: return await actionRunItems(gh, query: query)
         case .notifications: return await notificationItems(gh)
+        case .branches: return []
         }
     }
 
@@ -280,6 +356,10 @@ public final class GitHubProvider: PaletteProvider, @unchecked Sendable {
     private static let listingPrefixes = ["pr:", "issue:", "repo:", "run:", "notification:"]
 
     public func activate(_ item: PaletteItem, action: PaletteAction) async throws {
+        if kind == .branches {
+            await activateBranches(action)
+            return
+        }
         guard Self.handledCustomActions.contains(action.id) else { return }
         switch action.id {
         case "auth":
@@ -861,6 +941,472 @@ public final class GitHubProvider: PaletteProvider, @unchecked Sendable {
             providerID: descriptor.id,
             providerName: descriptor.name
         )
+    }
+
+    // MARK: - `ghb`: local and origin branches via devx
+
+    /// Split `/ghb [project] [filter]`. A leading registered project name wins;
+    /// everything after it is a local branch filter. Matching is exact and
+    /// case-sensitive like `devx`'s own project lookup.
+    static func branchesTarget(
+        query: String,
+        projects: [ProjectProvider.DevxProject]
+    ) -> GitHubBranchesTarget {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        for entry in projects.sorted(by: { $0.name.count > $1.name.count }) {
+            if trimmed == entry.name {
+                return GitHubBranchesTarget(project: entry.name, filter: "")
+            }
+            if trimmed.hasPrefix(entry.name + " ") {
+                let filter = String(trimmed.dropFirst(entry.name.count + 1))
+                    .trimmingCharacters(in: .whitespaces)
+                return GitHubBranchesTarget(project: entry.name, filter: filter)
+            }
+        }
+        return GitHubBranchesTarget(project: nil, filter: trimmed)
+    }
+
+    /// Parse `{"repository":...,"current":...|null,"local":[...],"origin":[...]}`.
+    /// `current` must be present and either a string or null; arrays must hold
+    /// strings only. Sorting is defensive: devx already sorts.
+    static func parseBranchListing(_ json: String) -> GitHubBranchesListing? {
+        guard let data = json.data(using: .utf8),
+              let raw = try? JSONSerialization.jsonObject(with: data),
+              let object = raw as? [String: Any],
+              let repository = object["repository"] as? String, !repository.isEmpty,
+              let local = object["local"] as? [String],
+              let origin = object["origin"] as? [String],
+              let currentRaw = object["current"],
+              currentRaw is NSNull || currentRaw is String else { return nil }
+        let current = currentRaw as? String
+        return GitHubBranchesListing(
+            repository: repository,
+            current: current,
+            local: local.sorted(),
+            origin: origin.filter { $0 != "HEAD" }.sorted()
+        )
+    }
+
+    /// `feature/login` -> `feature-login`; unsafe characters collapse to `-`.
+    static func sanitizedWorktreeName(_ branch: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-"))
+        var name = String(branch.unicodeScalars.map { scalar -> String in
+            allowed.contains(scalar) ? String(scalar) : "-"
+        }.joined())
+        while name.contains("--") {
+            name = name.replacingOccurrences(of: "--", with: "-")
+        }
+        name = name.trimmingCharacters(in: CharacterSet(charactersIn: "-."))
+        return name.isEmpty ? "worktree" : name
+    }
+
+    static func branchWebURL(slug: String, branch: String) -> String {
+        let encoded = branch.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? branch
+        return "https://github.com/\(slug)/tree/\(encoded)"
+    }
+
+    private static func firstLine(_ text: String, fallback: String) -> String {
+        text.split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty } ?? fallback
+    }
+
+    private static func normalizedPath(_ path: String) -> String {
+        URL(fileURLWithPath: PathExpansion.expand(path)).standardizedFileURL.path
+    }
+
+    private func branchesSearch(_ request: SearchRequest) async -> [PaletteItem] {
+        let query = request.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let devx = devxPath else {
+            return [infoRow(
+                id: "ghb-missing",
+                title: "devx not installed",
+                subtitle: "Install with brew install Myleshen/tap/devx, then reload",
+                action: nil,
+                trouble: ProviderRequirements.requirements(forProviderID: descriptor.id)
+                    .first
+                    .map(ItemTrouble.missingTool)
+            )]
+        }
+
+        let projects = await devxProjects(devx)
+        let target = Self.branchesTarget(query: query, projects: projects)
+        let key = target.project.map { "project:\($0)" }
+            ?? "cwd:\(FileManager.default.currentDirectoryPath)"
+
+        let context: BranchContext
+        if let cached = await branchesCache.cachedListing(key) {
+            context = cached
+        } else {
+            var arguments = ["branches"]
+            if let project = target.project { arguments.append(project) }
+            arguments.append("--json")
+            let result: ProcessResult
+            do {
+                result = try await run([devx] + arguments, nil, 20)
+            } catch {
+                return [infoRow(
+                    id: "ghb-error",
+                    title: "Branches are not available",
+                    subtitle: "devx could not run: \(error.localizedDescription)",
+                    action: nil
+                )]
+            }
+            guard result.status == 0 else {
+                let message = Self.firstLine(
+                    result.stderrString,
+                    fallback: "devx exited with status \(result.status)"
+                )
+                return branchesFailureRows(message: message, projects: projects, explicitProject: target.project)
+            }
+            guard let listing = Self.parseBranchListing(result.stdoutString) else {
+                return [infoRow(
+                    id: "ghb-error",
+                    title: "Branches are not available",
+                    subtitle: "Unexpected devx output",
+                    action: nil
+                )]
+            }
+            let slug = await branchSlug(repository: listing.repository)
+            let primary = resolvePrimaryProject(
+                explicit: target.project,
+                repository: listing.repository,
+                projects: projects
+            )
+            context = BranchContext(
+                listing: listing,
+                slug: slug,
+                projectName: target.project,
+                primaryProject: primary,
+                at: Date()
+            )
+            await branchesCache.storeListing(context, key: key)
+        }
+        return branchItems(context, filter: target.filter)
+    }
+
+    private func devxProjects(_ devx: String) async -> [ProjectProvider.DevxProject] {
+        if let cached = await branchesCache.cachedProjects() { return cached }
+        guard let result = try? await run([devx, "project", "list"], nil, 10),
+              result.status == 0 else { return [] }
+        let entries = ProjectProvider.parseDevxProjectList(result.stdoutString)
+        await branchesCache.storeProjects(entries)
+        return entries
+    }
+
+    private func branchesFailureRows(
+        message: String,
+        projects: [ProjectProvider.DevxProject],
+        explicitProject: String?
+    ) -> [PaletteItem] {
+        let lower = message.lowercased()
+        if explicitProject == nil,
+           lower.contains("not inside a git repository") || lower.contains("not a git repository") {
+            let names = projects.map(\.name)
+            let subtitle = names.isEmpty
+                ? "Run /ghb inside a Git repository or register a project with devx project add"
+                : "Type /ghb <project>: \(names.joined(separator: ", "))"
+            return [infoRow(
+                id: "ghb-no-repo",
+                title: "Not inside a Git repository",
+                subtitle: subtitle,
+                action: nil
+            )]
+        }
+        if lower.contains("unrecognized subcommand") {
+            return [infoRow(
+                id: "ghb-error",
+                title: "Update devx for branch listing",
+                subtitle: "The installed devx does not support branches yet",
+                action: nil
+            )]
+        }
+        if lower.contains("no project named") {
+            return [infoRow(
+                id: "ghb-error",
+                title: "No matching devx project",
+                subtitle: message,
+                action: nil
+            )]
+        }
+        return [infoRow(
+            id: "ghb-error",
+            title: "Branches are not available",
+            subtitle: message,
+            action: nil
+        )]
+    }
+
+    private func branchSlug(repository: String) async -> String? {
+        guard let result = try? await run(
+            ["git", "-C", repository, "remote", "get-url", "origin"], nil, 5
+        ), result.status == 0 else { return nil }
+        return GitHubRepoRef.slug(fromRemote: result.stdoutString)
+    }
+
+    private func resolvePrimaryProject(
+        explicit: String?,
+        repository: String,
+        projects: [ProjectProvider.DevxProject]
+    ) -> String? {
+        if let explicit {
+            return projects.first(where: { $0.name == explicit })?.primary ?? explicit
+        }
+        let target = Self.normalizedPath(repository)
+        if let entry = projects.first(where: { Self.normalizedPath($0.path) == target }) {
+            return entry.primary
+        }
+        let basename = (repository as NSString).lastPathComponent
+        return projects.first(where: { $0.name == basename })?.primary
+    }
+
+    private func branchItems(_ context: BranchContext, filter: String) -> [PaletteItem] {
+        let listing = context.listing
+        let repoDisplay = PathsProvider.displayPath(listing.repository)
+        let fetchAction = PaletteAction(
+            id: "fetch",
+            title: "Fetch origin",
+            kind: .custom,
+            value: .object([
+                "project": context.projectName ?? "",
+                "dir": listing.repository,
+            ])
+        )
+        var items: [PaletteItem] = [
+            PaletteItem(
+                id: "ghb:fetch",
+                title: "Fetch origin",
+                subtitle: "Fetch and prune from origin",
+                icon: .symbol("arrow.clockwise"),
+                group: "Repository",
+                score: 10_000,
+                actions: [fetchAction],
+                preview: .text("Fetch and prune origin\n\(listing.repository)"),
+                providerID: descriptor.id,
+                providerName: descriptor.name
+            ),
+        ]
+
+        func matches(_ branch: String) -> Bool {
+            filter.isEmpty || Ranking.score(query: filter, candidate: branch) != nil
+        }
+        let localSet = Set(listing.local)
+
+        for branch in listing.local where matches(branch) {
+            let current = listing.current == branch
+            var actions: [PaletteAction] = [
+                PaletteAction(
+                    id: "checkout",
+                    title: "Checkout",
+                    kind: .custom,
+                    value: .object([
+                        "branch": branch,
+                        "dir": listing.repository,
+                        "originOnly": "false",
+                    ])
+                ),
+            ]
+            actions.append(worktreeAction(branch: branch, repository: listing.repository, primary: context.primaryProject))
+            actions.append(copyBranchAction(branch))
+            actions.append(openGitHubAction(branch: branch, slug: context.slug))
+            items.append(PaletteItem(
+                id: "ghb:local:\(branch)",
+                title: branch,
+                subtitle: current ? "Current branch · \(repoDisplay)" : "Local branch · \(repoDisplay)",
+                icon: .symbol(current ? "checkmark.circle" : "arrow.triangle.branch"),
+                badge: current ? "CURRENT" : nil,
+                group: "Local",
+                score: current ? 9_200 : 9_000,
+                actions: actions,
+                preview: .text("\(branch)\n\nLocal branch\n\(listing.repository)"),
+                providerID: descriptor.id,
+                providerName: descriptor.name
+            ))
+        }
+
+        for branch in listing.origin where matches(branch) {
+            let originOnly = !localSet.contains(branch)
+            var actions: [PaletteAction] = [
+                PaletteAction(
+                    id: "checkout",
+                    title: originOnly ? "Checkout & Track" : "Checkout",
+                    kind: .custom,
+                    value: .object([
+                        "branch": branch,
+                        "dir": listing.repository,
+                        "originOnly": originOnly ? "true" : "false",
+                    ])
+                ),
+            ]
+            actions.append(worktreeAction(branch: branch, repository: listing.repository, primary: context.primaryProject))
+            actions.append(copyBranchAction(branch))
+            actions.append(openGitHubAction(branch: branch, slug: context.slug))
+            items.append(PaletteItem(
+                id: "ghb:origin:\(branch)",
+                title: branch,
+                subtitle: "origin/\(branch)",
+                icon: .symbol("cloud"),
+                group: "Origin",
+                score: 8_000,
+                actions: actions,
+                preview: .text("\(branch)\n\norigin/\(branch)\n\(listing.repository)"),
+                providerID: descriptor.id,
+                providerName: descriptor.name
+            ))
+        }
+        return items
+    }
+
+    private func worktreeAction(branch: String, repository: String, primary: String?) -> PaletteAction {
+        var value = ["branch": branch, "dir": repository]
+        if let primary { value["project"] = primary }
+        return PaletteAction(
+            id: "create-worktree",
+            title: "Create devx worktree",
+            kind: .custom,
+            value: .object(value)
+        )
+    }
+
+    private func copyBranchAction(_ branch: String) -> PaletteAction {
+        PaletteAction(id: "copy-branch", title: "Copy Branch Name", kind: .copyText, value: .text(branch))
+    }
+
+    private func openGitHubAction(branch: String, slug: String?) -> PaletteAction {
+        let value: [String: String]
+        if let slug {
+            value = ["url": Self.branchWebURL(slug: slug, branch: branch)]
+        } else {
+            value = ["error": "No GitHub origin remote for this repository"]
+        }
+        return PaletteAction(id: "open-github", title: "Open on GitHub", kind: .custom, value: .object(value))
+    }
+
+    private func activateBranches(_ action: PaletteAction) async {
+        switch action.id {
+        case "fetch": await fetchBranches(action)
+        case "checkout": await checkoutBranch(action)
+        case "create-worktree": await createWorktree(action)
+        case "open-github": await openBranchOnGitHub(action)
+        default: break
+        }
+    }
+
+    private func fetchBranches(_ action: PaletteAction) async {
+        guard let devx = devxPath else {
+            await bridge.notify("Install devx to fetch branches")
+            return
+        }
+        let value = action.value.object ?? [:]
+        var arguments = ["branches"]
+        if let project = value["project"], !project.isEmpty { arguments.append(project) }
+        arguments += ["--fetch", "--json"]
+        let cwd = value["dir"].flatMap { $0.isEmpty ? nil : $0 }
+        do {
+            let result = try await run([devx] + arguments, cwd, 60)
+            await branchesCache.invalidateListings()
+            if result.status == 0 {
+                await bridge.notify("Fetched origin")
+            } else {
+                let line = Self.firstLine(
+                    result.stderrString,
+                    fallback: "devx exited with status \(result.status)"
+                )
+                await bridge.notify("Fetch failed: \(line)")
+            }
+        } catch {
+            await branchesCache.invalidateListings()
+            await bridge.notify("Fetch failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func checkoutBranch(_ action: PaletteAction) async {
+        guard let value = action.value.object,
+              let branch = value["branch"], !branch.isEmpty,
+              let dir = value["dir"], !dir.isEmpty else { return }
+        let originOnly = value["originOnly"] == "true"
+        // shortcut: direct execution covers the normal fast-forward switch;
+        // conflicts and dirty trees fail loudly instead of opening a terminal.
+        let arguments = originOnly
+            ? ["git", "checkout", "-b", branch, "--track", "origin/\(branch)"]
+            : ["git", "checkout", branch]
+        do {
+            let result = try await run(arguments, dir, 60)
+            await branchesCache.invalidateListings()
+            if result.status == 0 {
+                await bridge.notify(
+                    originOnly
+                        ? "Checked out \(branch) tracking origin/\(branch)"
+                        : "Checked out \(branch)"
+                )
+            } else {
+                let line = Self.firstLine(
+                    result.stderrString,
+                    fallback: "git exited with status \(result.status)"
+                )
+                await bridge.notify("Checkout failed: \(line)")
+            }
+        } catch {
+            await branchesCache.invalidateListings()
+            await bridge.notify("Checkout failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func createWorktree(_ action: PaletteAction) async {
+        guard let devx = devxPath else {
+            await bridge.notify("Install devx to create worktrees")
+            return
+        }
+        guard let value = action.value.object,
+              let branch = value["branch"], !branch.isEmpty,
+              let dir = value["dir"], !dir.isEmpty else { return }
+        guard let project = value["project"], !project.isEmpty else {
+            await bridge.notify("Repository is not a registered devx project")
+            return
+        }
+        let defaultName = Self.sanitizedWorktreeName(branch)
+        guard let entered = await bridge.prompt(
+            kind: .text,
+            title: "Worktree name for \(branch)",
+            placeholder: defaultName
+        ) else { return }
+        let trimmed = entered.trimmingCharacters(in: .whitespacesAndNewlines)
+        let requested = trimmed.isEmpty ? defaultName : trimmed
+        guard let worktreeName = ProjectName.validate(requested) else {
+            await bridge.notify("Use a single worktree name without / or ..")
+            return
+        }
+        // devx worktree create PROJECT BRANCH [--existing] [--name NAME]:
+        // PROJECT is the registered primary project, BRANCH is an existing
+        // local or cached origin branch (--existing checks it out instead of
+        // creating a new branch), and --name is the registry alias.
+        let arguments = [
+            devx, "worktree", "create", project, branch, "--existing", "--name", worktreeName,
+        ]
+        do {
+            let result = try await run(arguments, dir, 180)
+            if result.status == 0 {
+                await branchesCache.invalidateAll()
+                await bridge.notify("Worktree \(worktreeName) created")
+            } else {
+                let line = Self.firstLine(
+                    result.stderrString,
+                    fallback: "devx exited with status \(result.status)"
+                )
+                await bridge.notify("Worktree failed: \(line)")
+            }
+        } catch {
+            await bridge.notify("Worktree failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func openBranchOnGitHub(_ action: PaletteAction) async {
+        guard let value = action.value.object else { return }
+        if let urlString = value["url"], let url = URL(string: urlString) {
+            _ = await MainActor.run { NSWorkspace.shared.open(url) }
+        } else {
+            await bridge.notify(value["error"] ?? "No GitHub origin remote for this repository")
+        }
     }
 
     // MARK: - Shared

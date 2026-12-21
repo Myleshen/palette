@@ -97,6 +97,7 @@ Where each headline feature landed. Every fix, and everything before 1.8, is in
 | `kitty` | terminal used by `/zj` | `brew install --cask kitty` |
 | `bw` | Bitwarden provider | `brew install bitwarden-cli` |
 | `gh` | `/gh`, `/ghr`, `/ghp`, `/ghi`, `/gha`, `/ghn` | `brew install gh` |
+| `devx` | `/ghb`, `/proj` | `brew install Myleshen/tap/devx` |
 
 Only `fd` and `fzf` are needed for the core file workflows. Missing tools are
 surfaced as an install row inside the launcher; nothing is installed silently.
@@ -250,7 +251,7 @@ Application rows expose Open, Show in Finder, Copy Bundle ID, and Copy Path in
 A full-height rail sits on the left of the search field and cards. **Everything**
 is pinned at the top and is the plain-query scope; **Apps** opens the app list.
 Below them is one row per provider group and one per ungrouped provider. A group
-(Bitwarden, GitHub) opens its first member and shows a secondary strip of its
+(Bitwarden, GitHub, Linkwarden) opens its first member and shows a secondary strip of its
 children above the list; the strip also appears in the top-bar layout. Clicking a
 row opens that provider with an empty query. The rail is always 220 pt wide and
 never collapses; it scrolls a whole row at a time instead. Prefixes work with or
@@ -282,6 +283,9 @@ trigger word:
 | `/bwt <query>` | Bitwarden TOTP codes |
 | `/bwn <query>` | Bitwarden notes |
 | `/bwo <query>` | Bitwarden URLs |
+| `/lw <query>` | Linkwarden bookmarks; add, edit, move, pin, archive, delete |
+| `/lwc <query>` | Linkwarden collections; search by name, rename, edit, delete |
+| `/lwt <query>` | Linkwarden tags; search by name, create, rename, delete |
 | `/clip <query>` | clipboard history, text/images/files |
 | `/ocr <query>` | on-device text and QR/barcode reading of a clipboard image or screenshot |
 | `/port <query>` | listening TCP ports, with process and PID |
@@ -294,6 +298,7 @@ trigger word:
 | `/recent` | recently used projects and files |
 | `/snip <query>` | snippets with placeholder expansion |
 | `/web <query>` | saved web apps; type a domain to add one |
+| `/cron [query]` | scheduled scripts from `cron.toml`: list/filter, `add`, run now, view output, enable/disable, delete |
 | `/bookmark <query>` | bookmarks from `bookmarks.toml`, opened as normal browser windows |
 | `/emoji <query>` | emoji picker |
 | `/sys <query>` | settings, lock, sleep, trash, reload, quit |
@@ -315,6 +320,7 @@ trigger word:
 | `/ghi <query>` | issues assigned to you |
 | `/gha <query>` | workflow runs for the current repo or `owner/repo` |
 | `/ghn <query>` | your GitHub notification inbox |
+| `/ghb [project] [filter]` | local and cached origin branches for the current repo or a devx project: checkout, fetch origin, create devx worktree, copy branch name, open on GitHub |
 | `/atlas <query>` | atlas artifacts and docs, inbox first |
 
 A trailing slash browses a directory breadth-first: `/edit ~/dev/` shows the
@@ -420,11 +426,12 @@ fallbacks.
 
 ### Settings
 
-`⌘,` (or the menu-bar icon) opens a native Settings window with twenty panes in
+`⌘,` (or the menu-bar icon) opens a native Settings window with twenty-two panes in
 five sidebar groups. Basics holds **General**, **Launcher**, **Appearance**,
-and **Shortcuts**; Features holds **Search**, **Ask**, **Embedded Terminal**,
-**Bookmarks**, **Cheatsheets**, **Web Apps**, **Screenshots**, **After a
-capture**, **Recordings**, and **Captures**; Theming holds **Theming** (Palette
+and **Shortcuts**; Features holds **Search**, **Ask**, **Linkwarden**,
+**Embedded Terminal**, **Bookmarks**, **Cheatsheets**, **Web Apps**,
+**Screenshots**, **After a capture**, **Recordings**, **Captures**, and
+**Scheduled scripts**; Theming holds **Theming** (Palette
 theme, cross-app targets and browsers); Advanced holds **Provider Files**,
 **Config Files**, and **Diagnostics**; System holds **About** and
 **Providers**. General holds startup, permissions, power, notifications, the
@@ -653,6 +660,19 @@ switches, typing, and copy actions reuse the snapshot instead of spawning
 vault changed elsewhere; the next search reads it fresh. The cache is scoped to
 `BITWARDENCLI_APPDATA_DIR`, so test and real profiles never mix.
 
+### Linkwarden
+
+`/lw`, `/lwc`, and `/lwt` talk to your self-hosted Linkwarden over its REST
+API. Save the API token in Settings → Linkwarden; it lives in an encrypted
+user-only local file, is never shown again, logged, or written to `config.toml`.
+Set `LINKWARDEN_TOKEN` for a shell-launched build to override the saved token.
+The server defaults to `https://linkwarden.myleshenp.dev`; change
+`[linkwarden] base_url` in `config.toml` or set `LINKWARDEN_URL`. `/lw` lists
+up to the 500 newest bookmarks and searches as you type on the server; `/lwc`
+and `/lwt` match by name and filter bookmarks locally, so search works even
+with Meilisearch disabled. All three support full create, edit, move, pin,
+archive, and delete actions, with destructive actions confirmed.
+
 ### Web apps
 
 `/web` keeps your own web-app shortcuts, independent of any browser-specific
@@ -822,7 +842,12 @@ for good. Never leave an awake, closed MacBook in a bag.
   authored from ones awaiting your review; `/ghi` lists issues assigned to you;
   `/gha` lists workflow runs with **View Log**, **Re-run Failed Jobs**, and
   **Cancel Run**; `/ghn` is the notification inbox with **Mark Done**. The
-  family needs the `gh` CLI and `gh auth login`.
+  family needs the `gh` CLI and `gh auth login`. `/ghb` uses `devx branches`
+  and `git` instead of `gh`: it lists **Local** and **Origin** branches for the
+  current checkout or `/ghb <project> [filter]`, marks the current branch, and
+  offers **Checkout**, **Create devx worktree**, **Copy Branch Name**, and
+  **Open on GitHub**, plus a **Fetch origin** row that runs
+  `devx branches <project?> --fetch --json`.
 
 ### App and file actions
 

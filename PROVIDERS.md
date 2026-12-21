@@ -291,8 +291,9 @@ do not expose this flag yet.
 
 The rail shows **Everything** and **Apps** first, then one row per provider
 group, then one row per ungrouped provider. Bundled families that answer one
-trigger stem share a group: Bitwarden (`bw`, `bwu`, `bwt`, `bwn`, `bwo`) and
-GitHub (`gh`, `ghr`, `ghp`, `ghi`, `gha`, `ghn`). Selecting a group opens its
+trigger stem share a group: Bitwarden (`bw`, `bwu`, `bwt`, `bwn`, `bwo`),
+GitHub (`gh`, `ghr`, `ghp`, `ghi`, `gha`, `ghn`, `ghb`), and Linkwarden (`lw`, `lwc`,
+`lwt`). Selecting a group opens its
 first member and shows the others as a secondary strip; every trigger still
 works on its own when typed. **Apps** is the one rail row that opens a provider
 without a prefix, and plain text keeps filtering it until another scope is
@@ -313,9 +314,12 @@ appear as their own rows.
 | `bwt` | `bwt` | native | Bitwarden TOTP codes |
 | `bwn` | `bwn` | native | Bitwarden notes |
 | `bwo` | `bwo` | native | Bitwarden URLs |
+| `lw` | `lw` | native | Linkwarden bookmarks: up to 500 newest, server text search, full CRUD, pin/archive; token saved in Settings → Linkwarden or `LINKWARDEN_TOKEN`, server from `[linkwarden] base_url` or `LINKWARDEN_URL` |
+| `lwc` | `lwc` | native | Linkwarden collections: CRUD, search by collection name and filter bookmarks locally |
+| `lwt` | `lwt` | native | Linkwarden tags: CRUD, search by tag name and filter bookmarks locally |
 | `clip` | `clip` | native | clipboard history: text, images, Finder files; grouped and previewable; image rows copy text with on-device OCR and open detected http(s) links |
 | `ocr` | `ocr` | native | on-device Vision text and QR/barcode reading of the clipboard image (or last screenshot); optional path argument; rows copy the text, open validated links, or search the web |
-| `port` | `port` | native | listening TCP ports, process/cwd, confirmed kill |
+| `port` | `port` | native | listening TCP ports with full command line, executable path, process/user/cwd, confirmed kill |
 | `cmd` | `cmd` | native | manifest commands from commands.toml |
 | `proj` | `proj` | native | devx projects/worktrees, `~/dev` fallback; empty query adds **Clone a repository…** and **New project…** |
 | `git` | `git` | native | repository status and safe Git actions |
@@ -325,12 +329,14 @@ appear as their own rows.
 | `ghi` | `ghi` | native | open issues assigned to you |
 | `gha` | `gha` | native | workflow runs for the current repo or `owner/repo`: view log, re-run failed jobs, cancel |
 | `ghn` | `ghn` | native | notification inbox: open, mark done |
+| `ghb` | `ghb` | native | local and cached origin branches via `devx branches`: checkout, fetch origin, create devx worktree, copy branch name, open on GitHub |
 | `term` | `term` | native | embedded SwiftTerm login shell |
 | `awake` | `awake` | native | keep-awake durations and lid-closed clamshell guard |
 | `scratch` | `scratch` | native | named, searchable scratch notes and in-panel editor |
 | `recent` | `recent` | native | recently opened projects and files |
 | `snip` | `snip` | native | snippets from snippets.toml with safe placeholder expansion |
 | `web` | `web` | native | web apps with optional in-app global shortcuts, in the default allowlist |
+| `cron` | `cron` | native | unattended scheduled scripts from `~/.config/palette/cron.toml`: list/filter, add via prompts, run now, view last output, enable/disable, delete; runs are also managed in Settings → Scheduled scripts |
 | `bookmark` | `bookmark` | native | bookmarks from `bookmarks.toml`, opened in a normal browser window, in the default allowlist |
 | `emoji` | `emoji` | native | full Unicode emoji catalog with name search |
 | `cheat` | `cheat` | native | cheatsheet folders from Settings → Cheatsheets, one level deep, QuickLook preview; in the default allowlist (plain queries) |
@@ -339,13 +345,23 @@ appear as their own rows.
 | `system` | `sys` | native | sleep, lock, empty trash, reload, quit |
 | `theme` | `theme` | native | live theme switching |
 
+`/cron` reads `~/.config/palette/cron.toml`, a list of `[[scripts]]` entries
+with `id`, `name`, `command`, `schedule` (5-field cron), absolute `shell`, `cwd`,
+`keep` (default 5) and `enabled`. Palette runs an in-app scheduler while it is
+open, coalesces missed runs after sleep or relaunch to one per script, never
+overlaps the same script, captures stdout+stderr (last 256 KB) into SQLite, and
+notifies on both success and failure.
+
 A provider that cannot answer yet returns a row instead of an empty list. The
 GitHub family uses the badge to say which kind it is: `SETUP` for a missing
 `gh`, a failed auth check, or `/gha` outside a checkout with no `owner/repo`
 (**Pick a repository**); `SCOPE` when the token lacks the `notifications` scope
 (the action runs `gh auth refresh -s notifications` in the panel); and `EMPTY`
 when `/ghn` finds no notifications in the inbox. The `/gh` setup row carries a
-**Run gh auth login** action.
+**Run gh auth login** action. The `/ghb` provider needs `devx` and `git` instead
+of `gh`: it shows **SETUP** rows for a missing `devx`, a directory outside Git, or
+a failed `devx branches` call, and lists registered devx projects when it is not
+inside a repository.
 
 ## 5. Conformance checklist
 

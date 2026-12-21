@@ -9,11 +9,11 @@ the config file's persistence and safety rules.
 
 ### Requirement: Pane structure
 
-Settings SHALL have twenty panes in five sidebar groups: Basics (General,
-Launcher, Appearance, Shortcuts), Features (Search, Ask, Embedded Terminal,
-Bookmarks, Cheatsheets, Web Apps, Screenshots, After a capture, Recordings,
-Captures), Theming, Advanced (Provider Files, Config Files, Diagnostics) and
-System (About, Providers).
+Settings SHALL have twenty-two panes in five sidebar groups: Basics (General,
+Launcher, Appearance, Shortcuts), Features (Search, Ask, Linkwarden, Embedded
+Terminal, Bookmarks, Cheatsheets, Web Apps, Screenshots, After a capture,
+Recordings, Captures, Scheduled scripts), Theming, Advanced (Provider Files,
+Config Files, Diagnostics) and System (About, Providers).
 
 #### Scenario: Opening Settings
 

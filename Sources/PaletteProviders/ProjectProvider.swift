@@ -89,6 +89,27 @@ public final class ProjectProvider: PaletteProvider, @unchecked Sendable {
         var isWorktree: Bool
     }
 
+    /// One `devx project list` row: `name<TAB>path<TAB>primary project name`.
+    struct DevxProject: Equatable, Sendable {
+        var name: String
+        var path: String
+        var primary: String
+    }
+
+    static func parseDevxProjectList(_ output: String) -> [DevxProject] {
+        output.split(separator: "\n").compactMap { raw in
+            let line = raw.trimmingCharacters(in: CharacterSet(charactersIn: " -•\t"))
+            guard !line.isEmpty else { return nil }
+            let fields = line.split(separator: "\t").map {
+                $0.trimmingCharacters(in: .whitespaces)
+            }
+            guard let name = fields.first, !name.isEmpty else { return nil }
+            let path = fields.count > 1 ? fields[1] : ""
+            let primary = fields.count > 2 && !fields[2].isEmpty ? fields[2] : name
+            return DevxProject(name: name, path: path, primary: primary)
+        }
+    }
+
     /// What the preview pane shows for a project. One shell round trip per
     /// project, cached with the project list.
     struct GitState: Sendable {
@@ -557,25 +578,18 @@ public final class ProjectProvider: PaletteProvider, @unchecked Sendable {
         if let devx = ToolLocator.shared.path(for: "devx"),
            let result = try? await ProcessRunner.run([devx, "project", "list"], timeout: 10),
            result.status == 0 {
-            let projects = result.stdoutString
-                .split(separator: "\n")
-                .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " -•\t")) }
-                .filter { !$0.isEmpty }
-                .compactMap { line -> Project? in
-                    let fields = line.split(separator: "\t").map {
-                        $0.trimmingCharacters(in: .whitespaces)
-                    }
-                    let name = fields.first ?? line
-                    let candidate = PathExpansion.expand("~/dev/\(name)")
-                    let reported = fields.count > 1 && fields[1].hasPrefix("/") ? fields[1] : candidate
-                    let path = FileManager.default.fileExists(atPath: reported) ? reported : candidate
-                    guard FileManager.default.fileExists(atPath: path) else { return nil }
-                    return Project(
-                        name: name,
-                        path: path,
-                        isWorktree: path.contains(".worktrees")
-                    )
-                }
+            let projects = Self.parseDevxProjectList(result.stdoutString).compactMap { entry -> Project? in
+                let name = entry.name
+                let candidate = PathExpansion.expand("~/dev/\(name)")
+                let reported = entry.path.hasPrefix("/") ? entry.path : candidate
+                let path = FileManager.default.fileExists(atPath: reported) ? reported : candidate
+                guard FileManager.default.fileExists(atPath: path) else { return nil }
+                return Project(
+                    name: name,
+                    path: path,
+                    isWorktree: path.contains(".worktrees")
+                )
+            }
             if !projects.isEmpty { return projects }
         }
 
