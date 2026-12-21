@@ -482,7 +482,7 @@ final class ProviderScaleTests: XCTestCase {
         let provider = PortProvider(
             launcher: launcher,
             bridge: ScaleBridge(),
-            run: { args, _ in
+            run: { args, _, _ in
                 if args.contains("-d") {
                     return ProcessResult(status: 0, stdout: Data(), stderr: Data())
                 }
@@ -626,7 +626,7 @@ final class ProviderScaleTests: XCTestCase {
             let port = PortProvider(
                 launcher: launcher,
                 bridge: bridge,
-                run: { args, _ in
+                run: { args, _, _ in
                     if args.contains("-d") { return ProcessResult(status: 0, stdout: Data(), stderr: Data()) }
                     return ProcessResult(status: 0, stdout: lsofPayload, stderr: Data())
                 }
