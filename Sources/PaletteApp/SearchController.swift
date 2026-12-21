@@ -339,7 +339,7 @@ public final class SearchController: ObservableObject, HostBridge {
         if parsed.providerID != nil { setScopeProvider(nil) }
         // Preview is useful wherever a row has something worth showing:
         // clipboard, snippets, and path/project providers.
-        let previewProvider = ["clip", "snip", "recent", "neo", "neof", "proj", "shots", "cheat", "atlas"]
+        let previewProvider = ["clip", "snip", "recent", "neo", "neof", "proj", "shots", "cheat", "atlas", "cron", "port"]
             .contains(parsed.providerID ?? "")
         if previewProvider {
             if !previewEnabled {
@@ -1308,6 +1308,14 @@ public final class SearchController: ObservableObject, HostBridge {
                     if let path = action.value.object?["path"], !path.isEmpty {
                         openTerminalPanel(command: "cd \(Self.shellQuote(path))")
                     }
+                } else if action.id == "cron-view-output" {
+                    if let scriptID = action.value.text,
+                       let run = try await store.latestCronRun(scriptID: scriptID) {
+                        let body = run.output.isEmpty ? "(no output)" : run.output
+                        openScratchpad(noteID: nil, seed: "\(item.title) · \(run.summary)\n\n\(body)")
+                    } else {
+                        setStatus("No runs recorded for \(item.title)", duration: 4)
+                    }
                 } else if action.id == "clip-transform" {
                     if let entryID = action.value.text {
                         query = registry.parser.prefix + "clip transform:" + entryID
@@ -1449,8 +1457,13 @@ public final class SearchController: ObservableObject, HostBridge {
             return true
         case "web":
             return ["add", "remove", "shortcut", "clear-shortcut"].contains(action.id)
+        case "cron":
+            return ["add", "run", "toggle", "remove"].contains(action.id)
         case "bw", "bwu", "bwt", "bwn", "bwo":
             return ["install", "login", "unlock", "retry"].contains(action.id)
+        case "lw", "lwc", "lwt":
+            // Writes and creates report through notify; keep the list visible.
+            return true
         case "atlas":
             return ["review", "review-selected", "review-all", "copy-path", "open-index"].contains(action.id)
         case "git":
@@ -1463,6 +1476,9 @@ public final class SearchController: ObservableObject, HostBridge {
             return ["rerun", "cancel"].contains(action.id)
         case "ghn":
             return action.id == "mark-done"
+        case "ghb":
+            // Keep branch rows up so fetch, checkout and worktree results show here.
+            return ["fetch", "checkout", "create-worktree"].contains(action.id)
         default:
             return false
         }

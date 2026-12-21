@@ -515,6 +515,8 @@ public struct PaletteConfig: Sendable, Equatable {
     public var updates: UpdateConfig
     /// Cross-app palette generation, separate from Palette's own UI theme.
     public var theming: ThemingConfig
+    /// Self-hosted Linkwarden server URL; the API token lives in Settings.
+    public var linkwarden: LinkwardenConfig
 
     public init(
         hotkey: String = "opt+space",
@@ -560,7 +562,8 @@ public struct PaletteConfig: Sendable, Equatable {
         capture: CaptureConfig = CaptureConfig(),
         cheatsheets: CheatsheetConfig = CheatsheetConfig(),
         updates: UpdateConfig = UpdateConfig(),
-        theming: ThemingConfig = ThemingConfig()
+        theming: ThemingConfig = ThemingConfig(),
+        linkwarden: LinkwardenConfig = LinkwardenConfig()
     ) {
         self.hotkey = hotkey
         self.clipboardHotkey = clipboardHotkey
@@ -605,6 +608,7 @@ public struct PaletteConfig: Sendable, Equatable {
         self.cheatsheets = cheatsheets
         self.updates = updates
         self.theming = theming
+        self.linkwarden = linkwarden
     }
 }
 
@@ -666,6 +670,7 @@ public struct PalettePaths: Sendable {
 
     public var configFile: URL { configDir.appendingPathComponent("config.toml") }
     public var bookmarksFile: URL { configDir.appendingPathComponent("bookmarks.toml") }
+    public var cronFile: URL { configDir.appendingPathComponent("cron.toml") }
     public var providersDir: URL { configDir.appendingPathComponent("providers", isDirectory: true) }
     public var themesDir: URL { configDir.appendingPathComponent("themes", isDirectory: true) }
     /// Managed cross-app palette files. The app's own config only receives a
@@ -1158,6 +1163,16 @@ public enum ConfigLoader {
             config.theming = ThemingConfig.parse(themingTable)
         }
 
+        if let linkwardenTable = table.table("linkwarden") {
+            var linkwarden = config.linkwarden
+            if let base = linkwardenTable.str("base_url") {
+                linkwarden.baseURL = LinkwardenConfig.normalize(base)
+            }
+            // Unknown keys (including any pasted token) are ignored; tokens
+            // are saved through Settings > Linkwarden, never config.toml.
+            config.linkwarden = linkwarden
+        }
+
         if let scopesTable = table.table("scopes") {
             var scopes: [String: Scope] = [:]
             for (name, value) in scopesTable {
@@ -1366,6 +1381,11 @@ public enum ConfigLoader {
         notify = true                  # sound and Dock bounce when an answer arrives
         web_search = true              # one web lookup per turn (composer toggle)
 
+        # Linkwarden bookmarks (/lw, /lwc, /lwt). The API token is never written
+        # here; save it in Settings > Linkwarden.
+        [linkwarden]
+        base_url = "https://linkwarden.myleshenp.dev"
+
         # Global web search. Add or remove engines as you like; {query} is
         # replaced with the URL-encoded search text. app_mode = true opens
         # that engine's bangs in the web-app browser (Chromium-based only).
@@ -1408,9 +1428,12 @@ public enum ConfigLoader {
         source = "theme"              # theme | wallpaper
         theme = ""                    # empty uses the theme Palette is showing
         follow_wallpaper = false
-        dark_mode = "auto"            # auto | dark | light
+        dark_mode = "auto"            # auto | dark | light — palette variant and macOS appearance
         transparent = "auto"          # auto | on | off — per-host terminal/Neovide transparency
         wallpaper_directory = "~/wallpapers"  # theme cards' Wallpapers group; empty shows the desktop card only
+        auto_wallpaper = false        # rotate the wallpaper folder; forces source = "wallpaper"
+        auto_wallpaper_interval = 60  # minutes, 10...1440
+        auto_wallpaper_order = "sequential"  # sequential | shuffled | shuffle_each_cycle
         targets = ["kitty", "ghostty", "zellij", "nvim", "fish", "zsh", "starship"]
 
         [scopes.projects]
@@ -1618,6 +1641,9 @@ public enum ConfigWriter {
         out.append("fallback = \(config.ask.fallback)")
         out.append("notify = \(config.ask.notify)")
         out.append("web_search = \(config.ask.webSearch)")
+        out.append("")
+        out.append("[linkwarden]")
+        out.append("base_url = \(quote(config.linkwarden.normalizedBaseURL))")
         out.append("")
         out.append("[theme]")
         out.append("mode = \(quote(config.theme.mode.rawValue))")

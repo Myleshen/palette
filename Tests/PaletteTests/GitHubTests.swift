@@ -156,11 +156,15 @@ final class GitHubTests: XCTestCase {
     }
     func testKindTriggersAndNamesAreUnique() {
         let triggers = GitHubKind.allCases.map(\.trigger)
-        XCTAssertEqual(triggers, ["gh", "ghr", "ghp", "ghi", "gha", "ghn"])
+        XCTAssertEqual(triggers, ["gh", "ghr", "ghp", "ghi", "gha", "ghn", "ghb"])
         XCTAssertEqual(Set(triggers).count, triggers.count)
         XCTAssertEqual(GitHubKind.context.id, "github")
         XCTAssertEqual(GitHubKind.actions.id, "gha")
         XCTAssertEqual(GitHubKind.notifications.id, "ghn")
+        XCTAssertEqual(GitHubKind.branches.id, "ghb")
+        XCTAssertEqual(GitHubKind.branches.name, "GitHub Branches")
+        XCTAssertEqual(GitHubKind.branches.shortName, "Branches")
+        XCTAssertEqual(GitHubKind.branches.icon, "arrow.triangle.branch")
         let names = GitHubKind.allCases.map(\.name)
         XCTAssertEqual(Set(names).count, names.count)
     }

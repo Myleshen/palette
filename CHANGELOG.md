@@ -1,5 +1,49 @@
 # Changelog
 
+## 2.25.0 — 2026-12-21
+
+### Added
+
+- **Scheduled scripts (`/cron` and Settings → Scheduled scripts).** Palette runs
+  `cron.toml` scripts while it is open in local time, coalesces missed runs
+  after sleep or relaunch to one per script, never overlaps the same script,
+  captures the last 256 KB of output into SQLite, keeps the last 5 runs by
+  default, and notifies on success and failure. The provider lists, filters,
+  adds, runs now, views output, toggles and deletes entries; Settings edits the
+  same file with shell discovery and validation. Invalid rows stay visible and
+  are skipped, and the scheduler reloads as soon as Settings saves.
+- **Linkwarden provider (`/lw`, `/lwc`, `/lwt`).** Self-hosted Linkwarden
+  bookmarks, collections and tags with search, create/edit/move/pin/archive/
+  delete, confirmed destructive actions, and full CRUD for collections and
+  tags. Settings → Linkwarden stores the server URL in `config.toml` and the
+  API token in an encrypted user-only local file (or `LINKWARDEN_TOKEN`), never
+  shown again, logged, or written to `config.toml`.
+- **GitHub branches via `/ghb` and devx.** Lists Local and Origin branches for
+  the current repository or a registered devx project, marks the current
+  branch, checks out (tracking origin-only branches), fetches origin, creates
+  devx worktrees, copies branch names and opens branches on GitHub.
+- **Auto wallpaper.** Rotates the wallpaper folder on a configurable interval
+  (10 minutes–24 hours) in sequential, shuffled or shuffle-each-cycle order,
+  spreads each picture across every display and Space, applies its palette,
+  and persists rotation state in SQLite so restarts resume the interval.
+  Manual picks reseed the rotation and external desktop changes reset it.
+- **One Appearance setting.** The Auto / Dark / Light picker now drives both
+  the palette variant and macOS appearance for themes and wallpapers. Legacy
+  `system_appearance` keys are ignored quietly and dropped on the next save.
+- **Ports preview and search.** `/port` now shows the full command line,
+  executable path, PID/user and working directory in the preview, and search
+  matches arguments and executable paths as well as process names.
+
+### Fixed
+
+- **Ports provider stays stale-while-revalidate.** The new full-command
+  listing keeps the shared stale cache and tool locator so repeated `/port`
+  queries answer immediately while refreshing in the background.
+- **Theming settings keep templates, zsh and transparency controls.** The
+  merged Settings window preserves main's template editor/reset, zsh target
+  and per-host transparency controls alongside auto wallpaper and the single
+  Appearance picker.
+
 ## 2.24.2 — 2026-12-20
 
 ### Changed

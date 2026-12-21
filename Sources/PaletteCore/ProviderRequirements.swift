@@ -49,6 +49,11 @@ public enum ProviderRequirements {
         install: "brew install git",
         why: "project worktrees and new repositories run git"
     )
+    static let devxBranches = ProviderRequirement(
+        tool: "devx",
+        install: "brew install Myleshen/tap/devx",
+        why: "/ghb lists branches, fetches origin and creates worktrees through devx"
+    )
 
     public static let map: [String: [ProviderRequirement]] = [
         "proj": [ProviderRequirement(
@@ -56,6 +61,7 @@ public enum ProviderRequirements {
             install: "brew install Myleshen/tap/devx",
             why: "/proj lists and creates projects through devx"
         ), git],
+        "ghb": [devxBranches, git],
         "atlas": [ProviderRequirement(
             tool: "atlas",
             install: "brew install Myleshen/tap/atlas",

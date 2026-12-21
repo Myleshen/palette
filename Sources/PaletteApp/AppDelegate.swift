@@ -71,6 +71,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var restartPromptCancellable: AnyCancellable?
     private var themingTimer: Timer?
     private var wallpaperFollow = WallpaperFollowState()
+    private var autoWallpaperTimer: Timer?
+    private var autoWallpaperTickInFlight = false
+    /// Saves started by manual picks; the tick skips while one is pending so
+    /// it cannot read the old rotation and restart it again.
+    private var pendingManualResets = 0
+    /// The picture Palette last put on the desktop; new Spaces/displays are
+    /// re-spread to this one.
+    private var intendedWallpaper: URL?
+    private var wallpaperObservers: [NSObjectProtocol] = []
+    private var respreadWorkItem: DispatchWorkItem?
     /// The deck's source toggle: explicit, one at a time, and the only place a
     /// theme apply runs while wallpaper colours are being switched off.
     private let paletteSourceSwitcher = ThemingSourceSwitcher()
@@ -84,6 +94,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let bitwardenVault = BitwardenVault()
     private let keepAwake = KeepAwakeService()
     private let timerService = TimerService()
+    private var cronScheduler: CronScheduler?
+    private var lastCronModification: Date?
     private let captureService = CaptureService()
     private var clamshellObserver: NSObjectProtocol?
     private var searchController: SearchController!
@@ -182,6 +194,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             name: NSWorkspace.willPowerOffNotification,
             object: nil
         )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(handleSystemWake),
+            name: NSWorkspace.didWakeNotification,
+            object: nil
+        )
         // Dock/undock or a resolution change must re-apply auto width and rows
         // immediately, not on the next open.
         NotificationCenter.default.addObserver(
@@ -233,6 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let configResult = ConfigLoader.load(paths: paths)
         configuration = configResult.config
         startupDiagnostics = configResult.diagnostics
+        startupDiagnostics.append(contentsOf: CronConfigLoader.load(from: paths.cronFile).diagnostics)
         configErrorMessage = configResult.parseError
         // The 2.20.0 catalogue cut pruned 793 theme files. A stored reference
         // to one is rewritten once here, so a picker choice, a theming theme or
@@ -308,6 +327,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         appIndex = AppIndex()
         hostProxy = HostBridgeProxy()
+        cronScheduler = CronScheduler(
+            configURL: paths.cronFile,
+            store: store,
+            executor: ShellCronExecutor(),
+            notifier: SystemCronNotifier()
+        )
 
         themeManager = ThemeManager(paths: paths, selection: configuration.theme, store: store)
         themingEngine = ThemingEngine(
@@ -319,6 +344,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         themingEngine.onAppliedPalette = { [weak self] palette, metadata in
             self?.paletteAppliedToOwnTheme(palette, metadata: metadata)
         }
+        intendedWallpaper = themingEngine.wallpaperURLs.first
         restartPromptController = RestartPromptController(
             themeManager: themeManager,
             onRestart: { [weak self] in
@@ -518,7 +544,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         installThemeObserver()
+        installWallpaperObservers()
         configureWatchers()
+        Task { [weak self] in await self?.cronScheduler?.start() }
         scheduleDatabaseMaintenance()
         showOnboardingIfNeeded()
         repairStaleThemingOnLaunch()
@@ -526,6 +554,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Launching straight into follow mode must poll too; reload() alone
         // would leave desktop changes unseen until a settings change.
         configureThemingPolling()
+        configureAutoWallpaper()
 
         if let firstError = startupDiagnostics.first(where: { $0.level == .error }) {
             searchController.setStatus(firstError.message, duration: nil)
@@ -1835,6 +1864,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         captureService.stopRecordingOnQuit()
         pinnedScreenshots.closeAll()
         watcherTimer?.invalidate()
+        cronScheduler?.stop()
         clipboardMonitor?.stop()
         hotkeyManagers.values.forEach { $0.unregister() }
         // A draft that was never explicitly closed must survive the quit.
@@ -1854,6 +1884,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func handleWillPowerOff() {
         systemIsShuttingDown = true
+    }
+
+    @objc private func handleSystemWake() {
+        Task { @MainActor [weak self] in
+            await self?.cronScheduler?.tick()
+        }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -1931,6 +1967,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         providers.append(WebAppProvider(store: store, bridge: hostProxy, browser: configuration.webAppBrowser, favicons: configuration.window.favicons, onChange: { [weak self] in
             await self?.installHotKey()
         }))
+        providers.append(CronProvider(
+            store: store,
+            bridge: hostProxy,
+            scheduler: cronScheduler,
+            configURL: paths.cronFile
+        ))
         providers.append(BookmarkProvider())
         providers.append(AtlasProvider(bridge: hostProxy))
         providers.append(ZellijProvider(terminal: configuration.terminal, launcher: launcher, bridge: hostProxy))
@@ -1957,6 +1999,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 launcher: launcher,
                 terminalApp: configuration.terminalApp
             ))
+        }
+        let linkwardenClient = LinkwardenClient(
+            baseURL: configuration.linkwarden.resolvedBaseURL()
+        )
+        for kind in LinkwardenKind.allCases {
+            providers.append(LinkwardenProvider(kind: kind, client: linkwardenClient, bridge: hostProxy))
         }
         let themes = ThemeProvider(
             themesDirectory: paths.themesDir,
@@ -4186,8 +4234,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Puts one file on every screen. Returns false when macOS rejects it,
     /// which it does for video files: those cards say so instead of claiming
-    /// the desktop changed.
-    private func setDesktopPicture(_ path: String) -> Bool {
+    /// the desktop changed. Every manual apply is also a rotation reset; the
+    /// auto-rotation timer calls this with `resettingRotation: false`.
+    private func setDesktopPicture(_ path: String, resettingRotation: Bool = true) -> Bool {
         let url = URL(fileURLWithPath: path)
         var applied = false
         for screen in NSScreen.screens {
@@ -4203,18 +4252,79 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         if applied {
-            do {
-                if let spaces = try AllSpacesWallpaper.spread(picture: url) {
-                    Log.shared.info("Wallpaper applied to \(spaces) spaces", source: "theming")
-                }
-            } catch {
-                Log.shared.warn(
-                    "Could not apply the wallpaper to every space: \(error.localizedDescription)",
-                    source: "theming"
-                )
+            intendedWallpaper = url
+            spreadWallpaperToAllSpaces(url)
+            if resettingRotation {
+                resetAutoWallpaperRotation(manualFile: url.lastPathComponent)
             }
         }
         return applied
+    }
+
+    /// Copies the picture to every Space after NSWorkspace wrote the active
+    /// one. The store can lag a moment behind the API call, so a missing or
+    /// unretargetable entry is retried briefly before surfacing the failure.
+    private func spreadWallpaperToAllSpaces(_ url: URL, attempt: Int = 0) {
+        let spaces: Int?
+        let failure: String?
+        do {
+            spaces = try AllSpacesWallpaper.spread(picture: url)
+            failure = spaces == nil
+                ? "macOS's wallpaper store has no file-backed Desktop entry to copy yet."
+                : nil
+        } catch {
+            spaces = nil
+            failure = error.localizedDescription
+        }
+        if let spaces {
+            Log.shared.info("Wallpaper applied to \(spaces) spaces", source: "theming")
+            return
+        }
+        if attempt < 3 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                guard let self, self.intendedWallpaper?.path == url.path else { return }
+                self.spreadWallpaperToAllSpaces(url, attempt: attempt + 1)
+            }
+            return
+        }
+        let message = "Could not apply the wallpaper to every Space: \(failure ?? "unknown error")"
+        Log.shared.warn(message, source: "theming")
+        searchController?.setStatus(message, duration: 6)
+    }
+
+    /// A manual wallpaper pick becomes the new starting point: new seed and
+    /// order, position at the picked file, and a fresh interval before the
+    /// timer may rotate again.
+    private func resetAutoWallpaperRotation(manualFile: String) {
+        let config = configuration.theming
+        guard let directoryURL = WallpaperLibrary.directory(path: config.wallpaperDirectory)?
+            .standardizedFileURL else { return }
+        let directory = directoryURL.path
+        let folder = WallpaperLibrary.files(in: directoryURL)
+            .filter { !$0.isVideo }
+            .map(\.name)
+        let state = AutoWallpaperPlanner.manualState(
+            directory: directory,
+            folder: folder,
+            mode: config.autoWallpaperOrder,
+            seed: AutoWallpaperPlanner.randomSeed(),
+            manualFile: manualFile,
+            now: Date(),
+            intervalMinutes: config.autoWallpaperInterval
+        )
+        pendingManualResets += 1
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.pendingManualResets -= 1 }
+            guard let store = self.store else { return }
+            do {
+                try await store.saveWallpaperRotation(state)
+            } catch {
+                let message = "Could not save the auto wallpaper rotation: \(error.localizedDescription)"
+                Log.shared.warn(message, source: "theming")
+                self.searchController?.setStatus(message, duration: 6)
+            }
+        }
     }
 
     /// The "From wallpaper" card and the wallpaper-follow timer: the same
@@ -4308,8 +4418,205 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    // MARK: - Auto wallpaper
+
+    /// A one-second check only while auto wallpaper is on. The state's
+    /// next_due timestamp lives in SQLite, so a restart resumes the interval.
+    private func configureAutoWallpaper() {
+        autoWallpaperTimer?.invalidate()
+        autoWallpaperTimer = nil
+        guard configuration.theming.autoWallpaper else { return }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.autoWallpaperTick()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        autoWallpaperTimer = timer
+        autoWallpaperTick()
+    }
+
+    private func autoWallpaperTick() {
+        guard configuration.theming.autoWallpaper, !autoWallpaperTickInFlight else { return }
+        autoWallpaperTickInFlight = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.autoWallpaperTickInFlight = false }
+            await self.runAutoWallpaperTick(now: Date())
+        }
+    }
+
+    private func runAutoWallpaperTick(now: Date) async {
+        guard pendingManualResets == 0 else { return }
+        let config = configuration.theming
+        guard config.autoWallpaper,
+              let directoryURL = WallpaperLibrary.directory(path: config.wallpaperDirectory)?
+                  .standardizedFileURL else { return }
+        let directory = directoryURL.path
+        let folder = WallpaperLibrary.files(in: directoryURL)
+            .filter { !$0.isVideo }
+            .map(\.name)
+        let mode = config.autoWallpaperOrder
+        let interval = config.autoWallpaperInterval
+        do {
+            let stored = try await store.wallpaperRotation(directory: directory)
+            guard pendingManualResets == 0 else { return }
+            let state: AutoWallpaperState
+            if let stored {
+                guard stored.mode == mode else {
+                    // Changing the order resets the cycle rather than applying
+                    // a new order to a half-finished one.
+                    let fresh = AutoWallpaperPlanner.freshState(
+                        directory: directory,
+                        folder: folder,
+                        mode: mode,
+                        seed: AutoWallpaperPlanner.randomSeed(),
+                        currentFile: stored.currentFile ?? intendedWallpaper?.lastPathComponent,
+                        now: now,
+                        intervalMinutes: interval
+                    )
+                    try await store.saveWallpaperRotation(fresh)
+                    return
+                }
+                let reconciled = AutoWallpaperPlanner.reconciled(state: stored, folder: folder)
+                if reconciled != stored {
+                    try await store.saveWallpaperRotation(reconciled)
+                }
+                state = reconciled
+            } else {
+                let fresh = AutoWallpaperPlanner.freshState(
+                    directory: directory,
+                    folder: folder,
+                    mode: mode,
+                    seed: AutoWallpaperPlanner.randomSeed(),
+                    currentFile: intendedWallpaper?.lastPathComponent
+                        ?? themingEngine.wallpaperURLs.first?.lastPathComponent,
+                    now: now,
+                    intervalMinutes: interval
+                )
+                try await store.saveWallpaperRotation(fresh)
+                return
+            }
+            let desktopURL = themingEngine.wallpaperURLs.first
+            if let external = AutoWallpaperPlanner.externalDesktopState(
+                desktopURL: desktopURL,
+                directory: directory,
+                folder: folder,
+                mode: mode,
+                state: state,
+                lastIntendedPath: intendedWallpaper?.path,
+                newSeed: AutoWallpaperPlanner.randomSeed(),
+                now: now,
+                intervalMinutes: interval
+            ), let actualURL = desktopURL?.standardizedFileURL {
+                try await store.saveWallpaperRotation(external)
+                intendedWallpaper = actualURL
+                let name = actualURL.lastPathComponent
+                Log.shared.info("Auto wallpaper reset after external desktop change to \(name)", source: "theming")
+                searchController?.setStatus(
+                    "Desktop changed outside Palette; rotation restarted at \(name)",
+                    duration: 5
+                )
+                spreadWallpaperToAllSpaces(actualURL)
+                let result = await applyWallpaperPaletteNow()
+                if let error = result.error {
+                    let message = "External wallpaper detected, but the palette failed: \(error)"
+                    Log.shared.warn(message, source: "theming")
+                    searchController?.setStatus(message, duration: 6)
+                } else {
+                    searchController?.setStatus(result.status, duration: 5)
+                }
+                return
+            }
+            guard AutoWallpaperPlanner.isDue(state, now: now) else { return }
+            let advanced = AutoWallpaperPlanner.advanced(
+                state: state,
+                newSeed: AutoWallpaperPlanner.randomSeed(),
+                now: now,
+                intervalMinutes: interval
+            )
+            var retry = state
+            retry.nextDue = advanced.nextDue
+            guard let file = advanced.currentFile else {
+                try await store.saveWallpaperRotation(retry)
+                return
+            }
+            let url = directoryURL.appendingPathComponent(file)
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                try await store.saveWallpaperRotation(retry)
+                let message = "Auto wallpaper: \(file) is missing; will retry next interval."
+                Log.shared.warn(message, source: "theming")
+                searchController?.setStatus(message, duration: 6)
+                return
+            }
+            guard setDesktopPicture(url.path, resettingRotation: false) else {
+                try await store.saveWallpaperRotation(retry)
+                let message = "Auto wallpaper could not set \(file) as the desktop picture."
+                Log.shared.warn(message, source: "theming")
+                searchController?.setStatus(message, duration: 6)
+                return
+            }
+            try await store.saveWallpaperRotation(advanced)
+            let result = await applyWallpaperPaletteNow()
+            if let error = result.error {
+                let message = "Auto wallpaper set \(file), but the palette failed: \(error)"
+                Log.shared.warn(message, source: "theming")
+                searchController?.setStatus(message, duration: 6)
+            } else {
+                Log.shared.info("Auto wallpaper rotated to \(file)", source: "theming")
+                searchController?.setStatus(result.status, duration: 5)
+            }
+        } catch {
+            let message = "Auto wallpaper rotation failed: \(error.localizedDescription)"
+            Log.shared.warn(message, source: "theming")
+            searchController?.setStatus(message, duration: 6)
+        }
+    }
+
+    // MARK: - Wallpaper across Spaces
+
+    private func installWallpaperObservers() {
+        let activeSpace = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.scheduleWallpaperRespread() }
+        }
+        // Display changes are posted on the default center (NSApplication's
+        // notification), not NSWorkspace's.
+        let displays = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.scheduleWallpaperRespread() }
+        }
+        wallpaperObservers = [activeSpace, displays]
+    }
+
+    /// Space switches and display changes arrive in bursts; one debounced
+    /// check after they settle keeps them from starting a write per event.
+    private func scheduleWallpaperRespread() {
+        respreadWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            Task { @MainActor in self?.respreadIntendedWallpaperIfNeeded() }
+        }
+        respreadWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: item)
+    }
+
+    private func respreadIntendedWallpaperIfNeeded() {
+        guard let intended = intendedWallpaper else { return }
+        let storeURL = AllSpacesWallpaper.storeURL
+        guard let data = try? Data(contentsOf: storeURL) else { return }
+        guard AllSpacesWallpaper.needsSpread(data, picturePath: intended.path) else { return }
+        spreadWallpaperToAllSpaces(intended)
+    }
+
     private func configureWatchers() {
         lastConfigModification = modificationDate(paths.configFile)
+        lastCronModification = modificationDate(paths.cronFile)
         lastThemesSignature = themesSignature()
         lastProvidersSignature = providersSignature()
         watcherTimer?.invalidate()
@@ -4329,6 +4636,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             lastConfigModification = configDate
             scheduleConfigReload()
             return
+        }
+        let cronDate = modificationDate(paths.cronFile)
+        if cronDate != lastCronModification {
+            lastCronModification = cronDate
+            Task { @MainActor [weak self] in
+                await self?.cronScheduler?.reload()
+            }
         }
         let signature = themesSignature()
         if signature != lastThemesSignature {
@@ -4400,6 +4714,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let result = ConfigLoader.load(paths: paths)
         configuration = result.config
         startupDiagnostics = result.diagnostics
+        startupDiagnostics.append(contentsOf: CronConfigLoader.load(from: paths.cronFile).diagnostics)
         configErrorMessage = result.parseError
         ToolLocator.shared.configure(extraPaths: configuration.toolsPath)
         themeManager.typography = configuration.typography
@@ -4412,10 +4727,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel?.windowConfig = configuration.window
         statusPanel?.refreshSoon()
         configureThemingPolling()
+        configureAutoWallpaper()
         themeGallery?.updateWallpaperDirectory(
             WallpaperLibrary.directory(path: configuration.theming.wallpaperDirectory)
         )
 
+        Task { [weak self] in await self?.cronScheduler?.reload() }
         let oldRegistry = registry
         let newRegistry = buildRegistry()
         registry = newRegistry
@@ -4656,6 +4973,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 } catch {
                     return error.localizedDescription
                 }
+            },
+            onCronChanged: { [weak self] in
+                guard let self else { return }
+                self.lastCronModification = self.modificationDate(self.paths.cronFile)
+                Task { @MainActor in await self.cronScheduler?.reload() }
+            },
+            onLoadCronRun: { [weak self] scriptID in
+                guard let store = self?.store else { return nil }
+                return try? await store.latestCronRun(scriptID: scriptID)
             }
         )
     }

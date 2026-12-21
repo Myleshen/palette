@@ -50,18 +50,6 @@ public struct ThemingSourceControls: Sendable, Equatable {
     }
 }
 
-public enum ThemingSystemAppearance: String, Sendable, Equatable, CaseIterable {
-    case auto
-    case off
-
-    public var title: String {
-        switch self {
-        case .auto: return "Auto"
-        case .off: return "Off"
-        }
-    }
-}
-
 public enum ThemingTransparency: String, Sendable, Equatable, CaseIterable {
     case auto
     case on
@@ -78,10 +66,16 @@ public struct ThemingConfig: Sendable, Equatable {
     public var theme: String
     public var followWallpaper: Bool
     public var targets: [String]
-    /// auto | dark | light. `auto` follows the system appearance.
+    /// auto | dark | light. `auto` follows the palette's own appearance;
+    /// dark and light force both the palette variant and macOS appearance.
     public var darkMode: String
     /// Pictures the theme cards' leading wallpaper group is built from.
     public var wallpaperDirectory: String
+    /// Rotate the wallpaper folder's images on a timer. Forces source = wallpaper.
+    public var autoWallpaper: Bool
+    /// Minutes between auto wallpaper rotations, clamped to 10...1440.
+    public var autoWallpaperInterval: Int
+    public var autoWallpaperOrder: AutoWallpaperOrder
     /// Wallpaper extraction algorithm. Only pywal's pipeline ships: 16 sampled
     /// colours, adjusted and ordered the way pywal writes `colors.json`.
     public var extraction: String
@@ -92,9 +86,6 @@ public struct ThemingConfig: Sendable, Equatable {
     /// Keep terminal/Neovide translucency: `auto` detects it, `on` and `off`
     /// force it.
     public var transparent: ThemingTransparency
-    /// `auto` switches macOS to the applied palette's appearance, `off` leaves
-    /// the system alone.
-    public var systemAppearance: ThemingSystemAppearance
 
     public init(
         enabled: Bool = false,
@@ -108,7 +99,9 @@ public struct ThemingConfig: Sendable, Equatable {
         saturation: Double = 0,
         contrast: Double = 0,
         transparent: ThemingTransparency = .auto,
-        systemAppearance: ThemingSystemAppearance = .auto
+        autoWallpaper: Bool = false,
+        autoWallpaperInterval: Int = 60,
+        autoWallpaperOrder: AutoWallpaperOrder = .sequential
     ) {
         self.enabled = enabled
         self.source = source
@@ -117,11 +110,13 @@ public struct ThemingConfig: Sendable, Equatable {
         self.targets = targets
         self.darkMode = darkMode
         self.wallpaperDirectory = wallpaperDirectory
+        self.autoWallpaper = autoWallpaper
+        self.autoWallpaperInterval = autoWallpaperInterval
+        self.autoWallpaperOrder = autoWallpaperOrder
         self.extraction = extraction
         self.saturation = saturation
         self.contrast = contrast
         self.transparent = transparent
-        self.systemAppearance = systemAppearance
     }
 
     public static let pywal = "pywal"
@@ -136,6 +131,10 @@ public struct ThemingConfig: Sendable, Equatable {
         if !["auto", "dark", "light"].contains(value.darkMode) {
             value.darkMode = "auto"
         }
+        if value.autoWallpaper {
+            value.source = .wallpaper
+        }
+        value.autoWallpaperInterval = AutoWallpaperPlanner.clampedInterval(value.autoWallpaperInterval)
         // An empty wallpaper folder is a valid answer: the theme cards show the
         // desktop card only. Returning a missing default here silently hid the
         // user's choice.
@@ -162,16 +161,18 @@ public struct ThemingConfig: Sendable, Equatable {
         }
         config.darkMode = (table.str("dark_mode") ?? config.darkMode).lowercased()
         config.wallpaperDirectory = table.str("wallpaper_directory") ?? config.wallpaperDirectory
+        config.autoWallpaper = table.bool("auto_wallpaper") ?? config.autoWallpaper
+        config.autoWallpaperInterval = table.int("auto_wallpaper_interval") ?? config.autoWallpaperInterval
+        if let raw = table.str("auto_wallpaper_order")?.lowercased(),
+           let order = AutoWallpaperOrder(rawValue: raw) {
+            config.autoWallpaperOrder = order
+        }
         config.extraction = table.str("extraction") ?? config.extraction
         config.saturation = table.number("saturation") ?? config.saturation
         config.contrast = table.number("contrast") ?? config.contrast
         if let raw = table.str("transparent")?.lowercased(),
            let transparent = ThemingTransparency(rawValue: raw) {
             config.transparent = transparent
-        }
-        if let raw = table.str("system_appearance")?.lowercased(),
-           let appearance = ThemingSystemAppearance(rawValue: raw) {
-            config.systemAppearance = appearance
         }
         return config.normalized()
     }
@@ -192,10 +193,16 @@ public struct ThemingConfig: Sendable, Equatable {
         // wallpaper following is on; the setting only means anything for
         // source = "wallpaper".
         out.append("follow_wallpaper = \(value.source == .wallpaper ? value.followWallpaper : false)")
-        out.append("# auto | dark | light")
+        out.append("# auto follows the wallpaper or theme; dark | light force palette and macOS appearance")
         out.append("dark_mode = \"\(value.darkMode)\"")
         out.append("# Pictures the theme cards' Wallpapers group is built from.")
         out.append("wallpaper_directory = \(ThemingConfig.quote(value.wallpaperDirectory))")
+        out.append("# Rotate the folder's images on a timer; enables source = \"wallpaper\".")
+        out.append("auto_wallpaper = \(value.autoWallpaper)")
+        out.append("# Minutes between rotations, 10...1440.")
+        out.append("auto_wallpaper_interval = \(value.autoWallpaperInterval)")
+        out.append("# sequential | shuffled | shuffle_each_cycle")
+        out.append("auto_wallpaper_order = \"\(value.autoWallpaperOrder.rawValue)\"")
         out.append("# Wallpaper colours use pywal's 16-colour pipeline.")
         out.append("extraction = \"\(value.extraction)\"")
         out.append("# pywal --saturate: -1.0...1.0 adds saturation, 0 leaves colours alone.")
@@ -203,8 +210,6 @@ public struct ThemingConfig: Sendable, Equatable {
         out.append("# pywal --contrast: 0 disables; 1.5...4.5 guarantees readable ANSI colours.")
         out.append("contrast = \(value.contrast)")
         out.append("# auto keeps terminal/Neovide transparency per host; on | off force stripping.")
-        out.append("# auto matches the macOS appearance to the applied palette; off leaves it alone.")
-        out.append("system_appearance = \"\(value.systemAppearance.rawValue)\"")
         out.append("transparent = \"\(value.transparent.rawValue)\"")
         out.append("targets = [\(value.targets.map(ThemingConfig.quote).joined(separator: ", "))]")
         return out.joined(separator: "\n")
@@ -245,6 +250,29 @@ public struct ThemingConfig: Sendable, Equatable {
             diagnostics.append(Diagnostic(
                 .warning,
                 "Unknown theming extraction '\(raw)'; using pywal.",
+                source: "config"
+            ))
+        }
+        if let value = table.int("auto_wallpaper_interval"),
+           !AutoWallpaperPlanner.intervalRange.contains(value) {
+            diagnostics.append(Diagnostic(
+                .warning,
+                "theming auto_wallpaper_interval \(value) is outside 10...1440; clamped.",
+                source: "config"
+            ))
+        } else if table.int("auto_wallpaper_interval") == nil,
+                  let raw = table.str("auto_wallpaper_interval") {
+            diagnostics.append(Diagnostic(
+                .warning,
+                "theming auto_wallpaper_interval '\(raw)' is not a number of minutes; using 60.",
+                source: "config"
+            ))
+        }
+        if let raw = table.str("auto_wallpaper_order"),
+           AutoWallpaperOrder(rawValue: raw.lowercased()) == nil {
+            diagnostics.append(Diagnostic(
+                .warning,
+                "Unknown theming auto_wallpaper_order '\(raw)'; using sequential.",
                 source: "config"
             ))
         }

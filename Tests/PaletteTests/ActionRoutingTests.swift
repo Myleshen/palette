@@ -45,6 +45,11 @@ final class ActionRoutingTests: XCTestCase {
                 hostHandled: BitwardenProvider.hostHandledCustomActions
             ),
             Provider(
+                file: "LinkwardenProvider",
+                handled: LinkwardenProvider.handledCustomActions,
+                hostHandled: LinkwardenProvider.hostHandledCustomActions
+            ),
+            Provider(
                 file: "ZellijProvider",
                 handled: ZellijProvider.handledCustomActions,
                 hostHandled: ZellijProvider.hostHandledCustomActions

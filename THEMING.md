@@ -235,13 +235,37 @@ enabled = true
 source = "theme"                     # theme | wallpaper
 theme = "catppuccin-mocha"           # catalogue id; empty = the theme Palette shows
 follow_wallpaper = false             # source = "wallpaper" only
-dark_mode = "auto"                   # auto | dark | light
-wallpaper_directory = "~/dot-files/wallpapers"
+dark_mode = "auto"                   # auto | dark | light — palette variant and macOS appearance
+wallpaper_directory = "~/wallpapers"
+auto_wallpaper = false               # rotate the wallpaper folder; forces source = "wallpaper"
+auto_wallpaper_interval = 60         # minutes, 10...1440
+auto_wallpaper_order = "sequential"  # sequential | shuffled | shuffle_each_cycle
 extraction = "pywal"                 # wallpaper palettes use pywal's pipeline
 saturation = 0.0                     # pywal --saturate: -1.0...1.0
 contrast = 0.0                       # pywal --contrast: 0 off, 1.5...4.5 useful
 targets = ["kitty", "ghostty", "zellij", "nvim", "fish", "zsh", "starship"]
 ```
+
+`dark_mode` is Palette's one Appearance setting: `auto` uses the wallpaper's
+own brightness for wallpaper palettes (or the theme's appearance for theme
+palettes), while `dark` and `light` force both the derived palette and the
+macOS appearance. When a palette is applied successfully, Palette switches
+macOS to match; if Automation permission for System Events is refused the
+Apply result says so visibly. Older configs may still contain
+`system_appearance`; it is ignored and dropped on the next save.
+
+`auto_wallpaper` rotates the images in `wallpaper_directory` on
+`auto_wallpaper_interval` minutes (clamped to 10–1440) in `sequential`,
+`shuffled` (one seeded order until reshuffled) or `shuffle_each_cycle` (a new
+seeded shuffle after wrapping) order. Each rotation sets the picture on every
+display and Space and applies its palette to all configured targets. The order,
+seed, current position and next-due time are stored in Palette's SQLite
+database (`wallpaper_rotation`, keyed by folder), so restarts resume the
+interval instead of reshuffling or rotating early. Picking a wallpaper manually
+reseeds and restarts the rotation from that picture. Enabling auto wallpaper
+forces `source = "wallpaper"`; choosing Theme turns auto wallpaper off. The
+same folder feeds the theme gallery's Wallpapers group, and each rotation uses
+the shared all-Spaces desktop setter.
 
 Wallpaper palettes are extracted with pywal's pipeline: the image is quantized
 to sixteen colours, ordered dark to light, poured into pywal's
@@ -372,7 +396,7 @@ and the status names the template and the error.
 ### Wallpapers
 
 Wallpaper cards come from `wallpaper_directory` (default
-`~/dot-files/wallpapers`). It is scanned without recursion: images become
+`~/wallpapers`). It is scanned without recursion: images become
 picture cards, videos become browse-only cards (macOS cannot set a video as the
 desktop picture; the apply path says so rather than pretending). Thumbnails load
 only near the selection, the desktop picture currently in use is marked, and
@@ -380,15 +404,23 @@ each visible card's dots come from a small off-main sample of its own picture.
 `⌘⌥W` opens the deck straight into Wallpapers mode; `⌘⌥G` opens Colors mode, and
 filters/favourites stay inside the active mode.
 
-Choosing a picture card sets it on every screen first. Then, only when
+Choosing a picture card sets it on every screen first, percent-encodes its
+file URL and rewrites every Space/display Desktop entry (keeping each entry's
+own per-display settings where it already has a file-backed choice). Switching
+Spaces or connecting a display checks the store against the intended picture
+and re-spreads only when an entry no longer matches. Then, only when
 cross-app theming is enabled **and** `source = "wallpaper"`, the new picture is
 sampled and the resulting palette applied, so the "colors from wallpaper" flow
 is one keystroke; with theming off or `source = "theme"`, only the desktop
 picture changes and the status line says the palette was left alone. `source =
 "wallpaper"` on its own samples the current desktop picture; `dark_mode` decides
-whether the derived palette is the dark or light variant. `follow_wallpaper =
+whether the derived palette is the dark or light variant and matches macOS to
+it. `dark_mode = "auto"` uses the picture's own brightness (or the theme's
+appearance); `dark` and `light` force both. `follow_wallpaper =
 true` checks the desktop picture's URL every five seconds and re-applies when it
-changes. The launcher follows the same palette: a wallpaper-derived palette
+changes. With `auto_wallpaper = true` the folder rotates on
+`auto_wallpaper_interval`, applying the same shared all-Spaces wallpaper path
+and the same palette apply path. The launcher follows the same palette: a wallpaper-derived palette
 becomes Palette's own theme while it is applied (there is no theme file to name,
 so it is sampled again at launch), and the embedded terminal recolours in place
 so no shell is restarted. An Apply that uses a Palette theme also records that

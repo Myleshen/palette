@@ -42,7 +42,14 @@ final class ControllerIntegrationTests: XCTestCase {
             // The real clipboard provider, so `/clip` is a known prefix and the
             // controller keeps the preview on the way the app does.
             registry: ProviderRegistry(
-                providers: [ClipboardProvider(store: store, bridge: SilentBridge())],
+                providers: [
+                    ClipboardProvider(store: store, bridge: SilentBridge()),
+                    PortProvider(
+                        launcher: LauncherService(),
+                        bridge: SilentBridge(),
+                        run: { _, _, _ in throw ProviderError.failed("stub") }
+                    ),
+                ],
                 prefix: "/"
             ),
             configuration: PaletteConfig(),
@@ -104,6 +111,19 @@ final class ControllerIntegrationTests: XCTestCase {
         XCTAssertTrue(controller.previewEnabled)
         XCTAssertFalse(controller.scratchpadActive, "the clipboard preview replaces the scratchpad")
         XCTAssertFalse(controller.terminalActive)
+    }
+
+    /// Bound `/port` results carry a text preview, so the pane opens for them
+    /// and closes again for an unbound query.
+    func testPortQueryEnablesPreview() {
+        controller.query = "/port"
+        XCTAssertTrue(controller.previewEnabled)
+
+        controller.query = "plain query"
+        XCTAssertFalse(controller.previewEnabled)
+
+        controller.query = "/clip"
+        XCTAssertTrue(controller.previewEnabled)
     }
 
     /// Ask lives in its own window. Opening and closing it must leave the

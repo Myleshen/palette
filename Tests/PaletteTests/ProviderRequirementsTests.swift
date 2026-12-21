@@ -9,6 +9,8 @@ final class ProviderRequirementsTests: XCTestCase {
         XCTAssertEqual(ProviderRequirements.requirements(forProviderID: "atlas").first?.install, "brew install Myleshen/tap/atlas")
         XCTAssertEqual(ProviderRequirements.requirements(forProviderID: "zj").first?.install, "brew install zellij")
         XCTAssertEqual(ProviderRequirements.requirements(forProviderID: "ghp").first?.install, "brew install gh")
+        XCTAssertEqual(ProviderRequirements.requirements(forProviderID: "ghb").map(\.tool), ["devx", "git"])
+        XCTAssertEqual(ProviderRequirements.requirements(forProviderID: "ghb").first?.install, "brew install Myleshen/tap/devx")
         XCTAssertEqual(ProviderRequirements.requirements(forProviderID: "bwt").first?.install, "brew install bitwarden-cli")
         XCTAssertEqual(ProviderRequirements.requirements(forProviderID: "docker").first?.install, "brew install --cask docker")
         XCTAssertEqual(ProviderRequirements.pathTools.map(\.install), ["brew install fd", "brew install fzf"])
