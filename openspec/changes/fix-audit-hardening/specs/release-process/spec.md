@@ -166,3 +166,33 @@ itself on exit.
 
 - **WHEN** the user copies the update command
 - **THEN** it remains the plain Homebrew command without the detached wrapper
+
+### Requirement: Release approval policy
+
+Prerelease and beta builds MAY be published automatically without prior
+approval so Myleshen can test them. A stable release SHALL NOT be published or
+promoted, even for a bug fix, without Myleshen's explicit approval in that
+turn. New features and major rewrites SHALL go through beta first and reach
+stable only after explicit approval. Bug fixes SHALL go straight to stable
+only after explicit approval.
+
+#### Scenario: Prerelease publishes automatically
+
+- **WHEN** a prerelease tag such as `v3.1.0-beta.1` is pushed
+- **THEN** the release workflow may publish it and update `palette@beta`
+  without prior approval
+
+#### Scenario: Stable requires approval
+
+- **WHEN** a stable tag is pushed without Myleshen's explicit approval in that turn
+- **THEN** the release is not published or promoted to the stable cask
+
+#### Scenario: Feature or rewrite goes beta first
+
+- **WHEN** a new feature or major rewrite is ready to ship
+- **THEN** it is published to beta first and reaches stable only after explicit approval
+
+#### Scenario: Bug fix goes to stable
+
+- **WHEN** a bug fix is ready to ship to stable
+- **THEN** it may go straight to stable only after Myleshen's explicit approval in that turn

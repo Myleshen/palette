@@ -207,8 +207,13 @@ updates `palette` and, on `main`, also moves an older `palette@beta` cask to the
 stable version. Both casks declare the conflict in both directions, an older
 track is marked `--latest=false` and never downgrades the stable cask, and the
 release job fails fast if `TAP_DEPLOY_KEY` is missing. Tags must be on `main`
-(3.x) or `release-2.x` (2.x patches and minor releases). See
-`CONTRIBUTING.md` and `packaging/homebrew/README.md`.
+(3.x) or `release-2.x` (2.x patches and minor releases). Beta and prerelease
+builds may be published automatically without prior approval so they can be
+tested. Stable releases are never published or promoted without Myleshen's
+explicit approval in that turn, even for bug fixes. New features and major rewrites go
+through beta first and reach stable only after explicit approval; bug fixes
+may go straight to stable only after explicit approval. See `CONTRIBUTING.md`
+and `packaging/homebrew/README.md`.
 
 ### Release integrity
 

@@ -88,6 +88,13 @@ palette` or `palette@beta`, and copy variants omit `brew update && `.
    prerelease), the cask update, and a smoke job that verifies checksums,
    deep code signature, app version and build provenance.
 
+Prerelease/beta builds may be published automatically without prior approval
+so they can be tested. Stable cask updates (`Casks/palette.rb`) and stable
+promotions happen only with Myleshen's explicit approval in that turn — never
+automatically, even for bug fixes. New features and major rewrites go through
+beta first and reach stable only after explicit approval; bug fixes may go
+straight to stable only after explicit approval.
+
 The workflow validates the version as SemVer and against
 `Resources/Info.plist` and `CHANGELOG.md`. Build metadata (`+build`) does not
 make a prerelease; a version with a SemVer prerelease part (`-beta.1`) updates

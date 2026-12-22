@@ -87,8 +87,14 @@ heading, or whose commit is not an ancestor of `origin/main` or
 verifies the checksum, code signature, app version and build provenance.
 
 Build metadata (`+build`) does not make a version a prerelease; a SemVer
-prerelease (`-beta.1`) does. A prerelease publishes as a GitHub prerelease and
-seeds/updates `Casks/palette@beta.rb` in
+prerelease (`-beta.1`) does. Release approval depends on the channel.
+Prerelease/beta builds may be published automatically, without prior
+approval, so Myleshen can test them. Stable releases must never be published
+or promoted without Myleshen's explicit approval in that turn — not even for
+a bug fix. New features and major rewrites always go through beta first, and
+reach stable only after explicit approval. Bug fixes may go straight to
+stable only after explicit approval. A prerelease publishes as a GitHub
+prerelease and seeds/updates `Casks/palette@beta.rb` in
 [Myleshen/homebrew-tap](https://github.com/Myleshen/homebrew-tap), committed as
 `palette@beta: <version>`. A stable version publishes a normal release and
 updates `Casks/palette.rb`, committed as `palette: <version>`. Both casks
