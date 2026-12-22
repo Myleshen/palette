@@ -28,7 +28,7 @@ if [ -f .build/.cache-commit ]; then
 fi
 
 if [ -n "$cached" ] && git cat-file -e "$cached^{commit}" 2>/dev/null; then
-  changed="$(git diff --name-only "$cached" HEAD || true)"
+  changed="$(git diff --name-only --diff-filter=ACMR "$cached" HEAD || true)"
   if [ -n "$changed" ]; then
     printf '%s\n' "$changed" | tr '\n' '\0' | xargs -0 touch
     echo "rebuilding $(printf '%s\n' "$changed" | wc -l | tr -d ' ') file(s) changed since the cache"
