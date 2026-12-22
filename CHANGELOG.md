@@ -1,5 +1,70 @@
 # Changelog
 
+## 3.0.0-beta.1 — 2026-12-22
+
+> **Beta release.** 3.0.0 is on the beta channel: install it with
+> `brew install --cask Myleshen/tap/palette@beta` (or switch from `palette` by
+> uninstalling the stable cask first). Beta builds check for newer prereleases
+> and stable releases and upgrade with `brew upgrade --cask palette@beta`.
+> `main` carries 3.x; 2.x patches and minor releases come from the
+> `release-2.x` maintenance branch and update the stable `palette` cask.
+
+### Added
+
+- **Provider/plugin platform v3.** Plugins are directories under
+  `~/.config/palette/plugins/<id>/` with a validated `plugin.toml` manifest and
+  speak newline-delimited JSON-RPC 2.0 over stdio (protocol 1, streaming rows,
+  host services, permissions, timeouts, backoff, debounced hot reload).
+  Capabilities (`passwords`, `codehost`, `clipboard`, `appindex`, `files`,
+  `snippets`, `capture`, `theme`) select one implementation each, with
+  kernel-owned generic triggers (`/pw`, `/code`, `/clip`, `/apps`, `/files`,
+  `/snip`, `/cap`, `/theme`), `[capabilities]` selection, `[plugins]
+  prefer/disabled/pin`, and visible fallback rows plus diagnostics.
+- **Permissions and keyed secrets.** First use of a plugin asks for its
+  declared permissions (Allow / Allow once / Deny), recorded per plugin
+  version. Denials return permission-denied and a visible row; Settings →
+  Plugins can Allow or Reset. Plugins read and write per-plugin secrets through
+  the host `secret` service behind `secret.<key>` grants; values live in
+  `plugins.db` (0600), never in argv, and reach the environment only through a
+  declared, granted `[env]` mapping.
+- **Bundled first-party plugins.** `bitwarden` (`passwords`; `/bw`, `/bwu`,
+  `/bwt`, `/bwn`, `/bwo`), `github` (`codehost`; `/gh`, `/ghp`, `/ghi`, `/gha`,
+  `/ghn`, `/ghr`, `/ghb`), `neo` and `neof` (`files`; `/edit`, `/editf` with
+  the fd + fzf paths engine), `snip` (`snippets`), `theme` (`theme`) and
+  `shot`/`rec` (`capture`) ship as Swift executables under
+  `Resources/Plugins/`. Capture UI, Screen Recording permission, the display
+  chooser, annotator, recording options/control/boundary and OCR stay in the
+  kernel; `/shots`, `/ocr`, `/clip` and `/apps` remain kernel providers.
+- **Settings → Plugins.** Capability implementation pickers, enable/disable
+  toggles, Allow/Reset permissions, open plugins folder and lifecycle
+  diagnostics; choices persist to `[capabilities]` and `[plugins] disabled`
+  and reload without restarting. Settings has 23 panes, including Linkwarden
+  and Scheduled scripts.
+- **Headless `palette` CLI, Unix socket and MCP.** Packaged inside the app at
+  `Palette.app/Contents/Helpers/palette` (SwiftPM product `PaletteCLI`) with
+  `search`, `action`, `watch`,
+  `plugins list|validate|enable|disable|install git+<url>` and `mcp`. The app
+  listens on `$XDG_STATE_HOME/palette/palette.sock` (socket 0600, directory
+  0700); commands exit 2 with `Palette is not running` when the app is not
+  running. `plugins validate` and `plugins install` run locally without the
+  app. MCP stdio exposes `palette_search`, `palette_action`, `palette_clipboard`
+  and `palette_theme`.
+- **Plugin examples.** `Resources/Examples/plugins/sh.1password/` is a
+  third-party-style `passwords` plugin installed by copying its directory;
+  `Resources/Examples/hello/` remains the legacy `provider.toml` command shim
+  example.
+
+### Changed
+
+- Legacy `provider.toml` command providers keep working through the JSON-RPC
+  translation shim. Old `engine = "paths"` manifests are rejected with a
+  migration diagnostic in favour of the bundled `neo`/`neof` files plugins.
+- **Carried 2.25.0 features.** Scheduled scripts (`/cron`, `cron.toml`,
+  Settings → Scheduled scripts), Linkwarden (`/lw`, `/lwc`, `/lwt`), GitHub
+  branches (`/ghb`), auto wallpaper rotation, the single Auto/Dark/Light
+  Appearance setting, and `/port` full-command preview/search are included in
+  3.0.0 (see 2.25.0 below for details).
+
 ## 2.25.0 — 2026-12-21
 
 ### Added

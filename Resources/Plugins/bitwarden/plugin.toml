@@ -1,0 +1,44 @@
+id = "bitwarden"
+name = "Bitwarden"
+version = "3.0.0"
+protocol = 1
+entry = ["./bitwarden-plugin"]
+capabilities = ["passwords"]
+permissions = ["clipboard", "notify", "terminal", "network"]
+priority = 34
+group_order = 20
+
+[[triggers]]
+trigger = "bw"
+capability = "passwords"
+label = "Bitwarden Passwords"
+short_name = "Passwords"
+icon = "key.fill"
+
+[[triggers]]
+trigger = "bwu"
+capability = "passwords"
+label = "Bitwarden Usernames"
+short_name = "Usernames"
+icon = "person.fill"
+
+[[triggers]]
+trigger = "bwt"
+capability = "passwords"
+label = "Bitwarden TOTP"
+short_name = "TOTP"
+icon = "clock.badge.checkmark"
+
+[[triggers]]
+trigger = "bwn"
+capability = "passwords"
+label = "Bitwarden Notes"
+short_name = "Notes"
+icon = "note.text"
+
+[[triggers]]
+trigger = "bwo"
+capability = "passwords"
+label = "Bitwarden URLs"
+short_name = "URLs"
+icon = "globe"

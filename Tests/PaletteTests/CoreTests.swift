@@ -3,6 +3,7 @@ import AppKit
 import PaletteCore
 import PalettePlatform
 import PaletteProviders
+import SnippetsPluginCore
 import TOMLKit
 import Carbon.HIToolbox
 
@@ -564,7 +565,7 @@ final class CoreTests: XCTestCase {
         keywords = ["mail"]
         text = "Best,\\nMyles"
         """.write(to: url, atomically: true, encoding: .utf8)
-        let snippets = SnippetProvider.load(from: url)
+        let snippets = SnippetsCore(fileURL: url).load()
         XCTAssertEqual(snippets.count, 1)
         XCTAssertEqual(snippets.first?.title, "Signature")
         XCTAssertEqual(snippets.first?.keywords, ["mail"])

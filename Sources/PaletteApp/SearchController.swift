@@ -97,6 +97,17 @@ public final class SearchController: ObservableObject, HostBridge {
     /// Fired once after the first search has rows ready, so launch maintenance
     /// can stay off the store until the first query's reads are done.
     public var onFirstSearchCompleted: (() -> Void)?
+    /// Applies a `theme.apply` row action through the app's theme picker.
+    public var onApplyTheme: ((String) -> Void)?
+    /// Opens the theme cards gallery from a `/theme` row action.
+    public var onShowThemeCards: (() -> Void)?
+    /// Applies a `/theme` palette to other apps through the theming engine.
+    public var onApplyPaletteToApps: ((String) async -> Void)?
+    /// Kernel capture services used by the bundled capture plugins.
+    public var onCaptureState: (() -> CaptureHostState?)?
+    public var onBeginCapture: ((String, Bool) async -> Bool)?
+    public var onStopCaptureRecording: (() async -> String?)?
+    public var onRecognizeLastScreenshot: ((Bool) async -> String?)?
 
     private(set) var registry: ProviderRegistry
     private(set) var configuration: PaletteConfig
@@ -108,9 +119,11 @@ public final class SearchController: ObservableObject, HostBridge {
     private let clipboardMonitor: ClipboardMonitor?
 
     private var searchTask: Task<Void, Never>?
+    private var searchGeneration = 0
+    private var partialSnapshots: [String: [PaletteItem]] = [:]
     private var previewTask: Task<Void, Never>?
     private var statusTask: Task<Void, Never>?
-    private var pathsIndexObserver: NSObjectProtocol?
+    private var providerUpdateObserver: NSObjectProtocol?
     private var promptContinuation: CheckedContinuation<String?, Never>?
     private var resetting = false
     private var suppressSelectionReset = false
@@ -144,17 +157,17 @@ public final class SearchController: ObservableObject, HostBridge {
         self.clipboardMonitor = clipboardMonitor
         // A finished background walk re-runs the current query, so the
         // "Indexing files…" row is replaced without retyping.
-        pathsIndexObserver = NotificationCenter.default.addObserver(
-            forName: PathsProvider.indexUpdatedNotification,
+        providerUpdateObserver = NotificationCenter.default.addObserver(
+            forName: PluginHost.providerUpdatedNotification,
             object: nil,
             queue: .main
         ) { [weak self] note in
             guard let id = note.object as? String else { return }
-            Task { @MainActor in self?.pathsIndexDidUpdate(id) }
+            Task { @MainActor in self?.providerDidUpdate(id) }
         }
     }
 
-    private func pathsIndexDidUpdate(_ providerID: String) {
+    private func providerDidUpdate(_ providerID: String) {
         guard panel?.isVisible == true else { return }
         let bound = registry.parser.parse(query).providerID == providerID
         guard bound || scopeProviderID == providerID else { return }
@@ -290,6 +303,7 @@ public final class SearchController: ObservableObject, HostBridge {
         // A fresh open starts at the top: dropping the list also drops the
         // scroll offset and any row restored by stableID.
         items = []
+        partialSnapshots = [:]
         resetSelection()
         selectedIDs = []
         scopeLabel = nil
@@ -385,6 +399,9 @@ public final class SearchController: ObservableObject, HostBridge {
 
     private func scheduleSearch(debounce: Bool = true) {
         searchTask?.cancel()
+        searchGeneration += 1
+        let generation = searchGeneration
+        partialSnapshots = [:]
         let raw = query
         let scope = scopeProviderID
         let parsed = registry.parser.parse(raw)
@@ -406,11 +423,71 @@ public final class SearchController: ObservableObject, HostBridge {
                 try? await Task.sleep(nanoseconds: delay)
             }
             guard !Task.isCancelled else { return }
-            await self?.performSearch(raw: raw, scope: scope)
+            await self?.performSearch(raw: raw, scope: scope, generation: generation)
         }
     }
 
-    private func performSearch(raw: String, scope: String?) async {
+    /// Publish a streaming provider's partial rows while the query is still
+    /// running. Only the current query generation may update the visible list,
+    /// and selection stays on the same stable id.
+    private func applyPartial(
+        _ update: RegistryPartialUpdate,
+        raw: String,
+        scope: String?,
+        generation: Int
+    ) {
+        guard generation == searchGeneration, !actionsMode, isSearching else { return }
+        let searchKey = SearchKey(raw: raw, scope: scope)
+        let parsed = registry.parser.parse(raw)
+        let bound = scope != nil || parsed.isBound
+        let previousID = selectedItem?.stableID
+        let keepsSelection = selectionKey == searchKey
+        if bound {
+            let rows = update.items
+            guard !rows.isEmpty else { return }
+            items = rows
+            if keepsSelection, let previousID, let index = rows.firstIndex(where: { $0.stableID == previousID }) {
+                selectionIndex = index
+            } else if selectionKey == nil {
+                selectionIndex = 0
+                actionIndex = 0
+            } else if !rows.isEmpty {
+                selectionIndex = min(selectionIndex, rows.count - 1)
+            }
+            selectionKey = searchKey
+            if let providerID = update.providerID.isEmpty ? (parsed.providerID ?? scope) : update.providerID,
+               let provider = registry.providers.first(where: { $0.descriptor.id == providerID }) {
+                scopeLabel = provider.descriptor.name
+            }
+            highlightTerms = parsed.text
+                .split(whereSeparator: \.isWhitespace)
+                .map(String.init)
+                .filter { !$0.isEmpty }
+            fillPreview()
+        } else {
+            partialSnapshots[update.providerID] = update.items
+            let others = items.filter { $0.providerID != update.providerID }
+            var rows = others + update.items
+            rows.sort {
+                if abs($0.score - $1.score) > 0.0001 { return $0.score > $1.score }
+                return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+            }
+            guard !rows.isEmpty else { return }
+            items = rows
+            if keepsSelection, let previousID, let index = rows.firstIndex(where: { $0.stableID == previousID }) {
+                selectionIndex = index
+            } else if selectionKey == nil {
+                selectionIndex = 0
+                actionIndex = 0
+            } else {
+                selectionIndex = min(selectionIndex, max(0, rows.count - 1))
+            }
+            selectionKey = searchKey
+            fillPreview()
+        }
+    }
+
+    private func performSearch(raw: String, scope: String?, generation: Int) async {
         isSearching = true
         // `!keyword query` goes straight to a search engine; providers never
         // see it, and the list is the bang row (or the matching engines).
@@ -435,13 +512,19 @@ public final class SearchController: ObservableObject, HostBridge {
             noteFirstSearchCompleted()
             return
         }
+        let onPartial: @Sendable (RegistryPartialUpdate) -> Void = { [weak self] update in
+            Task { @MainActor [weak self] in
+                self?.applyPartial(update, raw: raw, scope: scope, generation: generation)
+            }
+        }
         let result: RegistrySearchResult
         if let scope {
-            result = await registry.search(providerID: scope, text: raw, selectedIDs: selectedIDs)
+            result = await registry.search(providerID: scope, text: raw, selectedIDs: selectedIDs, onPartial: onPartial)
         } else {
-            result = await registry.search(raw: raw, selectedIDs: selectedIDs)
+            result = await registry.search(raw: raw, selectedIDs: selectedIDs, onPartial: onPartial)
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, generation == searchGeneration else { return }
+        partialSnapshots = [:]
 
         let previousID = selectedItem?.stableID
         var boosts = (try? await store.frecencyBoosts(for: result.items.map(\.stableID))) ?? [:]
@@ -950,7 +1033,17 @@ public final class SearchController: ObservableObject, HostBridge {
 
     public var activeProviderID: String {
         if let scopeProviderID { return scopeProviderID }
-        return registry.parser.parse(query).providerID ?? "apps"
+        let parsed = registry.parser.parse(query)
+        guard let providerID = parsed.providerID else { return "apps" }
+        // A multi-trigger group highlights and scrolls its active child row.
+        if let trigger = parsed.trigger,
+           let child = railEntries
+            .filter(\.isGroup)
+            .flatMap(\.children)
+            .first(where: { $0.providerID == providerID && $0.trigger.lowercased() == trigger.lowercased() }) {
+            return child.id
+        }
+        return providerID
     }
 
     private func cycleScope() {
@@ -1093,15 +1186,29 @@ public final class SearchController: ObservableObject, HostBridge {
         execute(item: item, action: action)
     }
 
+    private func isTransientAction(_ action: PaletteAction) -> Bool {
+        ["install", "login", "unlock", "add", "remove", "shortcut", "clear-shortcut", "pin-item", "unpin-item"].contains(action.id)
+    }
+
+    /// Socket-facing action runner: same side effects as the panel plus
+    /// frecency only for a successful non-transient action.
+    public func runSocketAction(item: PaletteItem, action: PaletteAction) async -> PaletteActionResult {
+        let result = await perform(item: item, action: action)
+        if result.ok && !isTransientAction(action) {
+            try? await store.recordUse(stableID: item.stableID, provider: item.providerID)
+        }
+        return result
+    }
+
     private func execute(item: PaletteItem, action: PaletteAction, learnQuery: String? = nil) {
-        let isTransient = ["install", "login", "unlock", "add", "remove", "shortcut", "clear-shortcut", "pin-item", "unpin-item"].contains(action.id)
+        let isTransient = isTransientAction(action)
         // Digest before the task runs: the query may change while it waits.
         let prefixHash = learnQuery.map(QueryMemory.digest)
         Task { [weak self] in
             guard let self else { return }
             // Act first: the frecency write must not sit between Enter and the
             // window opening or the clipboard being written.
-            await self.perform(item: item, action: action)
+            _ = await self.perform(item: item, action: action)
             if !isTransient {
                 try? await self.store.recordUse(stableID: item.stableID, provider: item.providerID)
                 if let prefixHash, self.configuration.learningEnabled {
@@ -1114,28 +1221,32 @@ public final class SearchController: ObservableObject, HostBridge {
         }
     }
 
-    private func perform(item: PaletteItem, action: PaletteAction) async {
+    @discardableResult
+    func perform(item: PaletteItem, action: PaletteAction) async -> PaletteActionResult {
         do {
             switch action.kind {
             case .openPath:
-                if let path = action.value.text {
-                    let expanded = PathExpansion.expand(path)
-                    if case let .missing(message) = OpenPathPlan.plan(
-                        path: path,
-                        exists: FileManager.default.fileExists(atPath: expanded),
-                        create: false
-                    ) {
-                        setStatus(message, duration: 5)
-                        return
-                    }
-                    launcher.openPath(path)
-                    panel?.hide(activatePrevious: false)
+                guard let path = action.value.text else {
+                    return PaletteActionResult(ok: false, message: "Action is missing a path")
                 }
+                let expanded = PathExpansion.expand(path)
+                if case let .missing(message) = OpenPathPlan.plan(
+                    path: path,
+                    exists: FileManager.default.fileExists(atPath: expanded),
+                    create: false
+                ) {
+                    setStatus(message, duration: 5)
+                    return PaletteActionResult(ok: false, message: message)
+                }
+                launcher.openPath(path)
+                panel?.hide(activatePrevious: false)
+                return PaletteActionResult(ok: true)
 
             case .openPathWith:
                 guard let value = action.value.object, let path = value["path"] else {
-                    setStatus("Action is missing a path", duration: 3)
-                    return
+                    let message = "Action is missing a path"
+                    setStatus(message, duration: 3)
+                    return PaletteActionResult(ok: false, message: message)
                 }
                 let app = value["app"] ?? configuration.editorOpenWith
                 let plan = OpenPathPlan.plan(
@@ -1148,7 +1259,7 @@ public final class SearchController: ObservableObject, HostBridge {
                 switch plan {
                 case .missing(let message):
                     setStatus(message, duration: 5)
-                    return
+                    return PaletteActionResult(ok: false, message: message)
                 case .createAndOpen:
                     ensureFileExists(at: path)
                 case .open:
@@ -1163,14 +1274,18 @@ public final class SearchController: ObservableObject, HostBridge {
                 }
                 if attempt.hidesPanel {
                     panel?.hide(activatePrevious: false)
+                    return PaletteActionResult(ok: true)
                 } else if case let .failed(message) = attempt {
                     setStatus(message, duration: 8)
+                    return PaletteActionResult(ok: false, message: message)
                 }
+                return PaletteActionResult(ok: true)
 
             case .openURL:
                 let object = action.value.object
-                let url = object?["url"] ?? action.value.text
-                guard let url else { return }
+                guard let url = object?["url"] ?? action.value.text else {
+                    return PaletteActionResult(ok: false, message: "Action is missing a URL")
+                }
                 let outcome: URLOpenOutcome
                 if object?["mode"] == "app" {
                     outcome = await launcher.openWebApp(
@@ -1182,45 +1297,62 @@ public final class SearchController: ObservableObject, HostBridge {
                 }
                 // Hide only after something opened. A fallback keeps the panel up
                 // long enough to say which browser took the link instead.
-                if outcome.hidesPanel {
+                switch outcome {
+                case .opened:
                     panel?.hide(activatePrevious: false)
-                } else if let message = outcome.status {
+                    return PaletteActionResult(ok: true)
+                case .failed:
+                    let message = outcome.status ?? "Could not open the link"
                     setStatus(message, duration: 8)
+                    return PaletteActionResult(ok: false, message: message)
+                case .openedInDefault, .openedAsTab:
+                    let message = outcome.status
+                    if let message { setStatus(message, duration: 8) }
+                    return PaletteActionResult(ok: true, message: message)
                 }
 
             case .reveal:
-                if let path = action.value.text {
-                    panel?.hide(activatePrevious: false)
-                    launcher.reveal(path)
+                guard let path = action.value.text else {
+                    return PaletteActionResult(ok: false, message: "Action is missing a path")
                 }
+                panel?.hide(activatePrevious: false)
+                launcher.reveal(path)
+                return PaletteActionResult(ok: true)
 
             case .copyText:
-                if let text = action.value.text {
-                    pasteboard.write(text: text, concealed: action.concealed, clearAfterMs: action.clearAfterMs ?? (action.concealed ? configuration.clipboard.clearAfterMs : nil))
-                    panel?.hide()
+                guard let text = action.value.text else {
+                    return PaletteActionResult(ok: false, message: "Action is missing text")
                 }
+                pasteboard.write(text: text, concealed: action.concealed, clearAfterMs: action.clearAfterMs ?? (action.concealed ? configuration.clipboard.clearAfterMs : nil))
+                panel?.hide()
+                return PaletteActionResult(ok: true)
 
             case .pasteText:
-                if let text = action.value.text {
-                    let previous = panel?.previousApplication
-                    let clearAfterMs = action.clearAfterMs ?? (action.concealed ? configuration.clipboard.clearAfterMs : nil)
-                    await performPaste(into: previous) { route in
-                        await pasteboard.paste(
-                            text: text,
-                            concealed: action.concealed,
-                            clearAfterMs: clearAfterMs,
-                            into: previous,
-                            route: route
-                        )
-                    }
+                guard let text = action.value.text else {
+                    return PaletteActionResult(ok: false, message: "Action is missing text")
                 }
+                let previous = panel?.previousApplication
+                let clearAfterMs = action.clearAfterMs ?? (action.concealed ? configuration.clipboard.clearAfterMs : nil)
+                await performPaste(into: previous) { route in
+                    await pasteboard.paste(
+                        text: text,
+                        concealed: action.concealed,
+                        clearAfterMs: clearAfterMs,
+                        into: previous,
+                        route: route
+                    )
+                }
+                return PaletteActionResult(ok: true)
 
             case .copyImage:
                 if let id = action.value.text, let image = try await store.clipboardImage(id: id) {
                     pasteboard.write(image: image, concealed: action.concealed, clearAfterMs: action.clearAfterMs)
                     panel?.hide()
+                    return PaletteActionResult(ok: true)
                 } else {
-                    setStatus("That image is no longer stored", duration: 4)
+                    let message = "That image is no longer stored"
+                    setStatus(message, duration: 4)
+                    return PaletteActionResult(ok: false, message: message)
                 }
 
             case .pasteImage:
@@ -1238,88 +1370,124 @@ public final class SearchController: ObservableObject, HostBridge {
                             route: route
                         )
                     }
+                    return PaletteActionResult(ok: true)
                 } else {
-                    setStatus("That image is no longer stored", duration: 4)
+                    let message = "That image is no longer stored"
+                    setStatus(message, duration: 4)
+                    return PaletteActionResult(ok: false, message: message)
                 }
 
             case .copyFiles:
-                if let paths = action.value.list, !paths.isEmpty {
-                    pasteboard.write(files: paths, concealed: action.concealed, clearAfterMs: action.clearAfterMs)
-                    panel?.hide()
+                guard let paths = action.value.list, !paths.isEmpty else {
+                    return PaletteActionResult(ok: false, message: "Action is missing files")
                 }
+                pasteboard.write(files: paths, concealed: action.concealed, clearAfterMs: action.clearAfterMs)
+                panel?.hide()
+                return PaletteActionResult(ok: true)
 
             case .pasteFiles:
-                if let paths = action.value.list, !paths.isEmpty {
-                    let previous = panel?.previousApplication
-                    let clearAfterMs = action.clearAfterMs ?? (action.concealed ? configuration.clipboard.clearAfterMs : nil)
-                    await performPaste(into: previous) { route in
-                        await pasteboard.paste(
-                            files: paths,
-                            clearAfterMs: clearAfterMs,
-                            into: previous,
-                            route: route
-                        )
-                    }
+                guard let paths = action.value.list, !paths.isEmpty else {
+                    return PaletteActionResult(ok: false, message: "Action is missing files")
                 }
+                let previous = panel?.previousApplication
+                let clearAfterMs = action.clearAfterMs ?? (action.concealed ? configuration.clipboard.clearAfterMs : nil)
+                await performPaste(into: previous) { route in
+                    await pasteboard.paste(
+                        files: paths,
+                        clearAfterMs: clearAfterMs,
+                        into: previous,
+                        route: route
+                    )
+                }
+                return PaletteActionResult(ok: true)
 
             case .run:
-                if let argv = action.value.list, !argv.isEmpty {
-                    try launcher.run(argv)
+                guard let argv = action.value.list, !argv.isEmpty else {
+                    return PaletteActionResult(ok: false, message: "Action is missing a command")
+                }
+                try launcher.run(argv)
+                panel?.hide(activatePrevious: false)
+                return PaletteActionResult(ok: true)
+
+            case .themeApply:
+                guard let name = action.value.text, !name.isEmpty else {
+                    let message = "Theme action is missing a theme id"
+                    setStatus(message, duration: 3)
+                    return PaletteActionResult(ok: false, message: message)
+                }
+                guard let onApplyTheme else {
+                    let message = "Themes are not available"
+                    setStatus(message, duration: 3)
+                    return PaletteActionResult(ok: false, message: message)
+                }
+                onApplyTheme(name)
+                if item.providerID == "theme" {
+                    // Keep the browser open so the ACTIVE badge moves.
+                    scheduleSearch(debounce: false)
+                } else {
                     panel?.hide(activatePrevious: false)
                 }
+                return PaletteActionResult(ok: true)
 
             case .custom:
                 if action.id == "term-open" {
                     openTerminalPanel()
                 } else if action.id == "cmd-run-panel" || action.id == "connect-panel" {
-                    if let value = action.value.object,
-                       let executable = value["executable"] {
-                        let parts = [executable] + (value["args"] ?? "").split(separator: "\u{1F}").map(String.init)
-                        let line = parts.map(Self.shellQuote).joined(separator: " ")
-                        let cwd = value["cwd"].flatMap { $0.isEmpty ? nil : $0 }
-                        openTerminalPanel(
-                            command: cwd.map { "cd \(Self.shellQuote($0)) && \(line)" } ?? line,
-                            sessionName: value["session"]
-                        )
+                    guard let value = action.value.object,
+                          let executable = value["executable"] else {
+                        return PaletteActionResult(ok: false, message: "Action is missing an executable")
                     }
+                    let parts = [executable] + (value["args"] ?? "").split(separator: "\u{1F}").map(String.init)
+                    let line = parts.map(Self.shellQuote).joined(separator: " ")
+                    let cwd = value["cwd"].flatMap { $0.isEmpty ? nil : $0 }
+                    openTerminalPanel(
+                        command: cwd.map { "cd \(Self.shellQuote($0)) && \(line)" } ?? line,
+                        sessionName: value["session"]
+                    )
                 } else if action.id == "scratch-open" {
                     openScratchpad(noteID: nil, seed: action.value.text == "new" ? "" : nil)
                 } else if action.id == "scratch-edit" {
-                    if let noteID = action.value.object?["id"] {
-                        openScratchpad(noteID: noteID, seed: nil)
+                    guard let noteID = action.value.object?["id"] else {
+                        return PaletteActionResult(ok: false, message: "Scratch note is missing an id")
                     }
+                    openScratchpad(noteID: noteID, seed: nil)
                 } else if action.id == "scratch-delete" {
                     try await registry.activate(item: item, action: action)
                     scheduleSearch(debounce: false)
                 } else if action.id == "scratch-entry" {
-                    if let entryID = action.value.text,
-                       let entry = try await store.clipboardEntry(id: entryID) {
-                        openScratchpad(noteID: nil, seed: entry.text)
+                    guard let entryID = action.value.text,
+                          let entry = try await store.clipboardEntry(id: entryID) else {
+                        return PaletteActionResult(ok: false, message: "That clipboard entry is no longer stored")
                     }
+                    openScratchpad(noteID: nil, seed: entry.text)
                 } else if action.id == "snippet-scratch" {
-                    if let raw = action.value.text {
-                        let expanded = SnippetExpansion.expand(
-                            raw,
-                            clipboard: NSPasteboard.general.string(forType: .string) ?? ""
-                        )
-                        openScratchpad(noteID: nil, seed: expanded)
+                    guard let raw = action.value.text else {
+                        return PaletteActionResult(ok: false, message: "Action is missing snippet text")
                     }
+                    let expanded = SnippetExpansion.expand(
+                        raw,
+                        clipboard: NSPasteboard.general.string(forType: .string) ?? ""
+                    )
+                    openScratchpad(noteID: nil, seed: expanded)
                 } else if action.id == "term-here" {
-                    if let path = action.value.object?["path"], !path.isEmpty {
-                        openTerminalPanel(command: "cd \(Self.shellQuote(path))")
+                    guard let path = action.value.object?["path"], !path.isEmpty else {
+                        return PaletteActionResult(ok: false, message: "Action is missing a path")
                     }
+                    openTerminalPanel(command: "cd \(Self.shellQuote(path))")
                 } else if action.id == "cron-view-output" {
-                    if let scriptID = action.value.text,
-                       let run = try await store.latestCronRun(scriptID: scriptID) {
-                        let body = run.output.isEmpty ? "(no output)" : run.output
-                        openScratchpad(noteID: nil, seed: "\(item.title) · \(run.summary)\n\n\(body)")
-                    } else {
-                        setStatus("No runs recorded for \(item.title)", duration: 4)
+                    guard let scriptID = action.value.text,
+                          let run = try await store.latestCronRun(scriptID: scriptID) else {
+                        let message = "No runs recorded for \(item.title)"
+                        setStatus(message, duration: 4)
+                        return PaletteActionResult(ok: false, message: message)
                     }
+                    let body = run.output.isEmpty ? "(no output)" : run.output
+                    openScratchpad(noteID: nil, seed: "\(item.title) · \(run.summary)\n\n\(body)")
                 } else if action.id == "clip-transform" {
-                    if let entryID = action.value.text {
-                        query = registry.parser.prefix + "clip transform:" + entryID
+                    guard let entryID = action.value.text else {
+                        return PaletteActionResult(ok: false, message: "Clipboard action is missing an entry id")
                     }
+                    query = registry.parser.prefix + "clip transform:" + entryID
                 } else if action.id == "ask-settings" {
                     onOpenConfig?()
                     panel?.hide()
@@ -1331,18 +1499,25 @@ public final class SearchController: ObservableObject, HostBridge {
                     // connection; the panel stays where it is.
                     scheduleSearch(debounce: false)
                 } else if action.id == "enter-provider" {
-                    if let trigger = action.value.text {
-                        query = registry.parser.prefix + trigger + " "
+                    guard let trigger = action.value.text else {
+                        return PaletteActionResult(ok: false, message: "Action is missing a provider trigger")
                     }
+                    query = registry.parser.prefix + trigger + " "
                 } else if action.id == "pin-item" {
                     try await store.pinItem(item)
                     setStatus("Pinned \(item.title)", duration: 2)
                     scheduleSearch(debounce: false)
                 } else if action.id == "ocr-pin-copy" || action.id == "ocr-pin-open" {
-                    await runPinnedImageOCR(item: item, openLink: action.id == "ocr-pin-open")
+                    return await runPinnedImageOCR(item: item, openLink: action.id == "ocr-pin-open")
                 } else if action.id == "unpin-item" {
                     try await store.unpinItem(id: item.stableID)
                     setStatus("Unpinned \(item.title)", duration: 2)
+                    scheduleSearch(debounce: false)
+                } else if item.providerID == "theme", action.id == "cards", let onShowThemeCards {
+                    onShowThemeCards()
+                    scheduleSearch(debounce: false)
+                } else if item.providerID == "theme", action.id == "apply-palette", let onApplyPaletteToApps {
+                    if let name = action.value.text { await onApplyPaletteToApps(name) }
                     scheduleSearch(debounce: false)
                 } else {
                     try await registry.activate(item: item, action: action)
@@ -1357,11 +1532,17 @@ public final class SearchController: ObservableObject, HostBridge {
                         panel?.hide(activatePrevious: false)
                     }
                 }
+                return PaletteActionResult(ok: true)
             }
         } catch let error as ProviderError where error == .cancelled {
             // Confirmation dismissed: keep the list and selection as they were.
+            return PaletteActionResult(ok: false, message: "Cancelled")
+        } catch is CancellationError {
+            return PaletteActionResult(ok: false, message: "Cancelled")
         } catch {
-            setStatus(error.localizedDescription, duration: 8)
+            let message = error.localizedDescription
+            setStatus(message, duration: 8)
+            return PaletteActionResult(ok: false, message: message)
         }
     }
 
@@ -1402,32 +1583,38 @@ public final class SearchController: ObservableObject, HostBridge {
     /// OCR for a pinned image. Pinned items keep the provider they came from,
     /// so the host reads the best available pixels instead of dispatching to a
     /// provider that may no longer have the row.
-    private func runPinnedImageOCR(item: PaletteItem, openLink: Bool) async {
+    private func runPinnedImageOCR(item: PaletteItem, openLink: Bool) async -> PaletteActionResult {
         guard let data = await pinnedImageData(for: item) else {
-            setStatus("No text found", duration: 3)
-            return
+            let message = "No text found"
+            setStatus(message, duration: 3)
+            return PaletteActionResult(ok: false, message: message)
         }
         guard let recognition = try? await ImageTextRecognition.recognize(pngData: data) else {
-            setStatus("Text recognition failed", duration: 3)
-            return
+            let message = "Text recognition failed"
+            setStatus(message, duration: 3)
+            return PaletteActionResult(ok: false, message: message)
         }
         if openLink {
             guard let raw = recognition.firstLink,
                   ImageTextRecognition.isOpenable(raw),
                   let url = URL(string: raw) else {
-                setStatus("No link found", duration: 3)
-                return
+                let message = "No link found"
+                setStatus(message, duration: 3)
+                return PaletteActionResult(ok: false, message: message)
             }
             panel?.hide(activatePrevious: false)
             NSWorkspace.shared.open(url)
+            return PaletteActionResult(ok: true)
         } else {
             let text = recognition.text
             guard !text.isEmpty else {
-                setStatus("No text found", duration: 3)
-                return
+                let message = "No text found"
+                setStatus(message, duration: 3)
+                return PaletteActionResult(ok: false, message: message)
             }
             pasteboard.write(text: text)
             setStatus("Text copied (\(text.count) chars)", duration: 3)
+            return PaletteActionResult(ok: true)
         }
     }
 
@@ -1472,13 +1659,12 @@ public final class SearchController: ObservableObject, HostBridge {
             // Keep the list open so the new project or worktree shows up
             // immediately and its status/error stays readable.
             return ["clone-repo", "new-project", "new-worktree"].contains(action.id)
-        case "gha":
-            return ["rerun", "cancel"].contains(action.id)
-        case "ghn":
-            return action.id == "mark-done"
-        case "ghb":
-            // Keep branch rows up so fetch, checkout and worktree results show here.
-            return ["fetch", "checkout", "create-worktree"].contains(action.id)
+        case "github":
+            if item.id.hasPrefix("ghb:"),
+               ["fetch", "checkout", "create-worktree"].contains(action.id) {
+                return true
+            }
+            return ["rerun", "cancel", "mark-done"].contains(action.id)
         default:
             return false
         }
@@ -1578,6 +1764,134 @@ public final class SearchController: ObservableObject, HostBridge {
         if !concealed, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             _ = try? await store.insertClipboard(text: text, maxEntries: configuration.clipboard.maxText)
         }
+    }
+
+    // MARK: - Host bridge plugin services
+
+    public func confirm(title: String, message: String?, confirmTitle: String?, destructive: Bool) async -> Bool {
+        let alert = NSAlert()
+        alert.messageText = title
+        if let message, !message.isEmpty { alert.informativeText = message }
+        alert.addButton(withTitle: confirmTitle ?? "Continue")
+        alert.addButton(withTitle: "Cancel")
+        if destructive {
+            alert.alertStyle = .warning
+        }
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    public func readClipboard(kind: ClipboardKind, concealedOk: Bool) async -> ClipboardReadResult? {
+        let pasteboard = NSPasteboard.general
+        let concealed = pasteboard.data(forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")) != nil
+        switch kind {
+        case .text:
+            let text = pasteboard.string(forType: .string)
+            return ClipboardReadResult(
+                text: concealed && !concealedOk ? nil : text,
+                concealed: concealed
+            )
+        case .image:
+            guard let data = pasteboard.data(forType: .png) ?? Self.pngData(from: pasteboard) else {
+                return ClipboardReadResult(concealed: concealed)
+            }
+            return ClipboardReadResult(
+                base64: concealed && !concealedOk ? nil : data.base64EncodedString(),
+                concealed: concealed
+            )
+        case .files:
+            return ClipboardReadResult(concealed: concealed)
+        }
+    }
+
+    private static func pngData(from pasteboard: NSPasteboard) -> Data? {
+        guard let tiff = pasteboard.data(forType: .tiff),
+              let image = NSImage(data: tiff) else { return nil }
+        return image.pngData()
+    }
+
+    public func writeClipboardText(_ text: String, concealed: Bool, clearAfterMs: Int?) async {
+        let clear = clearAfterMs ?? (concealed ? configuration.clipboard.clearAfterMs : nil)
+        pasteboard.write(text: text, concealed: concealed, clearAfterMs: clear)
+        if !concealed, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            _ = try? await store.insertClipboard(text: text, maxEntries: configuration.clipboard.maxText)
+        }
+    }
+
+    public func writeClipboardImage(_ base64: String, concealed: Bool, clearAfterMs: Int?) async -> Bool {
+        guard let data = Data(base64Encoded: base64) else { return false }
+        let clear = clearAfterMs ?? (concealed ? configuration.clipboard.clearAfterMs : nil)
+        pasteboard.write(image: data, concealed: concealed, clearAfterMs: clear)
+        return true
+    }
+
+    public func openTerminal(command: [String], cwd: String?, title: String?) async -> Bool {
+        guard !command.isEmpty else { return false }
+        let line = command.map(Self.shellQuote).joined(separator: " ")
+        let full = cwd.flatMap { $0.isEmpty ? nil : "cd \(Self.shellQuote($0)) && \(line)" } ?? line
+        do {
+            try launcher.openTerminal(command: full, app: configuration.terminalApp)
+            return true
+        } catch {
+            setStatus(error.localizedDescription, duration: 5)
+            return false
+        }
+    }
+
+    public func openPath(_ path: String) async -> Bool {
+        let expanded = PathExpansion.expand(path)
+        guard FileManager.default.fileExists(atPath: expanded) else {
+            setStatus("No longer exists at \(path)", duration: 5)
+            return false
+        }
+        launcher.openPath(path)
+        return true
+    }
+
+    public func revealPath(_ path: String) async -> Bool {
+        let expanded = PathExpansion.expand(path)
+        guard FileManager.default.fileExists(atPath: expanded) else {
+            setStatus("No longer exists at \(path)", duration: 5)
+            return false
+        }
+        launcher.reveal(path)
+        return true
+    }
+
+    public func currentTheme() async -> String? {
+        themeManager.currentThemeID
+    }
+
+    public func listThemes() async -> [String] {
+        ThemeLoader.catalog(
+            themesDirectory: paths.themesDir,
+            bundledThemesDirectory: ThemeLoader.bundledThemesDirectory
+        ).map(\.name)
+    }
+
+    public func applyTheme(_ id: String) async -> Bool {
+        guard let onApplyTheme else { return false }
+        onApplyTheme(id)
+        return true
+    }
+
+    public func isPanelOpen() async -> Bool {
+        panel?.isVisible == true
+    }
+
+    public func captureState() async -> CaptureHostState? {
+        onCaptureState?()
+    }
+
+    public func beginCapture(mode: String, annotate: Bool) async -> Bool {
+        await onBeginCapture?(mode, annotate) ?? false
+    }
+
+    public func stopCaptureRecording() async -> String? {
+        await onStopCaptureRecording?()
+    }
+
+    public func recognizeLastScreenshot(openLink: Bool) async -> String? {
+        await onRecognizeLastScreenshot?(openLink)
     }
 
     // MARK: - Presentation support

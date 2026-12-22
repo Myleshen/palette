@@ -3,11 +3,18 @@ import Foundation
 import PaletteCore
 import PalettePlatform
 import PaletteProviders
+import SnippetsPluginCore
 
 private actor FuzzyBridge: HostBridge {
     func prompt(kind: PromptKind, title: String, placeholder: String?) async -> String? { nil }
     func notify(_ message: String) async {}
     func copyToClipboard(_ text: String, concealed: Bool, clearAfterMs: Int?) async {}
+}
+
+private struct InMemorySnippetsHost: SnippetsHost {
+    func readClipboard() async throws -> String { "" }
+    func writeClipboard(_ text: String) async throws {}
+    func notify(_ message: String) async throws {}
 }
 
 final class FuzzySearchTests: XCTestCase {
@@ -128,11 +135,13 @@ final class FuzzySearchTests: XCTestCase {
         text = "Best,\\n{{user}}"
         """.write(to: url, atomically: true, encoding: .utf8)
 
-        let provider = SnippetProvider(bridge: FuzzyBridge(), fileURL: url)
-        let items = try await provider.search(SearchRequest(text: "", limit: 10, isBound: true))
-        let actions = try XCTUnwrap(items.first?.actions)
-        XCTAssertEqual(actions.first?.kind, .pasteText)
-        XCTAssertEqual(actions.first?.value.text, "Best,\n\(NSUserName())")
+        let core = SnippetsCore(fileURL: url)
+        let host = InMemorySnippetsHost()
+        let rows = try await core.search(query: "", isBound: true, host: host)
+        let item = try XCTUnwrap(rows.first)
+        let actions = item.actions
+        XCTAssertEqual(actions.first?.kind, "paste_text")
+        XCTAssertEqual(actions.first?.value?.stringValue, "Best,\n\(NSUserName())")
         XCTAssertEqual(Array(actions.dropFirst()).map(\.id), ["snippet-copy", "snippet-raw", "snippet-scratch"])
     }
 

@@ -453,6 +453,28 @@ public enum ProviderAliases {
     ]
 }
 
+/// `[plugins]` settings: disabled plugin ids, trigger/capability preference and
+/// version pins.
+public struct PluginConfiguration: Sendable, Equatable {
+    public var disabled: [String]
+    public var prefer: [String: String]
+    public var pin: [String: String]
+
+    public init(
+        disabled: [String] = [],
+        prefer: [String: String] = [:],
+        pin: [String: String] = [:]
+    ) {
+        self.disabled = disabled
+        self.prefer = prefer
+        self.pin = pin
+    }
+
+    public var isEmpty: Bool {
+        disabled.isEmpty && prefer.isEmpty && pin.isEmpty
+    }
+}
+
 public struct PaletteConfig: Sendable, Equatable {
     public var hotkey: String
     public var clipboardHotkey: String
@@ -517,6 +539,10 @@ public struct PaletteConfig: Sendable, Equatable {
     public var theming: ThemingConfig
     /// Self-hosted Linkwarden server URL; the API token lives in Settings.
     public var linkwarden: LinkwardenConfig
+    /// Plugin enable/disable, trigger preference and version pins.
+    public var plugins: PluginConfiguration
+    /// `[capabilities]` mapping capability name → selected plugin id.
+    public var capabilitySelection: [String: String]
 
     public init(
         hotkey: String = "opt+space",
@@ -563,7 +589,9 @@ public struct PaletteConfig: Sendable, Equatable {
         cheatsheets: CheatsheetConfig = CheatsheetConfig(),
         updates: UpdateConfig = UpdateConfig(),
         theming: ThemingConfig = ThemingConfig(),
-        linkwarden: LinkwardenConfig = LinkwardenConfig()
+        linkwarden: LinkwardenConfig = LinkwardenConfig(),
+        plugins: PluginConfiguration = PluginConfiguration(),
+        capabilitySelection: [String: String] = [:]
     ) {
         self.hotkey = hotkey
         self.clipboardHotkey = clipboardHotkey
@@ -609,6 +637,8 @@ public struct PaletteConfig: Sendable, Equatable {
         self.updates = updates
         self.theming = theming
         self.linkwarden = linkwarden
+        self.plugins = plugins
+        self.capabilitySelection = capabilitySelection
     }
 }
 
@@ -672,6 +702,7 @@ public struct PalettePaths: Sendable {
     public var bookmarksFile: URL { configDir.appendingPathComponent("bookmarks.toml") }
     public var cronFile: URL { configDir.appendingPathComponent("cron.toml") }
     public var providersDir: URL { configDir.appendingPathComponent("providers", isDirectory: true) }
+    public var pluginsDir: URL { configDir.appendingPathComponent("plugins", isDirectory: true) }
     public var themesDir: URL { configDir.appendingPathComponent("themes", isDirectory: true) }
     /// Managed cross-app palette files. The app's own config only receives a
     /// marked include block.
@@ -681,6 +712,8 @@ public struct PalettePaths: Sendable {
         configDir.appendingPathComponent(ThemingTemplates.directoryName, isDirectory: true)
     }
     public var databaseFile: URL { stateDir.appendingPathComponent("palette.sqlite") }
+    public var pluginsDatabaseFile: URL { stateDir.appendingPathComponent("plugins.db") }
+    public var socketFile: URL { stateDir.appendingPathComponent("palette.sock") }
     /// Content-addressed clipboard image files, beside the database.
     public var clipboardImagesDir: URL { stateDir.appendingPathComponent("clipboard", isDirectory: true) }
     public var logsDir: URL { stateDir.appendingPathComponent("logs", isDirectory: true) }
@@ -688,7 +721,7 @@ public struct PalettePaths: Sendable {
 
     public func createDirectories() throws {
         let manager = FileManager.default
-        for url in [configDir, providersDir, themesDir, themeDir, stateDir, logsDir, cacheDir] {
+        for url in [configDir, providersDir, pluginsDir, themesDir, themeDir, stateDir, logsDir, cacheDir] {
             try manager.createDirectory(at: url, withIntermediateDirectories: true)
         }
         // Clipboard text, logs and cached vault data are user-private.
@@ -1022,6 +1055,59 @@ public enum ConfigLoader {
                 }
                 config.providerAliases = parsed
             }
+        }
+
+        if let plugins = table.table("plugins") {
+            config.plugins.disabled = (plugins.strArray("disabled") ?? [])
+                .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+                .filter { !$0.isEmpty }
+            if let prefer = plugins.table("prefer") {
+                var parsed: [String: String] = [:]
+                for key in prefer.keys {
+                    guard let value = prefer[key]?.string else { continue }
+                    let name = key.trimmingCharacters(in: .whitespaces).lowercased()
+                    let id = value.trimmingCharacters(in: .whitespaces)
+                    if !name.isEmpty, !id.isEmpty { parsed[name] = id }
+                }
+                config.plugins.prefer = parsed
+            }
+            if let pin = plugins.table("pin") {
+                var parsed: [String: String] = [:]
+                for key in pin.keys {
+                    guard let value = pin[key]?.string else { continue }
+                    let id = key.trimmingCharacters(in: .whitespaces).lowercased()
+                    let range = value.trimmingCharacters(in: .whitespaces)
+                    if !id.isEmpty, !range.isEmpty { parsed[id] = range }
+                }
+                config.plugins.pin = parsed
+            }
+        }
+
+        if let capabilities = table.table("capabilities") {
+            var parsed: [String: String] = [:]
+            for key in capabilities.keys {
+                let name = key.trimmingCharacters(in: .whitespaces).lowercased()
+                guard let raw = capabilities[key]?.string else {
+                    diagnostics.append(Diagnostic(
+                        .warning,
+                        "Capability '\(key)' must map to a plugin id; ignored.",
+                        source: "config"
+                    ))
+                    continue
+                }
+                let id = raw.trimmingCharacters(in: .whitespaces).lowercased()
+                guard !name.isEmpty, !id.isEmpty else { continue }
+                guard PluginCapabilities.supported.contains(name) else {
+                    diagnostics.append(Diagnostic(
+                        .warning,
+                        "Unknown capability '\(name)' in [capabilities]; ignored.",
+                        source: "config"
+                    ))
+                    continue
+                }
+                parsed[name] = id
+            }
+            config.capabilitySelection = parsed
         }
 
         if let indexing = table.table("indexing") {
@@ -1689,6 +1775,38 @@ public enum ConfigWriter {
         out.append("max_image_bytes = \(config.clipboard.maxImageBytes)")
         out.append("ignored_apps = [\(config.clipboard.ignoredApps.map(quote).joined(separator: ", "))]")
         out.append("")
+        if !config.plugins.isEmpty {
+            out.append("[plugins]")
+            out.append("disabled = [\(config.plugins.disabled.map(quote).joined(separator: ", "))]")
+            out.append("")
+            if !config.plugins.prefer.isEmpty {
+                out.append("[plugins.prefer]")
+                for key in config.plugins.prefer.keys.sorted() {
+                    if let id = config.plugins.prefer[key] {
+                        out.append("\(quote(key)) = \(quote(id))")
+                    }
+                }
+                out.append("")
+            }
+            if !config.plugins.pin.isEmpty {
+                out.append("[plugins.pin]")
+                for id in config.plugins.pin.keys.sorted() {
+                    if let range = config.plugins.pin[id] {
+                        out.append("\(quote(id)) = \(quote(range))")
+                    }
+                }
+                out.append("")
+            }
+        }
+        if !config.capabilitySelection.isEmpty {
+            out.append("[capabilities]")
+            for capability in config.capabilitySelection.keys.sorted() {
+                if let id = config.capabilitySelection[capability] {
+                    out.append("\(quote(capability)) = \(quote(id))")
+                }
+            }
+            out.append("")
+        }
         out.append("[meta]")
         out.append("config_version = \(configVersion)")
         out.append("")

@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import PaletteCore
 
 /// Active displays, in the order `screencapture -D` numbers them.
 public struct CaptureDisplay: Sendable, Equatable, Identifiable {

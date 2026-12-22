@@ -58,6 +58,86 @@ final class HostBridgeProxy: HostBridge, @unchecked Sendable {
         guard let target = current() else { return }
         await target.copyToClipboard(text, concealed: concealed, clearAfterMs: clearAfterMs)
     }
+
+    func confirm(title: String, message: String?, confirmTitle: String?, destructive: Bool) async -> Bool {
+        guard let target = current() else { return false }
+        return await target.confirm(
+            title: title,
+            message: message,
+            confirmTitle: confirmTitle,
+            destructive: destructive
+        )
+    }
+
+    func readClipboard(kind: ClipboardKind, concealedOk: Bool) async -> ClipboardReadResult? {
+        guard let target = current() else { return nil }
+        return await target.readClipboard(kind: kind, concealedOk: concealedOk)
+    }
+
+    func writeClipboardText(_ text: String, concealed: Bool, clearAfterMs: Int?) async {
+        guard let target = current() else { return }
+        await target.writeClipboardText(text, concealed: concealed, clearAfterMs: clearAfterMs)
+    }
+
+    func writeClipboardImage(_ base64: String, concealed: Bool, clearAfterMs: Int?) async -> Bool {
+        guard let target = current() else { return false }
+        return await target.writeClipboardImage(base64, concealed: concealed, clearAfterMs: clearAfterMs)
+    }
+
+    func openTerminal(command: [String], cwd: String?, title: String?) async -> Bool {
+        guard let target = current() else { return false }
+        return await target.openTerminal(command: command, cwd: cwd, title: title)
+    }
+
+    func openPath(_ path: String) async -> Bool {
+        guard let target = current() else { return false }
+        return await target.openPath(path)
+    }
+
+    func revealPath(_ path: String) async -> Bool {
+        guard let target = current() else { return false }
+        return await target.revealPath(path)
+    }
+
+    func currentTheme() async -> String? {
+        guard let target = current() else { return nil }
+        return await target.currentTheme()
+    }
+
+    func listThemes() async -> [String] {
+        guard let target = current() else { return [] }
+        return await target.listThemes()
+    }
+
+    func applyTheme(_ id: String) async -> Bool {
+        guard let target = current() else { return false }
+        return await target.applyTheme(id)
+    }
+
+    func isPanelOpen() async -> Bool {
+        guard let target = current() else { return false }
+        return await target.isPanelOpen()
+    }
+
+    func captureState() async -> CaptureHostState? {
+        guard let target = current() else { return nil }
+        return await target.captureState()
+    }
+
+    func beginCapture(mode: String, annotate: Bool) async -> Bool {
+        guard let target = current() else { return false }
+        return await target.beginCapture(mode: mode, annotate: annotate)
+    }
+
+    func stopCaptureRecording() async -> String? {
+        guard let target = current() else { return nil }
+        return await target.stopCaptureRecording()
+    }
+
+    func recognizeLastScreenshot(openLink: Bool) async -> String? {
+        guard let target = current() else { return nil }
+        return await target.recognizeLastScreenshot(openLink: openLink)
+    }
 }
 
 @MainActor
@@ -91,7 +171,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Every loaded provider, including disabled ones, so Settings can edit
     /// their aliases and show their real names and triggers.
     private var allProviderInfo: [ProviderSettingsInfo] = []
-    private let bitwardenVault = BitwardenVault()
     private let keepAwake = KeepAwakeService()
     private let timerService = TimerService()
     private var cronScheduler: CronScheduler?
@@ -111,6 +190,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// computed from `endsAt`, and every panel open re-reads the service.
     private var keepAwakeStatus = KeepAwakeStatus()
     private var hostProxy: HostBridgeProxy!
+    private var pluginStore: PluginStore?
+    private var pluginHost: PluginHost?
+    private var socketServer: PaletteSocketServer?
+    private var pluginDiagnostics: [Diagnostic] = []
+    private var allPluginInfos: [PluginInfo] = []
+    private var lastPluginsSignature: Date?
+    private var pluginChangeTask: DispatchWorkItem?
     private var appIndex: AppIndex!
     /// Bindable catalogue, rebuilt with the registry so provider ids never lie.
     private var catalogCommands: [CatalogCommand] = []
@@ -311,7 +397,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        seedUserProviders()
+        retireLegacySeededNeofProvider()
         seedCommandsFile()
         seedBookmarksFile()
         launcher = LauncherService()
@@ -327,6 +413,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         appIndex = AppIndex()
         hostProxy = HostBridgeProxy()
+
+        let pluginsDatabase = paths.pluginsDatabaseFile
+        do {
+            pluginStore = try PluginStore(path: pluginsDatabase.path)
+        } catch {
+            startupDiagnostics.append(Diagnostic(
+                .warning,
+                "Plugin database unavailable: \(error.localizedDescription)",
+                source: "plugins"
+            ))
+            let fallback = paths.stateDir.appendingPathComponent("plugins-fallback.sqlite")
+            if let fallbackStore = try? PluginStore(path: fallback.path) {
+                pluginStore = fallbackStore
+                startupDiagnostics.append(Diagnostic(
+                    .warning,
+                    "Using \(fallback.lastPathComponent) for plugin grants.",
+                    source: "plugins"
+                ))
+            }
+        }
+        if let pluginStore {
+            let consent: PluginConsentHandler = { request in
+                // Unattended runs can preseed the consent answer; script mode
+                // never blocks on a modal sheet.
+                switch ProcessInfo.processInfo.environment["PALETTE_PLUGIN_CONSENT"]?.lowercased() {
+                case "allow", "allow_once", "allow-once":
+                    return .allow
+                case "deny":
+                    return .deny
+                default:
+                    if ProcessInfo.processInfo.environment["PALETTE_SCRIPT"] != nil {
+                        return .deny
+                    }
+                }
+                return await PluginPermissionPrompt.ask(request)
+            }
+            let host = PluginHost(
+                bundledDirectory: paths.bundledResources()?.appendingPathComponent("Plugins", isDirectory: true),
+                userDirectory: paths.pluginsDir,
+                paths: paths,
+                configuration: configuration.plugins,
+                store: pluginStore,
+                bridge: hostProxy,
+                consent: consent,
+                settings: pluginSettings()
+            )
+            pluginHost = host
+            pluginDiagnostics = host.diagnostics
+            allPluginInfos = host.pluginInfos()
+        }
+
         cronScheduler = CronScheduler(
             configURL: paths.cronFile,
             store: store,
@@ -407,14 +544,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Warm `/edit` and `/neo` off the main thread: the walk is cached to
         // disk, so the first bound query after this launch is instant. The
         // whole-home walk waits for the one-time consent below.
-        let homeConsent = askForHomeIndexingConsent(registry: builtRegistry)
+        _ = askForHomeIndexingConsent(registry: builtRegistry)
         if ProcessInfo.processInfo.environment["PALETTE_SCRIPT"] == nil {
             Task.detached(priority: .utility) {
-                for case let provider as PathsProvider in builtRegistry.providers {
-                    await provider.prewarm(homeConsent: homeConsent)
-                }
                 // Bound providers that shell out (Bitwarden's status probe)
-                // warm once here so the first query does not pay for it.
+                // warm once here so the first query does not pay for it. The
+                // files plugins stay lazy so first launch never raises their
+                // permission prompt before the user asks for /edit or /files.
                 await builtRegistry.prewarm()
             }
         }
@@ -429,6 +565,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             clipboardMonitor: nil
         )
         hostProxy.setTarget(searchController)
+        searchController.onApplyTheme = { [weak self] name in
+            self?.pickTheme(name)
+        }
+        searchController.onShowThemeCards = { [weak self] in
+            self?.showThemeGallery()
+        }
+        searchController.onApplyPaletteToApps = { [weak self] name in
+            guard let self else { return }
+            let result = await self.applyPaletteToAppsNow(name)
+            self.searchController?.setStatus(result.status, duration: 6)
+            await self.pluginHost?.waitForBackgroundTasks()
+        }
+        searchController.onCaptureState = { [weak self] in
+            self?.captureHostState()
+        }
+        searchController.onBeginCapture = { [weak self] mode, annotate in
+            await self?.captureHostBeginCapture(mode: mode, annotate: annotate) ?? false
+        }
+        searchController.onStopCaptureRecording = { [weak self] in
+            await self?.captureHostStopRecording()
+        }
+        searchController.onRecognizeLastScreenshot = { [weak self] openLink in
+            await self?.captureHostRecognizeLastScreenshot(openLink: openLink)
+        }
         searchController.observeTimerTicks()
         searchController.onFirstSearchCompleted = { [weak self] in
             self?.launchMaintenance.markFirstSearchCompleted()
@@ -527,6 +687,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         wireControllerCallbacks()
         buildPanel()
+        startSocketServer()
         buildThemeGallery()
         buildMainMenu()
         installHotKey()
@@ -695,6 +856,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         }
                         _ = self.applySettings(updated)
                     }
+                } else if let value = step.dropPrefix("capability_select=") {
+                    let parts = value.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+                    if parts.count == 2, var updated: PaletteConfig = self.configuration {
+                        let capability = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
+                        let id = parts[1].trimmingCharacters(in: .whitespaces).lowercased()
+                        if !capability.isEmpty {
+                            if id.isEmpty {
+                                updated.capabilitySelection.removeValue(forKey: capability)
+                            } else {
+                                updated.capabilitySelection[capability] = id
+                            }
+                            if let error = self.applySettings(updated) {
+                                self.recordScriptFailure("capability_select: \(error)")
+                            }
+                        }
+                    } else {
+                        self.recordScriptFailure("capability_select expects <capability>=<plugin>")
+                    }
+                } else if let value = step.dropPrefix("plugin_toggle=") {
+                    let parts = value.split(separator: "=", maxSplits: 1).map(String.init)
+                    if parts.count == 2, var updated: PaletteConfig = self.configuration {
+                        let id = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
+                        var disabled = Set(updated.plugins.disabled.map { $0.lowercased() })
+                        let enabled = ["on", "1", "true", "enable"].contains(parts[1].lowercased())
+                        if enabled { disabled.remove(id) } else { disabled.insert(id) }
+                        updated.plugins.disabled = disabled.sorted()
+                        if let error = self.applySettings(updated) {
+                            self.recordScriptFailure("plugin_toggle: \(error)")
+                        }
+                    } else {
+                        self.recordScriptFailure("plugin_toggle expects <id>=<on|off>")
+                    }
+                } else if let value = step.dropPrefix("plugin_permissions=") {
+                    let parts = value.split(separator: "=", maxSplits: 1).map(String.init)
+                    if parts.count == 2, let store = self.pluginStore {
+                        let id = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
+                        let action = parts[1].lowercased()
+                        let infos = self.pluginHost?.pluginInfos() ?? []
+                        if let info = infos.first(where: { $0.id.lowercased() == id }),
+                           let version = info.version {
+                            do {
+                                if action == "allow" {
+                                    for permission in info.permissions {
+                                        try await store.setDecision(
+                                            .allow,
+                                            pluginID: info.id,
+                                            version: version,
+                                            permission: permission
+                                        )
+                                    }
+                                } else if action == "reset" {
+                                    try await store.clearDecisions(pluginID: info.id, version: version)
+                                } else {
+                                    self.recordScriptFailure("plugin_permissions expects allow or reset")
+                                }
+                                self.refreshSettingsWindow()
+                            } catch {
+                                self.recordScriptFailure("plugin_permissions: \(error.localizedDescription)")
+                            }
+                        } else {
+                            self.recordScriptFailure("plugin_permissions: unknown plugin '\(id)'")
+                        }
+                    } else {
+                        self.recordScriptFailure("plugin_permissions expects <id>=<allow|reset>")
+                    }
                 } else if let value = step.dropPrefix("export_backup=") {
                     if !(await self.writeBackup(to: URL(fileURLWithPath: value))) {
                         self.recordScriptFailure("backup export failed")
@@ -708,7 +934,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             object: nil
                         )
                     }
-                } else if let value = step.dropPrefix("settings_edit=") {                    let parts = value.split(separator: "=", maxSplits: 1).map(String.init)
+                } else if let value = step.dropPrefix("settings_edit=") {
+                    let parts = value.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
                     if parts.count == 2 {
                         NotificationCenter.default.post(
                             name: .paletteSettingsEdit,
@@ -1692,6 +1919,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// NSApp.terminate always exits 0, so a failed script exits directly.
     private func finishScript() -> Never {
+        stopSocketServer()
         // `exit(0)` skips `applicationWillTerminate`; stop the PTY tree here so
         // the harness's `no-surviving-children` check sees a clean quit.
         TerminalProcesses.stopAll()
@@ -1866,6 +2094,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         watcherTimer?.invalidate()
         cronScheduler?.stop()
         clipboardMonitor?.stop()
+        stopSocketServer()
         hotkeyManagers.values.forEach { $0.unregister() }
         // A draft that was never explicitly closed must survive the quit.
         searchController?.saveScratchpadOnTerminate()
@@ -1879,7 +2108,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DistributedNotificationCenter.default().removeObserver(themeObserver)
         }
         let registry = self.registry
-        Task { await registry?.shutdown() }
+        let pluginHost = self.pluginHost
+        let group = DispatchGroup()
+        group.enter()
+        Task.detached {
+            await registry?.shutdown()
+            await pluginHost?.shutdownAll()
+            group.leave()
+        }
+        _ = group.wait(timeout: .now() + 2)
     }
 
     @objc private func handleWillPowerOff() {
@@ -1911,7 +2148,288 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    // MARK: - Socket server
+
+    private func socketDependencies() -> AppPaletteSocketDependencies {
+        AppPaletteSocketDependencies(
+            hostVersion: AppPaletteSocketDependencies.defaultHostVersion,
+            searchRuntime: { [weak self] in
+                guard let self else { return nil }
+                return await self.socketSearchRuntime()
+            },
+            panelItems: { [weak self] in
+                guard let self else { return [] }
+                return await self.socketPanelItems()
+            },
+            panelActions: { [weak self] item in
+                guard let self else { return [] }
+                return await self.socketPanelActions(for: item)
+            },
+            executeAction: { [weak self] item, action in
+                guard let self else {
+                    return PaletteActionResult(ok: false, message: "Palette is not ready")
+                }
+                return await self.socketExecuteAction(item: item, action: action)
+            },
+            pluginInfos: { [weak self] in
+                guard let self else { return [] }
+                return await self.socketPluginInfos()
+            },
+            pluginDiagnostics: { [weak self] in
+                guard let self else { return [] }
+                return await self.socketPluginDiagnostics()
+            },
+            pluginConfiguration: { [weak self] in
+                guard let self else { return PluginConfiguration() }
+                return await self.socketPluginConfiguration()
+            },
+            pluginDecisions: { [weak self] pluginID, version in
+                guard let self else { return [:] }
+                return await self.socketPluginDecisions(pluginID: pluginID, version: version)
+            },
+            enablePlugin: { [weak self] id in
+                guard let self else {
+                    return PalettePluginMutationResponse(ok: false, message: "Palette is not ready")
+                }
+                return await self.socketSetPluginEnabled(id: id, enabled: true)
+            },
+            disablePlugin: { [weak self] id in
+                guard let self else {
+                    return PalettePluginMutationResponse(ok: false, message: "Palette is not ready")
+                }
+                return await self.socketSetPluginEnabled(id: id, enabled: false)
+            },
+            pluginsDirectory: { [weak self] in
+                guard let self else { return PalettePaths.resolve().pluginsDir }
+                return await self.socketPluginsDirectory()
+            },
+            readClipboard: { [weak self] kind, concealedOk in
+                guard let self else { return ClipboardReadResult(concealed: false) }
+                return await self.socketReadClipboard(kind: kind, concealedOk: concealedOk)
+            },
+            writeClipboard: { [weak self] text, base64, concealed, clearAfterMs in
+                guard let self else { return }
+                try await self.socketWriteClipboard(
+                    text: text,
+                    base64: base64,
+                    concealed: concealed,
+                    clearAfterMs: clearAfterMs
+                )
+            },
+            currentTheme: { [weak self] in
+                guard let self else { return nil }
+                return await self.socketCurrentTheme()
+            },
+            listThemes: { [weak self] in
+                guard let self else { return [] }
+                return await self.socketListThemes()
+            },
+            applyTheme: { [weak self] id in
+                guard let self else { return false }
+                return await self.socketApplyTheme(id)
+            }
+        )
+    }
+
+    private func startSocketServer() {
+        let backend = AppPaletteSocketBackend(dependencies: socketDependencies())
+        let server = PaletteSocketServer(backend: backend, paths: paths)
+        do {
+            try server.start()
+            socketServer = server
+            Log.shared.info("Socket server listening at \(server.path)", source: "socket")
+        } catch {
+            Log.shared.warn(
+                "Could not start socket server: \(error.localizedDescription)",
+                source: "socket"
+            )
+        }
+    }
+
+    private func stopSocketServer() {
+        socketServer?.stop()
+        socketServer = nil
+    }
+
+    private func socketSearchRuntime() -> PaletteSearchRuntime? {
+        guard let registry, let configuration, let store else { return nil }
+        return PaletteSearchRuntime(
+            registry: registry,
+            configuration: configuration,
+            store: store
+        )
+    }
+
+    private func socketPanelItems() -> [PaletteItem] {
+        searchController?.items ?? []
+    }
+
+    private func socketPanelActions(for item: PaletteItem) -> [PaletteAction] {
+        searchController?.actions(for: item) ?? []
+    }
+
+    private func socketExecuteAction(
+        item: PaletteItem,
+        action: PaletteAction
+    ) async -> PaletteActionResult {
+        guard let searchController else {
+            return PaletteActionResult(ok: false, message: "Palette is not ready")
+        }
+        return await searchController.runSocketAction(item: item, action: action)
+    }
+
+    private func socketPluginInfos() -> [PluginInfo] {
+        pluginHost?.pluginInfos() ?? []
+    }
+
+    private func socketPluginDiagnostics() -> [Diagnostic] {
+        startupDiagnostics + (pluginHost?.diagnostics ?? pluginDiagnostics)
+    }
+
+    private func socketPluginConfiguration() -> PluginConfiguration {
+        configuration?.plugins ?? PluginConfiguration()
+    }
+
+    private func socketPluginDecisions(
+        pluginID: String,
+        version: String
+    ) async -> [String: PermissionDecision] {
+        guard let pluginStore else { return [:] }
+        return (try? await pluginStore.decisions(pluginID: pluginID, version: version)) ?? [:]
+    }
+
+    private func socketSetPluginEnabled(
+        id: String,
+        enabled: Bool
+    ) -> PalettePluginMutationResponse {
+        var updated: PaletteConfig = configuration
+        let key = id.lowercased()
+        var disabled = Set(updated.plugins.disabled.map { $0.lowercased() })
+        if enabled {
+            disabled.remove(key)
+        } else {
+            disabled.insert(key)
+        }
+        updated.plugins.disabled = disabled.sorted()
+        if let error = applySettings(updated) {
+            return PalettePluginMutationResponse(ok: false, message: error)
+        }
+        refreshSettingsWindow()
+        return PalettePluginMutationResponse(
+            ok: true,
+            message: enabled ? "Enabled plugin '\(id)'" : "Disabled plugin '\(id)'"
+        )
+    }
+
+    private func socketPluginsDirectory() -> URL {
+        paths.pluginsDir
+    }
+
+    private func socketReadClipboard(
+        kind: String?,
+        concealedOk: Bool
+    ) async -> ClipboardReadResult {
+        let clipboardKind: ClipboardKind
+        switch kind?.lowercased() {
+        case nil, "text": clipboardKind = .text
+        case "image": clipboardKind = .image
+        default: return ClipboardReadResult(concealed: false)
+        }
+        return await searchController?.readClipboard(kind: clipboardKind, concealedOk: concealedOk)
+            ?? ClipboardReadResult(concealed: false)
+    }
+
+    private func socketWriteClipboard(
+        text: String?,
+        base64: String?,
+        concealed: Bool,
+        clearAfterMs: Int?
+    ) async throws {
+        if let text {
+            await searchController?.writeClipboardText(
+                text,
+                concealed: concealed,
+                clearAfterMs: clearAfterMs
+            )
+        } else if let base64 {
+            let written = await searchController?.writeClipboardImage(
+                base64,
+                concealed: concealed,
+                clearAfterMs: clearAfterMs
+            ) ?? false
+            if !written {
+                throw JSONRPCError(
+                    code: .invalidParams,
+                    message: "base64 must be valid base64 image data"
+                )
+            }
+        } else {
+            throw JSONRPCError(
+                code: .invalidParams,
+                message: "clipboard.write requires exactly one of text or base64"
+            )
+        }
+    }
+
+    private func socketCurrentTheme() -> String? {
+        themeManager?.currentThemeID
+    }
+
+    private func socketListThemes() -> [String] {
+        ThemeLoader.catalog(
+            themesDirectory: paths.themesDir,
+            bundledThemesDirectory: ThemeLoader.bundledThemesDirectory
+        ).map(\.name)
+    }
+
+    private func socketApplyTheme(_ id: String) -> Bool {
+        if ThemingSourceGuard.refusal(source: configuration.theming.source) != nil {
+            return false
+        }
+        guard let resolved = ThemeLoader.themeID(
+            for: id,
+            themesDirectory: paths.themesDir,
+            bundledThemesDirectory: ThemeLoader.bundledThemesDirectory
+        ) else { return false }
+        pickTheme(resolved)
+        return true
+    }
+
     // MARK: - Composition
+
+    /// Generic plugin settings derived from config and the resolved paths.
+    /// Plugin manifests supply their own defaults in `[settings]`.
+    private func pluginSettings() -> [String: JSONValue] {
+        var scopes: [String: JSONValue] = [:]
+        for (name, scope) in configuration.scopes {
+            scopes[name] = .object([
+                "roots": .array(scope.roots.map { .string($0) }),
+                "exclude": .array(scope.exclude.map { .string($0) }),
+                "include": .array(scope.include.map { .string($0) }),
+                "include_hidden": .bool(scope.includeHidden),
+                "max_depth": .int(scope.maxDepth),
+                "respect_gitignore": .bool(scope.respectGitignore),
+            ])
+        }
+        var settings: [String: JSONValue] = [
+            "cwd": .string(FileManager.default.currentDirectoryPath),
+            "devx_config": .string(PathExpansion.expand("~/.config/devx/config.toml", home: paths.home)),
+            "tools_path": .array(configuration.toolsPath.map { .string($0) }),
+            "scopes": .object(scopes),
+            "editor_open_with": .string(configuration.editorOpenWith),
+            "terminal_app": .string(configuration.terminalApp),
+            "indexing_home_consent": .bool(configuration.indexingHomeConsent ?? false),
+            "cache_dir": .string(paths.cacheDir.path),
+            "config_dir": .string(paths.configDir.path),
+            "home": .string(paths.home),
+            "theming_enabled": .bool(configuration.theming.enabled),
+            "themes_directory": .string(paths.themesDir.path),
+        ]
+        if let bundled = paths.bundledResources()?.appendingPathComponent("Themes", isDirectory: true) {
+            settings["bundled_themes_directory"] = .string(bundled.path)
+        }
+        return settings
+    }
 
     private func buildRegistry() -> ProviderRegistry {
         var diagnostics = startupDiagnostics
@@ -1933,23 +2451,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         providers.append(WindowProvider(launcher: launcher))
         providers.append(ShotsProvider(service: captureService, bridge: hostProxy))
         providers.append(CheatsheetProvider(config: configuration.cheatsheets))
-        let hideForCapture: @MainActor () -> Void = { [weak self] in
-            self?.screenshotHUD.dismiss()
-            self?.panel?.hide(activatePrevious: false)
-        }
-        providers.append(ShotProvider(
-            service: captureService,
-            bridge: hostProxy,
-            lastScreenshot: { [weak self] in self?.lastScreenshotURL },
-            beforeCapture: hideForCapture,
-            chooseDisplay: { [weak self] in
-                await self?.chooseCaptureDisplay() ?? .cancelled
-            }
-        ))
-        providers.append(RecProvider(
-            service: captureService,
-            startRequest: { [weak self] in self?.presentRecordingOptions() }
-        ))
         providers.append(WebSearchProvider(
             engines: configuration.webSearchEngines,
             enabled: configuration.webSearchEnabled,
@@ -1980,42 +2481,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         providers.append(CommandProvider(launcher: launcher, bridge: hostProxy, terminal: configuration.terminal))
         providers.append(ProjectProvider(launcher: launcher, bridge: hostProxy, terminal: configuration.terminal))
         providers.append(RecentProvider(store: store, launcher: launcher, editor: configuration.editorOpenWith))
-        providers.append(SnippetProvider(bridge: hostProxy))
         providers.append(GitProvider(launcher: launcher, bridge: hostProxy))
-        for kind in GitHubKind.allCases {
-            providers.append(GitHubProvider(
-                kind: kind,
-                launcher: launcher,
-                bridge: hostProxy,
-                terminalApp: configuration.terminalApp,
-                terminal: configuration.terminal
-            ))
-        }
-        for kind in BitwardenKind.allCases {
-            providers.append(BitwardenProvider(
-                kind: kind,
-                vault: bitwardenVault,
-                bridge: hostProxy,
-                launcher: launcher,
-                terminalApp: configuration.terminalApp
-            ))
-        }
         let linkwardenClient = LinkwardenClient(
             baseURL: configuration.linkwarden.resolvedBaseURL()
         )
         for kind in LinkwardenKind.allCases {
             providers.append(LinkwardenProvider(kind: kind, client: linkwardenClient, bridge: hostProxy))
         }
-        let themes = ThemeProvider(
-            themesDirectory: paths.themesDir,
-            launcher: launcher,
-            onSelect: { [weak self] name in self?.pickTheme(name) },
-            currentName: { [weak self] in self?.themeManager.currentThemeID ?? "" },
-            paletteAvailable: { [weak self] in self?.configuration.theming.enabled ?? false },
-            onApplyPalette: { [weak self] name in self?.applyPaletteToApps(name) },
-            onShowCards: { [weak self] in self?.showThemeGallery() }
-        )
-        providers.append(themes)
 
         let system = SystemProvider(launcher: launcher, bridge: hostProxy)
         system.onReload = { [weak self] in self?.reload(quiet: false) }
@@ -2032,17 +2504,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for diagnostic in manifests.diagnostics {
             Log.shared.warn(diagnostic.message, source: diagnostic.source ?? "providers")
         }
-        for manifest in manifests.manifests {
-            if let provider = ManifestProviderFactory.make(
-                manifest: manifest,
-                configuration: configuration,
-                launcher: launcher,
-                host: hostProxy,
-                cacheDirectory: paths.cacheDir,
-                diagnostics: &diagnostics
-            ) {
-                providers.append(provider)
+        pluginHost?.applyLegacyManifests(manifests.manifests)
+        if pluginHost == nil {
+            for manifest in manifests.manifests {
+                if let provider = ManifestProviderFactory.make(
+                    manifest: manifest,
+                    host: hostProxy,
+                    diagnostics: &diagnostics
+                ) {
+                    providers.append(provider)
+                }
             }
+        }
+        if let pluginHost {
+            providers.append(contentsOf: pluginHost.providers)
+            let hostDiagnostics = pluginHost.diagnostics
+            pluginDiagnostics = hostDiagnostics
+            allPluginInfos = pluginHost.pluginInfos()
+            diagnostics.append(contentsOf: hostDiagnostics)
         }
 
         allProviderInfo = providers.map {
@@ -2055,6 +2534,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 group: $0.descriptor.group
             )
         }
+        let pluginStatuses = Dictionary(
+            allPluginInfos.map { ($0.id.lowercased(), $0.status.label) },
+            uniquingKeysWith: { first, _ in first }
+        )
         let registry = ProviderRegistry(
             providers: providers,
             prefix: configuration.providerPrefix,
@@ -2062,7 +2545,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             order: configuration.providerOrder,
             disabled: configuration.disabledProviders,
             global: configuration.globalProviders,
-            diagnostics: diagnostics
+            diagnostics: diagnostics,
+            prefer: configuration.plugins.prefer,
+            capabilitySelection: configuration.capabilitySelection,
+            disabledPlugins: configuration.plugins.disabled,
+            pluginStatuses: pluginStatuses
         )
         Log.shared.info("Registered providers: \(registry.providers.map { "\($0.descriptor.id)/\($0.descriptor.trigger ?? "-")" }.joined(separator: ", "))", source: "providers")
         for diagnostic in registry.diagnostics where diagnostic.level == .error {
@@ -2730,17 +3217,95 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func stopRecording() {
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                _ = try await self.captureService.stopRecording()
-            } catch {
-                self.recordingBoundaryCoordinator.stopped()
-                self.recordingControlCoordinator.stopped()
-                self.stopRecordingStatusUpdates()
-                Log.shared.error("Recording failed: \(error.localizedDescription)", source: "capture")
-                self.captureFeedback("Recording failed: \(error.localizedDescription)")
+            _ = await self?.captureHostStopRecording()
+        }
+    }
+
+    // MARK: - Capture plugin host services
+
+    private func captureHostState() -> CaptureHostState {
+        let config = captureService.config
+        return CaptureHostState(
+            delay: config.delay,
+            hidePalette: config.hidePalette,
+            directory: config.directory,
+            gallery: config.gallery,
+            screenshotFormat: config.screenshotFormat,
+            recording: captureService.isRecording,
+            elapsedMs: Int((captureService.recordingElapsed * 1000).rounded()),
+            lastScreenshotPath: lastScreenshotURL?.path
+        )
+    }
+
+    /// Old `ShotProvider`/`RecProvider` action flow, kept here because the
+    /// capture plugins only speak JSON-RPC to the kernel.
+    private func captureHostBeginCapture(mode rawMode: String, annotate: Bool) async -> Bool {
+        if rawMode == "recording" {
+            guard !captureService.isRecording else { return false }
+            presentRecordingOptions()
+            return true
+        }
+        guard let mode = CaptureMode(rawValue: rawMode) else { return false }
+        captureService.annotateNextCapture = annotate
+        if captureService.config.hidePalette {
+            screenshotHUD.dismiss()
+            panel?.hide(activatePrevious: false)
+        }
+        // Give the panel a beat to leave the screen before capturing.
+        try? await Task.sleep(nanoseconds: 180_000_000)
+        do {
+            if mode.usesDisplayChooser {
+                let plan = await chooseCaptureDisplay()
+                guard case .capture(let display) = plan else {
+                    await searchController?.notify("Screenshot cancelled")
+                    return false
+                }
+                _ = try await captureService.screenshot(mode, display: display)
+            } else {
+                _ = try await captureService.screenshot(mode, display: nil)
             }
-            self.statusPanel?.refreshSoon()
+            return true
+        } catch {
+            searchController?.setStatus(error.localizedDescription, duration: 8)
+            return false
+        }
+    }
+
+    private func captureHostStopRecording() async -> String? {
+        do {
+            let url = try await captureService.stopRecording()
+            statusPanel?.refreshSoon()
+            return url.path
+        } catch {
+            recordingBoundaryCoordinator.stopped()
+            recordingControlCoordinator.stopped()
+            stopRecordingStatusUpdates()
+            Log.shared.error("Recording failed: \(error.localizedDescription)", source: "capture")
+            captureFeedback("Recording failed: \(error.localizedDescription)")
+            statusPanel?.refreshSoon()
+            return nil
+        }
+    }
+
+    private func captureHostRecognizeLastScreenshot(openLink: Bool) async -> String? {
+        guard let url = lastScreenshotURL, let image = NSImage(contentsOf: url) else {
+            return "No last screenshot"
+        }
+        do {
+            let recognition = try await ImageTextRecognition.recognize(image)
+            if openLink {
+                guard let raw = recognition.firstLink,
+                      ImageTextRecognition.isOpenable(raw),
+                      let link = URL(string: raw) else { return "No link found" }
+                NSWorkspace.shared.open(link)
+                return "Opening \(link.host ?? raw)"
+            }
+            let text = recognition.text
+            guard !text.isEmpty else { return "No text found" }
+            await searchController?.copyToClipboard(text, concealed: false, clearAfterMs: nil)
+            return "Text copied (\(text.count) chars)"
+        } catch {
+            return "Text recognition failed"
         }
     }
 
@@ -3411,9 +3976,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// a sheet on the panel, never a launch-blocking modal.
     private func askForHomeIndexingConsent(registry: ProviderRegistry) -> Bool {
         if let consent = configuration.indexingHomeConsent { return consent }
+        let home = (NSHomeDirectory() as NSString).standardizingPath
         let usesHome = registry.providers.contains { provider in
-            guard let paths = provider as? PathsProvider else { return false }
-            return paths.indexesHomeFolder
+            guard provider.descriptor.capabilities.contains("files") else { return false }
+            let scopeName = pluginHost?
+                .manifest(for: provider.descriptor.id)?
+                .settingsSchema["scope_name"]?
+                .defaultValue?
+                .stringValue ?? "home"
+            let scope = configuration.scopes[scopeName] ?? (scopeName == "home" ? .home : nil)
+            return scope?.expandedRoots.contains(home) == true
         }
         guard usesHome, !isScriptMode, !shouldShowOnboarding else { return false }
         enqueueLaunchPrompt(.homeIndexing)
@@ -3511,12 +4083,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } catch {
             Log.shared.warn("Could not save the home indexing choice: \(error.localizedDescription)", source: "app")
         }
-        guard consent, let registry else { return }
-        Task.detached(priority: .utility) {
-            for case let provider as PathsProvider in registry.providers {
-                await provider.prewarm(homeConsent: true)
-            }
-        }
+        pluginHost?.updateConfiguration(configuration.plugins, settings: pluginSettings())
     }
 
     private func missingToolsAlert(_ needs: [MissingToolNeed]) -> NSAlert {
@@ -3552,74 +4119,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func seedUserProviders() {
+    /// Remove the old auto-seeded `neof` paths manifest. Custom user files are
+    /// left alone; the bundled `neof` plugin replaces the seed now.
+    private func retireLegacySeededNeofProvider() {
         let neof = paths.providersDir.appendingPathComponent("neof", isDirectory: true)
         let manifest = neof.appendingPathComponent("provider.toml")
-        let oldFilesContent = """
-        # Neovide file picker. This is a user-level copy of the bundled neo
-        # provider, showing how to add your own provider manifest.
-        id = "neof"
-        name = "Neovide Files"
-        trigger = "neof"
-        engine = "paths"
-        kind = "files"
-        scope = "projects"
-        open_with = "neovide"
-        secondary = "reveal"
-        max_results = 50
-        priority = 60
-        """
-        let oldFoldersContent = """
-        # Neovide folder picker: the same provider as the bundled neo, but
-        # restricted to directories. Edit this file to make it yours.
-        id = "neof"
-        name = "Neovide Folders"
-        trigger = "neof"
-        engine = "paths"
-        kind = "directories"
-        scope = "home"
-        open_with = "neovide"
-        secondary = "reveal"
-        max_results = 2000
-        freeform = true
-        priority = 60
-        """
-        let content = """
-        # Editor folder picker: the same provider as the bundled edit
-        # provider, but restricted to directories. Edit this file to make it
-        # yours.
-        id = "neof"
-        name = "Editor Folders"
-        trigger = "editf"
-        engine = "paths"
-        kind = "directories"
-        scope = "home"
-        open_with = "editor"
-        secondary = "reveal"
-        max_results = 2000
-        freeform = true
-        priority = 60
-        """
-
+        let seeded = [
+            """
+            # Neovide file picker. This is a user-level copy of the bundled neo
+            # provider, showing how to add your own provider manifest.
+            id = "neof"
+            name = "Neovide Files"
+            trigger = "neof"
+            engine = "paths"
+            kind = "files"
+            scope = "projects"
+            open_with = "neovide"
+            secondary = "reveal"
+            max_results = 50
+            priority = 60
+            """,
+            """
+            # Neovide folder picker: the same provider as the bundled neo, but
+            # restricted to directories. Edit this file to make it yours.
+            id = "neof"
+            name = "Neovide Folders"
+            trigger = "neof"
+            engine = "paths"
+            kind = "directories"
+            scope = "home"
+            open_with = "neovide"
+            secondary = "reveal"
+            max_results = 2000
+            freeform = true
+            priority = 60
+            """,
+            """
+            # Editor folder picker: the same provider as the bundled edit
+            # provider, but restricted to directories. Edit this file to make it
+            # yours.
+            id = "neof"
+            name = "Editor Folders"
+            trigger = "editf"
+            engine = "paths"
+            kind = "directories"
+            scope = "home"
+            open_with = "editor"
+            secondary = "reveal"
+            max_results = 2000
+            freeform = true
+            priority = 60
+            """,
+        ]
+        guard let existing = try? String(contentsOf: manifest, encoding: .utf8),
+              seeded.contains(existing) else { return }
         let manager = FileManager.default
-        if manager.fileExists(atPath: manifest.path) {
-            // Migrate only the seed we wrote earlier; never touch a user edit.
-            guard let existing = try? String(contentsOf: manifest, encoding: .utf8),
-                  existing == oldFilesContent || existing == oldFoldersContent else { return }
-        } else {
-            do {
-                try manager.createDirectory(at: neof, withIntermediateDirectories: true)
-            } catch {
-                Log.shared.warn("Could not seed neof provider: \(error.localizedDescription)", source: "providers")
-                return
-            }
+        try? manager.removeItem(at: manifest)
+        if let leftovers = try? manager.contentsOfDirectory(atPath: neof.path), leftovers.isEmpty {
+            try? manager.removeItem(at: neof)
         }
-
-        do {
-            try content.write(to: manifest, atomically: true, encoding: .utf8)
-        } catch {
-            Log.shared.warn("Could not seed neof provider: \(error.localizedDescription)", source: "providers")
-        }
+        Log.shared.info("Retired the seeded neof paths manifest; the bundled neof plugin replaces it.", source: "providers")
     }
 
     /// Native by necessity: the app menu bar (App/Edit/Window/Help) and the
@@ -4011,15 +4570,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// `/theme` → Apply Palette. It switches the engine to theme mode and
-    /// remembers the pick so the next apply and the Settings pane agree.
-    private func applyPaletteToApps(_ name: String) {
-        Task { @MainActor in
-            let result = await self.applyPaletteToAppsNow(name)
-            self.searchController?.setStatus(result.status, duration: 6)
-        }
-    }
-
     /// One stored id for every reader: a display name from `/theme`, Settings or
     /// an old config is rewritten to the catalogue id before it is saved.
     private func migrateThemingThemeID() {
@@ -4091,6 +4641,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 error: refusal
             )
         }
+        let wasThemingEnabled = configuration.theming.enabled
         configuration.theming.enabled = true
         configuration.theming.theme = name
         configuration.theming = configuration.theming.resolvingThemeID(
@@ -4106,6 +4657,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try writeConfig(configuration)
         } catch {
             Log.shared.warn("Could not save the palette source: \(error.localizedDescription)", source: "theming")
+        }
+        if !wasThemingEnabled {
+            // The bundled theme plugin reads `theming_enabled` from settings.
+            pluginHost?.updateConfiguration(configuration.plugins, settings: pluginSettings())
         }
         return await themingEngine.applyTheme(named: configuration.theming.theme, config: configuration.theming)
     }
@@ -4619,6 +5174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lastCronModification = modificationDate(paths.cronFile)
         lastThemesSignature = themesSignature()
         lastProvidersSignature = providersSignature()
+        lastPluginsSignature = pluginsSignature()
         watcherTimer?.invalidate()
         let timer = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in
             Task { @MainActor in
@@ -4654,7 +5210,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if providers != lastProvidersSignature {
             lastProvidersSignature = providers
             scheduleConfigReload()
+            return
         }
+        let plugins = pluginsSignature()
+        if plugins != lastPluginsSignature {
+            lastPluginsSignature = plugins
+            schedulePluginRefresh()
+        }
+    }
+
+    /// Manifest and entry edits debounce like config edits, then rescan the
+    /// plugin directories. Unchanged plugins keep their running process.
+    private func schedulePluginRefresh() {
+        pluginChangeTask?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                guard let pluginHost = self.pluginHost else { return }
+                let result = await pluginHost.refreshManifests()
+                self.pluginDiagnostics = pluginHost.diagnostics
+                self.allPluginInfos = pluginHost.pluginInfos()
+                self.lastPluginsSignature = self.pluginsSignature()
+                if result.providersChanged {
+                    self.reload(quiet: true)
+                } else {
+                    self.refreshSettingsWindow()
+                }
+            }
+        }
+        pluginChangeTask = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
+    private func pluginsSignature() -> Date? {
+        var dates: [Date] = []
+        if let date = modificationDate(paths.pluginsDir) { dates.append(date) }
+        guard let enumerator = FileManager.default.enumerator(
+            at: paths.pluginsDir,
+            includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else { return dates.max() }
+        for case let file as URL in enumerator {
+            if let date = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate {
+                dates.append(date)
+            }
+        }
+        return dates.max()
     }
 
     /// Editors touch a file several times per save; wait for the burst to end.
@@ -4731,8 +5332,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         themeGallery?.updateWallpaperDirectory(
             WallpaperLibrary.directory(path: configuration.theming.wallpaperDirectory)
         )
-
         Task { [weak self] in await self?.cronScheduler?.reload() }
+        pluginHost?.updateConfiguration(configuration.plugins, settings: pluginSettings())
+
         let oldRegistry = registry
         let newRegistry = buildRegistry()
         registry = newRegistry
@@ -4810,14 +5412,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func copyUpdateCommandFromMenu() {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString("brew upgrade --cask palette", forType: .string)
+        NSPasteboard.general.setString(updates.copyUpdateCommand, forType: .string)
         searchController.setStatus("Update command copied", duration: 2)
     }
 
     /// Homebrew does the install; the embedded terminal is where it runs.
     private func updatePalette() {
         guard let release = updates.available else { return }
-        searchController.openTerminalPanel(command: UpdatePolicy.brewCommand)
+        searchController.openTerminalPanel(command: updates.updateCommand)
         searchController.setStatus("Updating Palette to \(release.version)…", duration: 10)
     }
 
@@ -4939,7 +5541,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func makeSettingsView() -> SettingsView {
-        SettingsView(
+        if let pluginHost {
+            pluginDiagnostics = pluginHost.diagnostics
+            allPluginInfos = pluginHost.pluginInfos()
+        }
+        return SettingsView(
             config: configuration,
             keepAwake: keepAwake,
             themeManager: themeManager,
@@ -4949,6 +5555,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             providers: allProviderInfo,
             commands: catalogCommands,
             diagnostics: startupDiagnostics.map { "\($0.level.rawValue): \($0.message)" },
+            plugins: allPluginInfos,
+            pluginDiagnostics: pluginDiagnostics.map { "\($0.level.rawValue): \($0.message)" },
             updates: updates,
             onApply: { [weak self] updated in
                 self?.applySettings(updated)
@@ -4982,6 +5590,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onLoadCronRun: { [weak self] scriptID in
                 guard let store = self?.store else { return nil }
                 return try? await store.latestCronRun(scriptID: scriptID)
+            },
+            onPluginPermissions: { [weak self] pluginID, version, permissions, allow in
+                guard let store = self?.pluginStore else { return "The plugin database is not open." }
+                do {
+                    if allow {
+                        for permission in permissions {
+                            try await store.setDecision(
+                                .allow,
+                                pluginID: pluginID,
+                                version: version,
+                                permission: permission
+                            )
+                        }
+                    } else {
+                        try await store.clearDecisions(pluginID: pluginID, version: version)
+                    }
+                    return nil
+                } catch {
+                    return error.localizedDescription
+                }
             }
         )
     }
@@ -5040,7 +5668,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func refreshBitwarden() {
         Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.bitwardenVault.refresh()
+            await self.pluginHost?.reloadPlugin(id: "bitwarden", reason: .manual)
             self.searchController.refreshResults()
             self.searchController.setStatus("Bitwarden cache refreshed", duration: 3)
         }
@@ -5112,6 +5740,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func openProviders() {
         launcher.openPath(paths.providersDir.path)
+    }
+}
+
+/// First-run permission consent for plugins. Native because macOS owns modal UI.
+@MainActor
+enum PluginPermissionPrompt {
+    static func ask(_ request: PluginConsentRequest) async -> PermissionDecision {
+        let alert = NSAlert()
+        alert.messageText = "Allow \(request.pluginName) to run?"
+        let lines = request.permissions.map { permission in
+            "• \(PluginPermissionDescriptions.plainEnglish(permission)) (\(permission))"
+        }.joined(separator: "\n")
+        alert.informativeText = """
+        Plugin \(request.pluginName) (\(request.pluginID)) version \(request.version) asks for:
+
+        \(lines)
+
+        Plugins run as child processes with your user privileges. You can change this answer in Settings > Plugins.
+        """
+        alert.addButton(withTitle: "Allow")
+        alert.addButton(withTitle: "Allow Once")
+        alert.addButton(withTitle: "Deny")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return .allow
+        case .alertSecondButtonReturn: return .allowOnce
+        default: return .deny
+        }
     }
 }
 

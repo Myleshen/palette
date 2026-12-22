@@ -26,13 +26,20 @@ jobs:
         with:
           fetch-depth: 0
 
-      # A tag on a side branch must never publish: only history that is on
-      # main reaches the release environment.
-      - name: Tag must be on main
+      # A tag on a side branch must never publish: only history that is on main
+      # or the release-2.x maintenance branch reaches the release environment.
+      - name: Tag must be on main or release-2.x
         run: |
           set -euo pipefail
-          git fetch --no-tags origin main
-          git merge-base --is-ancestor HEAD origin/main
+          git fetch --no-tags origin main release-2.x
+          if git merge-base --is-ancestor HEAD origin/main; then
+            echo "Tag commit is on origin/main"
+          elif git merge-base --is-ancestor HEAD origin/release-2.x; then
+            echo "Tag commit is on origin/release-2.x"
+          else
+            echo "::error title=Tag not on a release branch::Commit $GITHUB_SHA is not an ancestor of origin/main or origin/release-2.x. Release tags must be pushed from main or release-2.x."
+            exit 1
+          fi
 
       - name: Resolve version
         id: version
@@ -44,7 +51,12 @@ jobs:
             echo "::error title=Version mismatch::Resources/Info.plist says $plist but the release is $version."
             exit 1
           fi
+          case "$version" in
+            *-*) prerelease=true ;;
+            *) prerelease=false ;;
+          esac
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
 
       # A tag must not publish work the trackers still call unfinished.
       - name: Release check
@@ -102,6 +114,7 @@ jobs:
       - name: Publish
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -112,19 +125,25 @@ jobs:
             on && /^## / { exit }
             on { print }
           ' CHANGELOG.md > notes.md
+          prerelease_flag=""
+          if [ "$PRERELEASE" = "true" ]; then
+            prerelease_flag="--prerelease"
+          fi
           if [ -s notes.md ]; then
-            gh release create "v$VERSION" --draft --title "Palette $VERSION" \
+            gh release create "v$VERSION" --draft $prerelease_flag --title "Palette $VERSION" \
               --notes-file notes.md "dist/Palette-$VERSION.zip" dist/SHA256SUMS
           else
-            gh release create "v$VERSION" --draft --title "Palette $VERSION" \
+            gh release create "v$VERSION" --draft $prerelease_flag --title "Palette $VERSION" \
               --generate-notes "dist/Palette-$VERSION.zip" dist/SHA256SUMS
           fi
+          # Publishing the draft does not clear the prerelease flag.
           gh release edit "v$VERSION" --draft=false
 
       - name: Update the Homebrew cask
         env:
           TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
           VERSION: ${{ steps.version.outputs.version }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
         run: |
           set -euo pipefail
           if [ -z "${TAP_DEPLOY_KEY:-}" ]; then
@@ -137,16 +156,26 @@ jobs:
           chmod 600 "$key"
           export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
           git clone --depth 1 git@github.com:Myleshen/homebrew-tap.git tap
-          cask="tap/Casks/palette.rb"
+          if [ "$PRERELEASE" = "true" ]; then
+            cask_name="palette@beta"
+            cask="tap/Casks/$cask_name.rb"
+            if [ ! -f "$cask" ]; then
+              cp packaging/homebrew/palette@beta.rb "$cask"
+            fi
+          else
+            cask_name="palette"
+            cask="tap/Casks/$cask_name.rb"
+          fi
           sed -i '' -E "s/version \"[^\"]*\"/version \"$VERSION\"/" "$cask"
           sed -i '' -E "s/sha256 \"[^\"]*\"/sha256 \"$sha\"/" "$cask"
           git -C tap config user.name "github-actions[bot]"
           git -C tap config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git -C tap diff --quiet; then
-            echo "cask already at $VERSION"
+          git -C tap add "Casks/$cask_name.rb"
+          if git -C tap diff --cached --quiet; then
+            echo "cask $cask_name already at $VERSION"
             exit 0
           fi
-          git -C tap commit -qam "palette: $VERSION"
+          git -C tap commit -qm "$cask_name: $VERSION"
           git -C tap push -q origin main
 
   # Reads the published assets back, the way a user does.

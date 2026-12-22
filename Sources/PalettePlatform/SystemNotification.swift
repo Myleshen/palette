@@ -1,5 +1,6 @@
 import Foundation
 import UserNotifications
+import PaletteCore
 
 /// System notifications (Notification Center banners).
 ///

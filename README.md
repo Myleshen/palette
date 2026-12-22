@@ -12,9 +12,12 @@ Dock icon, no script layer holding the core together.
 
 ## Status
 
-v2.20.0. Built for macOS 14+ (developed on macOS 27), Apple silicon. Not sandboxed
-and not distributed through the App Store, by design: a launcher needs to see
-your files and drive other apps.
+v3.0.0-beta.1 on the beta channel. `main` carries 3.x: prerelease tags publish
+to the `palette@beta` Homebrew cask and stable tags to `palette`. `release-2.x`
+is the maintenance branch for 2.x patches and minor releases, which update the
+stable cask. Built for macOS 14+ (developed on macOS 27), Apple silicon. Not
+sandboxed and not distributed through the App Store, by design: a launcher
+needs to see your files and drive other apps.
 
 ## Specs
 
@@ -47,6 +50,12 @@ Where each headline feature landed. Every fix, and everything before 1.8, is in
 
 | Feature | Version |
 |---|---|
+| Provider/plugin platform — JSON-RPC 2.0 plugins, capabilities, bundled Swift plugins, Settings → Plugins, `palette` CLI/socket/MCP | 3.0.0-beta.1 |
+| Scheduled scripts (`/cron`), Linkwarden (`/lw`, `/lwc`, `/lwt`), GitHub branches (`/ghb`), auto wallpaper, one Appearance setting, port preview/search | 2.25.0 |
+| Glass recording UI, stale-while-revalidate caches, 1000-entry provider scale tests | 2.24.0 |
+| Recording area selector and boundary, local live verification harness | 2.23.0 |
+| Multi-display capture chooser | 2.22.0 |
+| Faithful/Vivid wallpaper palettes, zsh theming, editable theming templates | 2.21.0 |
 | Fanned theme cards (`⌘⌥G`), wallpaper cards and wallpaper palettes, generated configs in each app's real syntax, Starship prompt theming, theme-id fix | 2.20.0 |
 | Cross-app theming (tokens + browser policy), 942 themes, non-tracking menus, annotator selection, trigger hiding | 2.19.0 |
 | Pinned screenshots, on-device OCR, learned ranking, provider groups, update nudge | 2.18.0 |
@@ -95,7 +104,7 @@ Where each headline feature landed. Every fix, and everything before 1.8, is in
 | `fzf` | ranking for path results | `brew install fzf` |
 | `zellij` | `/zj` sessions | `brew install zellij` |
 | `kitty` | terminal used by `/zj` | `brew install --cask kitty` |
-| `bw` | Bitwarden provider | `brew install bitwarden-cli` |
+| `bw` | Bitwarden provider plugin | `brew install bitwarden-cli` |
 | `gh` | `/gh`, `/ghr`, `/ghp`, `/ghi`, `/gha`, `/ghn` | `brew install gh` |
 | `devx` | `/ghb`, `/proj` | `brew install Myleshen/tap/devx` |
 
@@ -120,31 +129,58 @@ validation. Only run builds you made or downloaded from the release page.
 
 ### Homebrew
 
-Palette ships through a public tap. Homebrew treats third-party taps as
-untrusted, so the first install may ask you to approve it:
+Palette ships through a public tap with two casks: `palette` (stable) and
+`palette@beta` (prereleases from `main`). Both install the same `Palette.app`
+and share its data, so install one or the other; the casks conflict. Homebrew
+treats third-party taps as untrusted, so the first install may ask you to
+approve it:
 
 ```sh
 brew trust --tap Myleshen/tap
+brew install --cask Myleshen/tap/palette        # stable
+brew install --cask Myleshen/tap/palette@beta   # beta
+```
+
+To switch from stable to beta (or back), uninstall the current cask first:
+
+```sh
+brew uninstall --cask palette
+brew install --cask Myleshen/tap/palette@beta
+
+brew uninstall --cask palette@beta
 brew install --cask Myleshen/tap/palette
 ```
 
-The cask downloads the latest GitHub release, installs `Palette.app` into
-`/Applications`, and clears the quarantine flag because the app is ad-hoc signed
-rather than notarized. No Apple Developer subscription or App Store listing is
-involved. Manual zip downloads may need System Settings > Privacy & Security >
-Open Anyway.
+The cask downloads the latest GitHub release for its channel, installs
+`Palette.app` into `/Applications`, and clears the quarantine flag because the
+app is ad-hoc signed rather than notarized. No Apple Developer subscription or
+App Store listing is involved. Manual zip downloads may need System Settings >
+Privacy & Security > Open Anyway.
 
-Palette asks GitHub once a day whether a newer release exists. When there is
-one, the menu bar offers **Palette <version> available — Update…**, which runs
-`brew update && brew upgrade --cask palette` in the embedded terminal; Palette
-never installs anything itself. Turn the check off in Settings → General →
-**Updates** (or `[updates] automatic = false`).
+Upgrade the installed channel with:
+
+```sh
+brew upgrade --cask palette        # stable
+brew upgrade --cask palette@beta   # beta
+```
+
+Palette asks GitHub once a day whether a newer release exists. Stable builds
+check the latest stable release; beta builds check the releases list for the
+highest version, including newer prereleases and a newer stable release. When
+there is one, the menu bar offers **Palette <version> available — Update…**,
+which runs `brew update && brew upgrade --cask palette` (or `palette@beta` on a
+beta build) in the embedded terminal; Palette never installs anything itself.
+Turn the check off in Settings → General → **Updates** (or `[updates]
+automatic = false`).
 
 To publish a new version: bump `CFBundleShortVersionString` and
 `CFBundleVersion` in `Resources/Info.plist`, add a `CHANGELOG.md` entry, merge
 the PR, then push a `v<version>` tag. Tagging is the release: CI runs the tests,
 builds the zip, publishes it with the CHANGELOG entry as the notes, and updates
-the cask in `Myleshen/homebrew-tap`. See `CONTRIBUTING.md` and
+the cask in `Myleshen/homebrew-tap`. A version with a hyphen (for example
+`3.0.0-beta.1`) publishes a GitHub prerelease and updates `palette@beta`; a
+stable version updates `palette`. Tags must be on `main` (3.x) or
+`release-2.x` (2.x patches and minor releases). See `CONTRIBUTING.md` and
 `packaging/homebrew/README.md`.
 
 ### Release integrity
@@ -166,7 +202,7 @@ outside the bundle, like most Mac apps, so ask Homebrew to zap it too when you
 want a clean slate:
 
 ```sh
-brew uninstall --cask --zap palette
+brew uninstall --cask --zap palette   # or palette@beta
 ```
 
 That removes `~/.config/palette` (settings, providers, themes),
@@ -210,17 +246,20 @@ Configuration lives in `~/.config/palette`:
 ~/.config/palette/
   config.toml
   bookmarks.toml            # /bookmark entries, seeded with an example
-  providers/
-    neof/provider.toml      # user copy of the file provider, seeded for you
+  providers/                # legacy command provider.toml providers (optional)
+  plugins/                  # user plugins override bundled ones by id
   themes/                   # optional user themes
 ```
 
-The bundled `/edit` provider lives inside the app. On first run Palette writes a
-commented `config.toml` and seeds `providers/neof` so both examples are ready to
-use without copying anything.
+The bundled `/edit` and `/editf` providers are first-party plugins (`neo` and
+`neof`) shipped inside the app under `Resources/Plugins`; nothing is seeded
+into `providers/`. On first run Palette writes a commented `config.toml`.
 
-State (history, clipboard, frecency) lives in `~/.local/state/palette`.
-Caches live in `~/Library/Caches/Palette`.
+State (history, clipboard, frecency, cron run history, and plugin grants and
+secrets in `plugins.db`) lives in `~/.local/state/palette` (or
+`$XDG_STATE_HOME/palette`). While Palette runs, its CLI socket is
+`palette.sock` in that directory (0600, directory 0700). Caches live in
+`~/Library/Caches/Palette`.
 
 ## Using it
 
@@ -326,6 +365,16 @@ trigger word:
 A trailing slash browses a directory breadth-first: `/edit ~/dev/` shows the
 direct children of `~/dev` first, then the next level.
 
+Each capability also has a kernel-owned generic trigger: `/pw` routes to the
+selected `passwords` implementation, `/code` to `codehost`, `/clip` to
+`clipboard`, `/apps` to `appindex`, `/files` to `files`, `/snip` to `snippets`,
+`/cap` to `capture`, and `/theme` to `theme`. Pick the implementation in
+Settings → Plugins or with `[capabilities]` in `config.toml`; plugin-specific
+triggers keep working alongside the generic trigger. `/clip` (clipboard) and
+`/apps` (app index) stay kernel providers, as do `/shots` and `/ocr`; `/shot`
+and `/rec` are bundled capture plugins whose UI and permissions stay in the
+kernel.
+
 Unprefixed queries search apps (always) plus exactly the providers listed in
 `[providers] global` (default `calc`, `search`, `web`, `win`, `zj`,
 `bookmark`, `pins`, `system`, `timer`, `awake`, `cheat`). Settings → Providers →
@@ -426,15 +475,15 @@ fallbacks.
 
 ### Settings
 
-`⌘,` (or the menu-bar icon) opens a native Settings window with twenty-two panes in
-five sidebar groups. Basics holds **General**, **Launcher**, **Appearance**,
-and **Shortcuts**; Features holds **Search**, **Ask**, **Linkwarden**,
-**Embedded Terminal**, **Bookmarks**, **Cheatsheets**, **Web Apps**,
-**Screenshots**, **After a capture**, **Recordings**, **Captures**, and
-**Scheduled scripts**; Theming holds **Theming** (Palette
+`⌘,` (or the menu-bar icon) opens a native Settings window with twenty-three
+panes in five sidebar groups. Basics holds **General**, **Launcher**,
+**Appearance**, and **Shortcuts**; Features holds **Search**, **Ask**,
+**Linkwarden**, **Embedded Terminal**, **Bookmarks**, **Cheatsheets**,
+**Web Apps**, **Screenshots**, **After a capture**, **Recordings**,
+**Captures**, and **Scheduled scripts**; Theming holds **Theming** (Palette
 theme, cross-app targets and browsers); Advanced holds **Provider Files**,
-**Config Files**, and **Diagnostics**; System holds **About** and
-**Providers**. General holds startup, permissions, power, notifications, the
+**Config Files**, and **Diagnostics**; System holds **About**, **Providers**,
+and **Plugins**. General holds startup, permissions, power, notifications, the
 editor/terminal apps used by providers, clipboard history, and the command
 prefix; Launcher holds where the panel opens, the search placeholder, app order,
 and the panel size; Appearance holds typography and glass; Theming holds the
@@ -444,8 +493,14 @@ global shortcut, including capture, recording, and your own **Custom hotkeys**. 
 endpoint and model, saves a local API key, toggles fallback, answer
 notifications (sound, Notification Center banner, Dock badge) and the per-turn
 web search, and controls how many Q&A rows and how many days of history are
-kept. **Providers** is one table with a row per provider — enable, the **Plain
-queries** checkbox, name, trigger, aliases, and order in the same row. The
+kept. **Linkwarden** stores the server URL and the API token. **Scheduled
+scripts** edits `cron.toml` with shell discovery and validation. **Providers**
+is one table with a row per provider — enable, the **Plain queries** checkbox,
+name, trigger, aliases, and order in the same row. **Plugins** lists each
+capability's effective implementation with a picker, each installed plugin with
+an Enabled toggle, Allow/Reset permission buttons and diagnostics, an **Open
+plugins folder** button, and lifecycle diagnostics; choices write
+`[capabilities]` and `[plugins] disabled` and reload without restarting. The
 Advanced panes open the provider and config files, export a backup, and list
 startup diagnostics, separate from the provider table.
 Hotkeys are recorded by pressing them, not typed. The recorder uses a short-lived
@@ -543,8 +598,10 @@ you out. The master password itself is never stored.
 ### Screenshots and recordings
 
 `/shot` captures the screen, a region, or a window; `/rec` starts and stops a
-recording. Both use the system capture engine and land in the configured
-capture directory. `⌘⇧3`, `⌘⇧4` and `⌘⇧6` capture the screen, a region and a
+recording. Both are bundled capture plugins, while the capture UI, Screen
+Recording permission, display chooser, annotator, recording options/control bar
+and OCR stay in the kernel. They use the system capture engine and land in the
+configured capture directory. `⌘⇧3`, `⌘⇧4` and `⌘⇧6` capture the screen, a region and a
 window from anywhere (they replace the macOS keys), `⌘⇧5` records, and a
 menu-bar **Stop recording · m:ss** item shows while a recording runs. All four
 live in Settings → **Shortcuts** and can be cleared or rebound.
@@ -650,15 +707,18 @@ clear the selection; pressing Escape on the confirmation keeps the selection.
 
 ### Bitwarden
 
-`/bw`, `/bwu`, `/bwt`, `/bwn`, and `/bwo` share one in-memory session. The first
-read of a vault is cached for **thirty days** in an AES-GCM encrypted file under
-`~/Library/Caches/Palette/Bitwarden`; the key is a per-user `0600` file. The
-cache is `0600` on disk, which stops other users but not another process running
-as you; anything that can read your home directory can read the cache. Prefix
-switches, typing, and copy actions reuse the snapshot instead of spawning
-`bw list` again. Choose **Refresh Bitwarden Cache** in the menu-bar menu when the
-vault changed elsewhere; the next search reads it fresh. The cache is scoped to
-`BITWARDENCLI_APPDATA_DIR`, so test and real profiles never mix.
+`/bw`, `/bwu`, `/bwt`, `/bwn`, and `/bwo` come from the bundled `bitwarden`
+plugin implementing the `passwords` capability; `/pw` is the generic password
+trigger and routes to it by default. The five triggers share one in-memory
+session. The first read of a vault is cached for **thirty days** in an AES-GCM
+encrypted file under `~/Library/Caches/Palette/Bitwarden`; the key is a
+per-user `0600` file. The cache is `0600` on disk, which stops other users but
+not another process running as you; anything that can read your home directory
+can read the cache. Prefix switches, typing, and copy actions reuse the
+snapshot instead of spawning `bw list` again. Choose **Refresh Bitwarden Cache**
+in the menu-bar menu when the vault changed elsewhere; the next search reads it
+fresh. The cache is scoped to `BITWARDENCLI_APPDATA_DIR`, so test and real
+profiles never mix.
 
 ### Linkwarden
 
@@ -672,6 +732,19 @@ up to the 500 newest bookmarks and searches as you type on the server; `/lwc`
 and `/lwt` match by name and filter bookmarks locally, so search works even
 with Meilisearch disabled. All three support full create, edit, move, pin,
 archive, and delete actions, with destructive actions confirmed.
+
+### Scheduled scripts
+
+`/cron` reads `~/.config/palette/cron.toml`, a list of `[[scripts]]` entries
+with `id`, `name`, `command`, `schedule` (five-field cron, local time), absolute
+`shell`, `cwd`, `keep` (default 5) and `enabled`. Palette runs an in-app
+scheduler while it is open, coalesces missed runs after sleep or relaunch to one
+per script, never overlaps the same script, captures the last 256 KB of
+stdout+stderr into SQLite, and notifies on both success and failure. The
+provider lists and filters scripts and can add, run now, view last output,
+enable/disable and delete them; Settings → Scheduled scripts edits the same
+file with shell discovery and validation. Invalid rows stay visible and are
+skipped, and the scheduler reloads as soon as Settings saves.
 
 ### Web apps
 
@@ -842,11 +915,12 @@ for good. Never leave an awake, closed MacBook in a bag.
   authored from ones awaiting your review; `/ghi` lists issues assigned to you;
   `/gha` lists workflow runs with **View Log**, **Re-run Failed Jobs**, and
   **Cancel Run**; `/ghn` is the notification inbox with **Mark Done**. The
-  family needs the `gh` CLI and `gh auth login`. `/ghb` uses `devx branches`
-  and `git` instead of `gh`: it lists **Local** and **Origin** branches for the
-  current checkout or `/ghb <project> [filter]`, marks the current branch, and
-  offers **Checkout**, **Create devx worktree**, **Copy Branch Name**, and
-  **Open on GitHub**, plus a **Fetch origin** row that runs
+  family ships as the bundled `github` plugin implementing `codehost`; it needs
+  the `gh` CLI and `gh auth login`. `/ghb` uses `devx branches` and `git`
+  instead of `gh`: it lists **Local** and **Origin** branches for the current
+  checkout or `/ghb <project> [filter]`, marks the current branch, and offers
+  **Checkout**, **Create devx worktree**, **Copy Branch Name**, and **Open on
+  GitHub**, plus a **Fetch origin** row that runs
   `devx branches <project?> --fetch --json`.
 
 ### App and file actions
@@ -923,6 +997,15 @@ Chromium browser policy are the manual/approval cases. The generated files, the
 exact reload each app needs, marker blocks, backup/Revert, wallpaper rules and
 Starship's remapped copy are documented in [THEMING.md](THEMING.md#6-cross-app-theming).
 
+**Auto wallpaper** rotates `wallpaper_directory` on a configurable interval
+(10 minutes–24 hours) in `sequential`, `shuffled` or `shuffle_each_cycle` order,
+sets each picture on every display and Space, applies its palette, and stores
+rotation state in SQLite so restarts resume the interval; manual picks reseed
+it and external desktop changes reset it. The single **Appearance** setting
+(Auto / Dark / Light) drives both the palette variant and macOS appearance for
+themes and wallpapers; legacy `system_appearance` keys are ignored and dropped
+on the next save. See [THEMING.md](THEMING.md#6-cross-app-theming).
+
 ## Configuration
 
 Minimal `config.toml`:
@@ -978,6 +1061,16 @@ global = [
 
 [providers.aliases]
 apps = ["launch"]
+
+[capabilities]
+# passwords = "sh.1password"   # generic /pw routes here
+
+[plugins]
+disabled = []
+[plugins.prefer]
+# pw = "sh.1password"          # trigger or capability key, case-insensitive
+[plugins.pin]
+# "sh.1password" = ">=1.0,<2"
 
 [terminal_session]
 multiplexer = "auto"
@@ -1041,14 +1134,114 @@ supported.
 
 ## Extending
 
-Two kinds of provider:
+Palette v3 plugins are directories with a `plugin.toml` manifest and an
+executable speaking newline-delimited JSON-RPC 2.0 over stdio. A plugin
+declares one or more capabilities — `passwords`, `codehost`, `clipboard`,
+`appindex`, `files`, `snippets`, `capture`, `theme` — and one or more triggers
+per capability. The wire protocol, manifest schema, host services, permission
+list and error codes are in [ARCHITECTURE-PLUGINS.md](ARCHITECTURE-PLUGINS.md);
+the full manifest and protocol reference is in
+[PROVIDERS.md](PROVIDERS.md#1-plugin-manifest), and a complete third-party-style
+example is [Resources/Examples/plugins/sh.1password](Resources/Examples/plugins/sh.1password/README.md).
 
-- **Paths providers** are declarative manifests backed by the built-in fd + fzf
-  engine. `/editf` is the reference copy: duplicate it, change `kind` and
-  `open_with`.
-- **Command providers** are any executable that speaks newline-delimited JSON
-  over stdin/stdout. Write one in shell, Python, Swift, or anything else. A
-  complete Python example ships in `Resources/Examples/hello`.
+### Bundled plugins
+
+First-party plugins ship under `Resources/Plugins/<id>/` inside the app bundle.
+A user plugin with the same `id` under `~/.config/palette/plugins/<id>/`
+overrides the bundled one.
+
+| ID | Capability | Triggers | Executable / notes |
+|---|---|---|---|
+| `bitwarden` | `passwords` | `bw`, `bwu`, `bwt`, `bwn`, `bwo` | `bitwarden-plugin`; needs `bw` |
+| `github` | `codehost` | `gh`, `ghp`, `ghi`, `gha`, `ghn`, `ghr`, `ghb` | `github-plugin`; needs `gh` (and `devx` for `ghb`) |
+| `neo` | `files` | `edit` | `files-plugin`; fd + fzf paths engine, kind `any` |
+| `neof` | `files` | `editf` | `files-plugin`; directories only, kind `directories` |
+| `snip` | `snippets` | `snip` | `snippets-plugin`; `snippets.toml` |
+| `theme` | `theme` | `theme` | `theme-plugin`; reads themes, applies through kernel |
+| `shot` | `capture` | `shot` | `capture-plugin`; capture UI stays in kernel |
+| `rec` | `capture` | `rec` | `capture-plugin`; capture UI stays in kernel |
+
+`shot` and `rec` share priority 47, so `/cap` picks `rec` by default; choose
+`shot` with `[capabilities] capture = "shot"` or `[plugins.prefer] cap = "shot"`.
+`clipboard` (`/clip`) and `appindex` (`/apps`) stay kernel providers, and so do
+`/shots` (browse captures) and `/ocr`; capture TCC permission, the display
+chooser, annotator, recording options/control/boundary and OCR remain in the
+kernel while the capture plugins only render rows and call the capture host
+service.
+
+### Installing a plugin
+
+Copy a plugin's directory so the directory name equals its `id`, or install a
+git repository through the CLI:
+
+```sh
+mkdir -p ~/.config/palette/plugins
+cp -R Resources/Examples/plugins/sh.1password ~/.config/palette/plugins/sh.1password
+# or
+Palette.app/Contents/Helpers/palette plugins install git+https://example.com/plugin.git
+
+Palette.app/Contents/Helpers/palette plugins validate ~/.config/palette/plugins/sh.1password
+```
+
+`plugins validate` runs locally without the app, prints one line per
+diagnostic and exits non-zero on errors. The app also validates every manifest
+on load and lists failures under Settings → Plugins; invalid manifests never
+run.
+
+The first time a plugin is used Palette shows the permissions its manifest
+declares in plain English, with **Allow**, **Allow Once** and **Deny**. The
+answer is stored per `(plugin id, version)`; a denied call returns
+permission-denied and a visible row, and **Allow permissions** / **Reset
+permissions** in Settings → Plugins change or clear the answer. Plugins declare
+`secret.<key>` permissions for keyed secrets, read and write them through the
+host `secret` service, and receive them in their environment only when
+`plugin.toml` maps an environment name to a granted key
+(`[env] OP_TOKEN = "secret.op_token"`). Secrets and grants live in
+`~/.local/state/palette/plugins.db` (0600) and never appear in argv. Settings →
+Plugins currently exposes permissions and enable/disable; the example plugin's
+README shows how to seed its secret until a secret editor ships.
+
+### Palette CLI, socket and MCP
+
+The headless helper is built as the `PaletteCLI` product and packaged at
+`Palette.app/Contents/Helpers/palette`. It talks to the running app over the
+Unix socket `$XDG_STATE_HOME/palette/palette.sock` (default
+`~/.local/state/palette/palette.sock`, mode 0600 inside a 0700 directory):
+
+```sh
+HELPER=Palette.app/Contents/Helpers/palette
+$HELPER search "github pr" --json --limit 20 --trigger ghp
+$HELPER action "<stable-item-id>" --action open
+$HELPER watch "github pr"                  # JSON updates until final or Ctrl-C
+$HELPER plugins list
+$HELPER plugins enable <id>
+$HELPER plugins disable <id>
+$HELPER plugins validate [path]            # local, no app needed
+$HELPER plugins install git+<url> [--ref <branch|tag>] [--force]  # local
+$HELPER mcp                                # MCP stdio server
+```
+
+`search` returns the same rows in the same order as the panel (`--json` prints
+`{items, parsed}`; the default prints one readable row per line). `watch`
+streams `partial: true` JSON updates followed by `partial: false` and sends
+`cancel` on Ctrl-C. `action` accepts a stable item id or a full row object.
+`plugins validate` and `plugins install` run locally; every other command
+requires Palette to be running, exits 2 with `Palette is not running`
+otherwise, and never auto-launches the GUI. Environment overrides
+(`XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `PALETTE_HOME`, `PALETTE_CONFIG_DIR`,
+`PALETTE_STATE_DIR`) resolve paths the same way in app and helper. `palette
+mcp` runs the stdio MCP server exposing `palette_search`, `palette_action`,
+`palette_clipboard` and `palette_theme`; see
+[PROVIDERS.md](PROVIDERS.md#6-plugins-and-the-palette-cli-v3) for details.
+
+### Legacy command providers
+
+Legacy `provider.toml` command providers are still supported through a
+translation shim in the plugin host: any executable speaking newline-delimited
+JSON over stdin/stdout, discovered from `~/.config/palette/providers/<id>/provider.toml`.
+A complete Python example ships in `Resources/Examples/hello`. The old
+`engine = "paths"` `provider.toml` format is rejected with a migration
+diagnostic; use the bundled files plugins or a command provider instead.
 
 ```toml
 # ~/.config/palette/providers/hello/provider.toml
@@ -1059,9 +1252,10 @@ command = ["./hello.sh"]
 timeout_ms = 1000
 ```
 
-A user provider with the same `id` as a bundled one overrides it. Provider
-manifests are discovered from `~/.config/palette/providers`; Palette reloads
-them automatically when a manifest changes, and `⌘R` forces a full reload.
+A user plugin or provider with the same `id` as a bundled one overrides it.
+Plugins are discovered from `~/.config/palette/plugins`; legacy providers from
+`~/.config/palette/providers`. Palette reloads manifests automatically when
+they change, and `⌘R` forces a full reload.
 
 ## Development
 
@@ -1085,10 +1279,18 @@ Layout:
 ```
 Sources/PaletteCore        models, config, theme, query, ranking, storage contracts
 Sources/PalettePlatform    macOS services: hotkey, panel, clipboard, fd/fzf, launch
-Sources/PaletteProviders   bundled providers
-Sources/PaletteRuntime     provider manifests and the external-process runtime
+Sources/PaletteProviders   native providers (clipboard, apps, linkwarden, cron, …)
+Sources/PaletteRuntime     manifests, plugin host and legacy command shim
+Sources/PalettePluginSDK   NDJSON JSON-RPC plugin server/client helpers
+Sources/BitwardenPlugin*   bundled Bitwarden plugin core and executable
+Sources/GitHubPlugin*      bundled GitHub plugin core and executable
+Sources/FilesPlugin*       bundled files plugin core and executable
+Sources/SnippetsPlugin*    bundled snippets plugin core and executable
+Sources/ThemePlugin*       bundled theme plugin core and executable
+Sources/CapturePlugin*     bundled capture plugin core and executable
+Sources/PaletteCLI         headless palette helper (packaged as Helpers/palette)
 Sources/PaletteApp         SwiftUI/AppKit shell
-Tests/                     unit and conformance tests
+Tests/                     unit, conformance, socket/CLI/MCP and integration tests
 ```
 
 ## Troubleshooting
@@ -1107,7 +1309,9 @@ Security → Accessibility, then relaunch.
 `⌘R` to force a refresh.
 
 **A provider misbehaves.** Check `~/.local/state/palette/logs/palette.log` and
-the provider's stderr in the same log.
+the provider's stderr in the same log. Settings → Plugins lists plugin status
+and diagnostics; `palette plugins validate <dir>` and `palette plugins list`
+check manifests and effective selections from the CLI.
 
 ## License
 

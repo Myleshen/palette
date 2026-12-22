@@ -1,12 +1,12 @@
 import Foundation
 import XCTest
 import PaletteCore
-import PalettePlatform
-@testable import PaletteProviders
+import PalettePluginSDK
+import GitHubPluginCore
 
-private actor MockBridge: HostBridge {
+private actor MockBranchHost: GitHubHost {
     struct PromptCall: Sendable, Equatable {
-        var kind: PromptKind
+        var kind: String
         var title: String
         var placeholder: String?
     }
@@ -14,32 +14,33 @@ private actor MockBridge: HostBridge {
     private var responses: [String?]
     private(set) var prompts: [PromptCall] = []
     private(set) var notifications: [String] = []
-    private(set) var copied: [String] = []
+    private(set) var terminals: [(command: [String], cwd: String?)] = []
 
     init(promptResponses: [String?] = []) {
         self.responses = promptResponses
     }
 
-    func prompt(kind: PromptKind, title: String, placeholder: String?) async -> String? {
+    func openTerminal(command: [String], cwd: String?) async throws -> Bool {
+        terminals.append((command, cwd))
+        return true
+    }
+
+    func notify(_ message: String) async throws {
+        notifications.append(message)
+    }
+
+    func confirm(title: String, message: String?) async throws -> Bool {
+        true
+    }
+
+    func prompt(kind: String, title: String, placeholder: String?) async throws -> String? {
         prompts.append(PromptCall(kind: kind, title: title, placeholder: placeholder))
         guard !responses.isEmpty else { return nil }
         return responses.removeFirst()
     }
-
-    func notify(_ message: String) async {
-        notifications.append(message)
-    }
-
-    func copyToClipboard(_ text: String, concealed: Bool, clearAfterMs: Int?) async {
-        copied.append(text)
-    }
-
-    func snapshotNotifications() -> [String] { notifications }
-    func snapshotPrompts() -> [PromptCall] { prompts }
-    func snapshotCopied() -> [String] { copied }
 }
 
-private actor MockRunner {
+private actor MockBranchRunner {
     struct Call: Sendable {
         var args: [String]
         var cwd: String?
@@ -65,21 +66,39 @@ private actor MockRunner {
     }
 }
 
-private func okResult(_ stdout: String = "") -> ProcessResult {
+private final class OpenedBranchURLs: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String] = []
+
+    func open(_ url: String) -> Bool {
+        lock.lock()
+        storage.append(url)
+        lock.unlock()
+        return true
+    }
+
+    var urls: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+}
+
+private func branchOK(_ stdout: String = "") -> ProcessResult {
     ProcessResult(status: 0, stdout: Data(stdout.utf8), stderr: Data())
 }
 
-private func failResult(_ stderr: String, status: Int32 = 1) -> ProcessResult {
+private func branchFail(_ stderr: String, status: Int32 = 1) -> ProcessResult {
     ProcessResult(status: status, stdout: Data(), stderr: Data(stderr.utf8))
 }
 
-private let repoJSON = #"{"repository":"/tmp/repo","current":"main","local":["main","feature/x"],"origin":["main","release"]}"#
-private let apiJSON = #"{"repository":"/tmp/api","current":"main","local":["main"],"origin":["main","api-work"]}"#
-private let projectList = "repo\t/tmp/repo\trepo\napi\t/tmp/api\tapi\n"
+private let repoBranchJSON = #"{"repository":"/tmp/repo","current":"main","local":["main","feature/x"],"origin":["main","release"]}"#
+private let apiBranchJSON = #"{"repository":"/tmp/api","current":"main","local":["main"],"origin":["main","api-work"]}"#
+private let branchProjectList = "repo\t/tmp/repo\trepo\napi\t/tmp/api\tapi\n"
 
-private func fixtureHandler(
-    listing: String = repoJSON,
-    projects: String = projectList,
+private func branchFixtureHandler(
+    listing: String = repoBranchJSON,
+    projects: String = branchProjectList,
     remoteURL: String? = "git@github.com:owner/repo.git",
     branchesStatus: Int32 = 0,
     branchesStderr: String = "",
@@ -89,57 +108,61 @@ private func fixtureHandler(
     { args, _, _ in
         if args.first == "/mock/devx" {
             if args.count > 1, args[1] == "project" {
-                return okResult(projects)
+                return branchOK(projects)
             }
             if args.count > 1, args[1] == "branches" {
-                if branchesStatus != 0 { return failResult(branchesStderr, status: branchesStatus) }
-                if args.contains("--fetch") { return okResult(listing) }
-                if args.contains("api") { return okResult(apiJSON) }
-                return okResult(listing)
+                if branchesStatus != 0 { return branchFail(branchesStderr, status: branchesStatus) }
+                if args.contains("--fetch") { return branchOK(listing) }
+                if args.contains("api") { return branchOK(apiBranchJSON) }
+                return branchOK(listing)
             }
             if args.count > 1, args[1] == "worktree" {
-                return okResult("Created\n")
+                return branchOK("Created\n")
             }
-            return failResult("unexpected devx args \(args)")
+            return branchFail("unexpected devx args \(args)")
         }
         if args.first == "git" {
             if args.contains("remote") {
-                if let remoteURL { return okResult(remoteURL + "\n") }
-                return failResult("fatal: No such remote 'origin'\n", status: 2)
+                if let remoteURL { return branchOK(remoteURL + "\n") }
+                return branchFail("fatal: No such remote 'origin'\n", status: 2)
             }
             if args.contains("checkout") {
-                if gitStatus != 0 { return failResult(gitStderr, status: gitStatus) }
-                return okResult()
+                if gitStatus != 0 { return branchFail(gitStderr, status: gitStatus) }
+                return branchOK()
             }
         }
-        return failResult("unexpected command \(args)")
+        return branchFail("unexpected command \(args)")
     }
 }
 
-private func makeProvider(
-    runner: MockRunner,
-    bridge: MockBridge,
-    devxPath: String? = "/mock/devx"
-) async -> GitHubProvider {
-    let launcher = await MainActor.run { LauncherService() }
-    return GitHubProvider(
-        kind: .branches,
-        launcher: launcher,
-        bridge: bridge,
-        devxPath: { devxPath },
-        run: { try await runner.run($0, $1, $2) }
+private func makeBranchCore(
+    runner: MockBranchRunner,
+    devxPath: String? = "/mock/devx",
+    cwd: @escaping @Sendable () -> String = { "/tmp/not-a-repo" },
+    openURL: @escaping @Sendable (String) async -> Bool = { _ in true },
+    now: @escaping @Sendable () -> Date = { Date() }
+) -> GitHubCore {
+    GitHubCore(
+        run: { try await runner.run($0, $1, $2) },
+        resolveTool: { name in name == "devx" ? devxPath : "/usr/bin/gh" },
+        cwd: cwd,
+        devxRoots: { [] },
+        fileExists: { _ in false },
+        home: { "/Users/test" },
+        openURL: openURL,
+        now: now
     )
 }
 
 final class GitHubBranchesTests: XCTestCase {
     func testBranchListingJSONParsing() throws {
-        let listing = try XCTUnwrap(GitHubProvider.parseBranchListing(repoJSON))
+        let listing = try XCTUnwrap(GitHubCore.parseBranchListing(repoBranchJSON))
         XCTAssertEqual(listing.repository, "/tmp/repo")
         XCTAssertEqual(listing.current, "main")
         XCTAssertEqual(listing.local, ["feature/x", "main"])
         XCTAssertEqual(listing.origin, ["main", "release"])
 
-        let detached = try XCTUnwrap(GitHubProvider.parseBranchListing(
+        let detached = try XCTUnwrap(GitHubCore.parseBranchListing(
             #"{"repository":"/tmp/r","current":null,"local":[],"origin":[]}"#
         ))
         XCTAssertNil(detached.current)
@@ -147,81 +170,83 @@ final class GitHubBranchesTests: XCTestCase {
         XCTAssertEqual(detached.origin, [])
 
         // origin/HEAD is excluded by devx; the parser also refuses a stray HEAD.
-        let head = try XCTUnwrap(GitHubProvider.parseBranchListing(
+        let head = try XCTUnwrap(GitHubCore.parseBranchListing(
             #"{"repository":"/tmp/r","current":"main","local":["main"],"origin":["HEAD","main"]}"#
         ))
         XCTAssertEqual(head.origin, ["main"])
 
-        XCTAssertNil(GitHubProvider.parseBranchListing("not json"))
-        XCTAssertNil(GitHubProvider.parseBranchListing("[]"))
-        XCTAssertNil(GitHubProvider.parseBranchListing(#"{"current":null,"local":[],"origin":[]}"#))
-        XCTAssertNil(GitHubProvider.parseBranchListing(#"{"repository":"","current":null,"local":[],"origin":[]}"#))
-        XCTAssertNil(GitHubProvider.parseBranchListing(#"{"repository":"/tmp/r","current":1,"local":[],"origin":[]}"#))
-        XCTAssertNil(GitHubProvider.parseBranchListing(#"{"repository":"/tmp/r","local":[],"origin":[]}"#))
-        XCTAssertNil(GitHubProvider.parseBranchListing(#"{"repository":"/tmp/r","current":null,"local":["main",2],"origin":[]}"#))
-        XCTAssertNil(GitHubProvider.parseBranchListing(#"{"repository":"/tmp/r","current":null,"local":[],"origin":"main"}"#))
+        XCTAssertNil(GitHubCore.parseBranchListing("not json"))
+        XCTAssertNil(GitHubCore.parseBranchListing("[]"))
+        XCTAssertNil(GitHubCore.parseBranchListing(#"{"current":null,"local":[],"origin":[]}"#))
+        XCTAssertNil(GitHubCore.parseBranchListing(#"{"repository":"","current":null,"local":[],"origin":[]}"#))
+        XCTAssertNil(GitHubCore.parseBranchListing(#"{"repository":"/tmp/r","current":1,"local":[],"origin":[]}"#))
+        XCTAssertNil(GitHubCore.parseBranchListing(#"{"repository":"/tmp/r","local":[],"origin":[]}"#))
+        XCTAssertNil(GitHubCore.parseBranchListing(#"{"repository":"/tmp/r","current":null,"local":["main",2],"origin":[]}"#))
+        XCTAssertNil(GitHubCore.parseBranchListing(#"{"repository":"/tmp/r","current":null,"local":[],"origin":"main"}"#))
     }
 
     func testDevxProjectListParsingAndTargetQuery() {
-        let entries = ProjectProvider.parseDevxProjectList(
+        let entries = GitHubCore.parseDevxProjectList(
             "api\t/tmp/api\tapi\n\n-feat\t/tmp/api/.worktrees/feat\tapi\nsolo\n"
         )
         XCTAssertEqual(entries, [
-            ProjectProvider.DevxProject(name: "api", path: "/tmp/api", primary: "api"),
-            ProjectProvider.DevxProject(name: "feat", path: "/tmp/api/.worktrees/feat", primary: "api"),
-            ProjectProvider.DevxProject(name: "solo", path: "", primary: "solo"),
+            GitHubDevxProject(name: "api", path: "/tmp/api", primary: "api"),
+            GitHubDevxProject(name: "feat", path: "/tmp/api/.worktrees/feat", primary: "api"),
+            GitHubDevxProject(name: "solo", path: "", primary: "solo"),
         ])
 
-        let projects = entries + [ProjectProvider.DevxProject(name: "My App", path: "/tmp/my app", primary: "My App")]
+        let projects = entries + [GitHubDevxProject(name: "My App", path: "/tmp/my app", primary: "My App")]
         XCTAssertEqual(
-            GitHubProvider.branchesTarget(query: "api", projects: projects),
+            GitHubCore.branchesTarget(query: "api", projects: projects),
             GitHubBranchesTarget(project: "api", filter: "")
         )
         XCTAssertEqual(
-            GitHubProvider.branchesTarget(query: "api feat", projects: projects),
+            GitHubCore.branchesTarget(query: "api feat", projects: projects),
             GitHubBranchesTarget(project: "api", filter: "feat")
         )
         XCTAssertEqual(
-            GitHubProvider.branchesTarget(query: "  api   feat  ", projects: projects),
+            GitHubCore.branchesTarget(query: "  api   feat  ", projects: projects),
             GitHubBranchesTarget(project: "api", filter: "feat")
         )
         XCTAssertEqual(
-            GitHubProvider.branchesTarget(query: "My App fix", projects: projects),
+            GitHubCore.branchesTarget(query: "My App fix", projects: projects),
             GitHubBranchesTarget(project: "My App", filter: "fix")
         )
         XCTAssertEqual(
-            GitHubProvider.branchesTarget(query: "feature/x", projects: projects),
+            GitHubCore.branchesTarget(query: "feature/x", projects: projects),
             GitHubBranchesTarget(project: nil, filter: "feature/x")
         )
         XCTAssertEqual(
-            GitHubProvider.branchesTarget(query: "apix", projects: projects),
+            GitHubCore.branchesTarget(query: "apix", projects: projects),
             GitHubBranchesTarget(project: nil, filter: "apix")
         )
         XCTAssertEqual(
-            GitHubProvider.branchesTarget(query: "", projects: projects),
+            GitHubCore.branchesTarget(query: "", projects: projects),
             GitHubBranchesTarget(project: nil, filter: "")
         )
     }
 
-    func testDescriptorAndProviderRequirements() async {
-        let provider = await makeProvider(runner: MockRunner(handler: fixtureHandler()), bridge: MockBridge())
-        XCTAssertEqual(provider.descriptor.id, "ghb")
-        XCTAssertEqual(provider.descriptor.trigger, "ghb")
-        XCTAssertEqual(provider.descriptor.name, "GitHub Branches")
-        XCTAssertEqual(provider.descriptor.shortName, "Branches")
-        XCTAssertEqual(provider.descriptor.icon, "symbol:arrow.triangle.branch")
-        XCTAssertEqual(provider.descriptor.group, ProviderGroup(id: "github", name: "GitHub", order: 10))
-        XCTAssertTrue(provider.descriptor.keywords.contains("checkout"))
-        XCTAssertTrue(provider.descriptor.keywords.contains("worktree"))
-        XCTAssertTrue(provider.descriptor.keywords.contains("ghb"))
+    func testKindAndProviderRequirements() {
+        XCTAssertEqual(GitHubKind.branches.trigger, "ghb")
+        XCTAssertEqual(GitHubKind.branches.name, "GitHub Branches")
+        XCTAssertEqual(GitHubKind.branches.shortName, "Branches")
+        XCTAssertEqual(GitHubKind.branches.icon, "arrow.triangle.branch")
+        XCTAssertEqual(GitHubKind.branches.id, "ghb")
+        XCTAssertTrue(GitHubKind.branches.keywords.contains("checkout"))
+        XCTAssertTrue(GitHubKind.branches.keywords.contains("worktree"))
+        XCTAssertTrue(GitHubKind.branches.keywords.contains("ghb"))
+        XCTAssertEqual(GitHubKind(trigger: "ghb"), .branches)
+        XCTAssertEqual(GitHubKind.manifestOrder.map(\.trigger), ["gh", "ghp", "ghi", "gha", "ghn", "ghr", "ghb"])
         XCTAssertEqual(ProviderRequirements.requirements(forProviderID: "ghb").map(\.tool), ["devx", "git"])
     }
 
     func testSearchGroupsBranchesMarksCurrentAndBuildsActions() async throws {
-        let runner = MockRunner(handler: fixtureHandler())
-        let provider = await makeProvider(runner: runner, bridge: MockBridge())
+        let runner = MockBranchRunner(handler: branchFixtureHandler())
+        let opened = OpenedBranchURLs()
+        let host = MockBranchHost()
+        let core = makeBranchCore(runner: runner, openURL: { opened.open($0) })
 
-        let items = try await provider.search(SearchRequest(text: ""))
+        let items = await core.search(kind: .branches, query: "")
 
         let titles = items.map(\.title)
         XCTAssertEqual(titles, ["Fetch origin", "feature/x", "main", "main", "release"])
@@ -234,28 +259,33 @@ final class GitHubBranchesTests: XCTestCase {
         XCTAssertNil(otherLocal.badge)
 
         let checkout = try XCTUnwrap(otherLocal.actions.first { $0.id == "checkout" })
-        XCTAssertEqual(checkout.value.object?["branch"], "feature/x")
-        XCTAssertEqual(checkout.value.object?["dir"], "/tmp/repo")
-        XCTAssertEqual(checkout.value.object?["originOnly"], "false")
+        XCTAssertEqual(checkout.kind, "custom")
+        XCTAssertEqual(checkout.value?.objectValue?["branch"]?.stringValue, "feature/x")
+        XCTAssertEqual(checkout.value?.objectValue?["dir"]?.stringValue, "/tmp/repo")
+        XCTAssertEqual(checkout.value?.objectValue?["originOnly"]?.stringValue, "false")
 
         let worktree = try XCTUnwrap(otherLocal.actions.first { $0.id == "create-worktree" })
         XCTAssertEqual(worktree.title, "Create devx worktree")
-        XCTAssertEqual(worktree.value.object?["project"], "repo")
-        XCTAssertEqual(worktree.value.object?["branch"], "feature/x")
+        XCTAssertEqual(worktree.value?.objectValue?["project"]?.stringValue, "repo")
+        XCTAssertEqual(worktree.value?.objectValue?["branch"]?.stringValue, "feature/x")
 
         let copy = try XCTUnwrap(otherLocal.actions.first { $0.id == "copy-branch" })
-        XCTAssertEqual(copy.kind, .copyText)
-        XCTAssertEqual(copy.value.text, "feature/x")
+        XCTAssertEqual(copy.kind, "copy_text")
+        XCTAssertEqual(copy.value?.stringValue, "feature/x")
 
         let open = try XCTUnwrap(otherLocal.actions.first { $0.id == "open-github" })
-        XCTAssertEqual(open.value.object?["url"], "https://github.com/owner/repo/tree/feature/x")
+        XCTAssertEqual(open.value?.objectValue?["url"]?.stringValue, "https://github.com/owner/repo/tree/feature/x")
 
         let originOnly = try XCTUnwrap(items.first { $0.id == "ghb:origin:release" })
         let track = try XCTUnwrap(originOnly.actions.first { $0.id == "checkout" })
-        XCTAssertEqual(track.value.object?["originOnly"], "true")
+        XCTAssertEqual(track.value?.objectValue?["originOnly"]?.stringValue, "true")
         let originAlsoLocal = try XCTUnwrap(items.first { $0.id == "ghb:origin:main" })
         let plain = try XCTUnwrap(originAlsoLocal.actions.first { $0.id == "checkout" })
-        XCTAssertEqual(plain.value.object?["originOnly"], "false")
+        XCTAssertEqual(plain.value?.objectValue?["originOnly"]?.stringValue, "false")
+
+        // Invoking the open action uses the injected URL opener.
+        try await core.invoke(actionID: "open-github", actionValue: open.value, itemTitle: "feature/x", host: host)
+        XCTAssertEqual(opened.urls, ["https://github.com/owner/repo/tree/feature/x"])
 
         let calls = await runner.calls()
         let branchCalls = calls.filter { $0.args.first == "/mock/devx" && $0.args.dropFirst().first == "branches" }
@@ -268,18 +298,18 @@ final class GitHubBranchesTests: XCTestCase {
     }
 
     func testFilterIsLocalAndListingIsCachedAcrossKeystrokes() async throws {
-        let runner = MockRunner(handler: fixtureHandler())
-        let provider = await makeProvider(runner: runner, bridge: MockBridge())
+        let runner = MockBranchRunner(handler: branchFixtureHandler())
+        let core = makeBranchCore(runner: runner)
 
-        let filteredLocal = try await provider.search(SearchRequest(text: "feat"))
+        let filteredLocal = await core.search(kind: .branches, query: "feat")
         XCTAssertEqual(filteredLocal.map(\.title), ["Fetch origin", "feature/x"])
         XCTAssertEqual(filteredLocal.map(\.group), ["Repository", "Local"])
 
-        let filteredOrigin = try await provider.search(SearchRequest(text: "rel"))
+        let filteredOrigin = await core.search(kind: .branches, query: "rel")
         XCTAssertEqual(filteredOrigin.map(\.title), ["Fetch origin", "release"])
         XCTAssertEqual(filteredOrigin.map(\.group), ["Repository", "Origin"])
 
-        let noMatch = try await provider.search(SearchRequest(text: "zzz"))
+        let noMatch = await core.search(kind: .branches, query: "zzz")
         XCTAssertEqual(noMatch.map(\.title), ["Fetch origin"])
 
         let calls = await runner.calls()
@@ -293,10 +323,10 @@ final class GitHubBranchesTests: XCTestCase {
 
     func testExplicitProjectSelectionUsesProjectListAndFilter() async throws {
         let projects = "api\t/tmp/api\tapi\napi-work\t/tmp/api/.worktrees/work\tapi\n"
-        let runner = MockRunner(handler: fixtureHandler(listing: apiJSON, projects: projects))
-        let provider = await makeProvider(runner: runner, bridge: MockBridge())
+        let runner = MockBranchRunner(handler: branchFixtureHandler(listing: apiBranchJSON, projects: projects))
+        let core = makeBranchCore(runner: runner)
 
-        let items = try await provider.search(SearchRequest(text: "api api"))
+        let items = await core.search(kind: .branches, query: "api api")
         XCTAssertEqual(items.map(\.title), ["Fetch origin", "api-work"])
         XCTAssertEqual(items.map(\.group), ["Repository", "Origin"])
 
@@ -306,12 +336,12 @@ final class GitHubBranchesTests: XCTestCase {
 
         let origin = try XCTUnwrap(items.first { $0.id == "ghb:origin:api-work" })
         let worktree = try XCTUnwrap(origin.actions.first { $0.id == "create-worktree" })
-        XCTAssertEqual(worktree.value.object?["project"], "api")
-        XCTAssertEqual(worktree.value.object?["branch"], "api-work")
+        XCTAssertEqual(worktree.value?.objectValue?["project"]?.stringValue, "api")
+        XCTAssertEqual(worktree.value?.objectValue?["branch"]?.stringValue, "api-work")
 
-        // A registered worktree name resolves to its primary project for worktree create.
-        let worktreeProvider = await makeProvider(runner: runner, bridge: MockBridge())
-        _ = try await worktreeProvider.search(SearchRequest(text: "api-work"))
+        // A registered worktree name resolves from its own listing.
+        let worktreeCore = makeBranchCore(runner: runner)
+        _ = await worktreeCore.search(kind: .branches, query: "api-work")
         let secondCalls = await runner.calls()
         let worktreeBranchCall = secondCalls.filter {
             $0.args.first == "/mock/devx" && $0.args.contains("api-work")
@@ -320,27 +350,27 @@ final class GitHubBranchesTests: XCTestCase {
     }
 
     func testFetchActionRunsDevxWithFetchAndInvalidatesCache() async throws {
-        let runner = MockRunner(handler: fixtureHandler())
-        let bridge = MockBridge()
-        let provider = await makeProvider(runner: runner, bridge: bridge)
+        let runner = MockBranchRunner(handler: branchFixtureHandler())
+        let host = MockBranchHost()
+        let core = makeBranchCore(runner: runner)
 
-        let items = try await provider.search(SearchRequest(text: ""))
+        let items = await core.search(kind: .branches, query: "")
         let fetch = try XCTUnwrap(items.first { $0.id == "ghb:fetch" })
         let action = try XCTUnwrap(fetch.actions.first)
         XCTAssertEqual(action.id, "fetch")
-        XCTAssertEqual(action.value.object?["project"], "")
-        XCTAssertEqual(action.value.object?["dir"], "/tmp/repo")
+        XCTAssertEqual(action.value?.objectValue?["project"]?.stringValue, "")
+        XCTAssertEqual(action.value?.objectValue?["dir"]?.stringValue, "/tmp/repo")
 
-        try await provider.activate(fetch, action: action)
+        _ = try await core.invoke(actionID: action.id, actionValue: action.value, itemTitle: fetch.title, host: host)
 
         let fetchCalls = await runner.calls { $0.args.first == "/mock/devx" && $0.args.contains("--fetch") }
         XCTAssertEqual(fetchCalls.count, 1)
         XCTAssertEqual(fetchCalls.first?.args, ["/mock/devx", "branches", "--fetch", "--json"])
         XCTAssertEqual(fetchCalls.first?.cwd, "/tmp/repo")
-        let notifications = await bridge.snapshotNotifications()
+        let notifications = await host.notifications
         XCTAssertEqual(notifications, ["Fetched origin"])
 
-        _ = try await provider.search(SearchRequest(text: ""))
+        _ = await core.search(kind: .branches, query: "")
         let branchCalls = await runner.calls {
             $0.args.first == "/mock/devx" && $0.args.dropFirst().first == "branches" && !$0.args.contains("--fetch")
         }
@@ -348,100 +378,102 @@ final class GitHubBranchesTests: XCTestCase {
     }
 
     func testFetchActionReportsFailureClearly() async throws {
-        let runner = MockRunner(handler: { args, _, _ in
+        let runner = MockBranchRunner(handler: { args, _, _ in
             if args.first == "/mock/devx", args.dropFirst().first == "project" {
-                return okResult(projectList)
+                return branchOK(branchProjectList)
             }
             if args.first == "/mock/devx", args.dropFirst().first == "branches" {
                 if args.contains("--fetch") {
-                    return failResult("Error: repository /tmp/repo has no 'origin' remote to fetch\n")
+                    return branchFail("Error: repository /tmp/repo has no 'origin' remote to fetch\n")
                 }
-                return okResult(repoJSON)
+                return branchOK(repoBranchJSON)
             }
-            if args.first == "git" { return okResult("git@github.com:owner/repo.git\n") }
-            return failResult("unexpected \(args)")
+            if args.first == "git" { return branchOK("git@github.com:owner/repo.git\n") }
+            return branchFail("unexpected \(args)")
         })
-        let bridge = MockBridge()
-        let provider = await makeProvider(runner: runner, bridge: bridge)
+        let host = MockBranchHost()
+        let core = makeBranchCore(runner: runner)
 
-        let items = try await provider.search(SearchRequest(text: ""))
+        let items = await core.search(kind: .branches, query: "")
         let fetch = try XCTUnwrap(items.first { $0.id == "ghb:fetch" })
-        try await provider.activate(fetch, action: try XCTUnwrap(fetch.actions.first))
+        let action = try XCTUnwrap(fetch.actions.first)
+        _ = try await core.invoke(actionID: action.id, actionValue: action.value, itemTitle: fetch.title, host: host)
 
-        let notifications = await bridge.snapshotNotifications()
+        let notifications = await host.notifications
         XCTAssertEqual(notifications.count, 1)
         XCTAssertTrue(notifications[0].hasPrefix("Fetch failed: "))
         XCTAssertTrue(notifications[0].contains("no 'origin' remote"))
     }
 
     func testCheckoutLocalOriginOnlyAndFailure() async throws {
-        let runner = MockRunner(handler: fixtureHandler())
-        let bridge = MockBridge()
-        let provider = await makeProvider(runner: runner, bridge: bridge)
+        let runner = MockBranchRunner(handler: branchFixtureHandler())
+        let host = MockBranchHost()
+        let core = makeBranchCore(runner: runner)
 
-        let items = try await provider.search(SearchRequest(text: ""))
+        let items = await core.search(kind: .branches, query: "")
         let local = try XCTUnwrap(items.first { $0.id == "ghb:local:feature/x" })
         let localAction = try XCTUnwrap(local.actions.first { $0.id == "checkout" })
-        try await provider.activate(local, action: localAction)
+        _ = try await core.invoke(actionID: localAction.id, actionValue: localAction.value, itemTitle: local.title, host: host)
 
         var checkoutCalls = await runner.calls { $0.args.first == "git" && $0.args.contains("checkout") }
         XCTAssertEqual(checkoutCalls.last?.args, ["git", "checkout", "feature/x"])
         XCTAssertEqual(checkoutCalls.last?.cwd, "/tmp/repo")
-        var notifications = await bridge.snapshotNotifications()
+        var notifications = await host.notifications
         XCTAssertEqual(notifications.last, "Checked out feature/x")
 
         let originOnly = try XCTUnwrap(items.first { $0.id == "ghb:origin:release" })
         let originAction = try XCTUnwrap(originOnly.actions.first { $0.id == "checkout" })
-        try await provider.activate(originOnly, action: originAction)
+        _ = try await core.invoke(actionID: originAction.id, actionValue: originAction.value, itemTitle: originOnly.title, host: host)
 
         checkoutCalls = await runner.calls { $0.args.first == "git" && $0.args.contains("checkout") }
         XCTAssertEqual(checkoutCalls.last?.args, ["git", "checkout", "-b", "release", "--track", "origin/release"])
         XCTAssertEqual(checkoutCalls.last?.cwd, "/tmp/repo")
-        notifications = await bridge.snapshotNotifications()
+        notifications = await host.notifications
         XCTAssertEqual(notifications.last, "Checked out release tracking origin/release")
 
         let originLocal = try XCTUnwrap(items.first { $0.id == "ghb:origin:main" })
         let localBranchAction = try XCTUnwrap(originLocal.actions.first { $0.id == "checkout" })
-        try await provider.activate(originLocal, action: localBranchAction)
+        _ = try await core.invoke(actionID: localBranchAction.id, actionValue: localBranchAction.value, itemTitle: originLocal.title, host: host)
         checkoutCalls = await runner.calls { $0.args.first == "git" && $0.args.contains("checkout") }
         XCTAssertEqual(checkoutCalls.last?.args, ["git", "checkout", "main"])
 
         // Checkout invalidated the cache.
-        _ = try await provider.search(SearchRequest(text: ""))
+        _ = await core.search(kind: .branches, query: "")
         let branchCalls = await runner.calls { $0.args.first == "/mock/devx" && $0.args.dropFirst().first == "branches" }
         XCTAssertEqual(branchCalls.count, 2)
 
         // A failed checkout reports git's first error line and does not crash.
-        let failingRunner = MockRunner(handler: fixtureHandler(
+        let failingRunner = MockBranchRunner(handler: branchFixtureHandler(
             gitStatus: 1,
             gitStderr: "error: Your local changes would be overwritten\nUse git stash\n"
         ))
-        let failingBridge = MockBridge()
-        let failingProvider = await makeProvider(runner: failingRunner, bridge: failingBridge)
-        let failedItems = try await failingProvider.search(SearchRequest(text: ""))
+        let failingHost = MockBranchHost()
+        let failingCore = makeBranchCore(runner: failingRunner)
+        let failedItems = await failingCore.search(kind: .branches, query: "")
         let failed = try XCTUnwrap(failedItems.first { $0.id == "ghb:local:feature/x" })
-        try await failingProvider.activate(failed, action: try XCTUnwrap(failed.actions.first { $0.id == "checkout" }))
-        let failedNotifications = await failingBridge.snapshotNotifications()
+        let failedAction = try XCTUnwrap(failed.actions.first { $0.id == "checkout" })
+        _ = try await failingCore.invoke(actionID: failedAction.id, actionValue: failedAction.value, itemTitle: failed.title, host: failingHost)
+        let failedNotifications = await failingHost.notifications
         XCTAssertEqual(failedNotifications.last, "Checkout failed: error: Your local changes would be overwritten")
     }
 
     func testWorktreePromptDefaultsToSanitizedBranchAndRunsDevx() async throws {
-        XCTAssertEqual(GitHubProvider.sanitizedWorktreeName("feature/login"), "feature-login")
-        XCTAssertEqual(GitHubProvider.sanitizedWorktreeName("release/2.1 beta"), "release-2.1-beta")
-        XCTAssertEqual(GitHubProvider.sanitizedWorktreeName("///"), "worktree")
+        XCTAssertEqual(GitHubCore.sanitizedWorktreeName("feature/login"), "feature-login")
+        XCTAssertEqual(GitHubCore.sanitizedWorktreeName("release/2.1 beta"), "release-2.1-beta")
+        XCTAssertEqual(GitHubCore.sanitizedWorktreeName("///"), "worktree")
 
-        let runner = MockRunner(handler: fixtureHandler())
-        let bridge = MockBridge(promptResponses: [""])
-        let provider = await makeProvider(runner: runner, bridge: bridge)
+        let runner = MockBranchRunner(handler: branchFixtureHandler())
+        let host = MockBranchHost(promptResponses: [""])
+        let core = makeBranchCore(runner: runner)
 
-        let items = try await provider.search(SearchRequest(text: ""))
+        let items = await core.search(kind: .branches, query: "")
         let local = try XCTUnwrap(items.first { $0.id == "ghb:local:feature/x" })
         let action = try XCTUnwrap(local.actions.first { $0.id == "create-worktree" })
-        try await provider.activate(local, action: action)
+        _ = try await core.invoke(actionID: action.id, actionValue: action.value, itemTitle: local.title, host: host)
 
-        let prompts = await bridge.snapshotPrompts()
+        let prompts = await host.prompts
         XCTAssertEqual(prompts.count, 1)
-        XCTAssertEqual(prompts.first?.kind, .text)
+        XCTAssertEqual(prompts.first?.kind, "text")
         XCTAssertEqual(prompts.first?.title, "Worktree name for feature/x")
         XCTAssertEqual(prompts.first?.placeholder, "feature-x")
 
@@ -456,11 +488,11 @@ final class GitHubBranchesTests: XCTestCase {
         )
         XCTAssertTrue(worktreeCalls.first?.args.contains("--existing") == true)
         XCTAssertEqual(worktreeCalls.first?.cwd, "/tmp/repo")
-        let notifications = await bridge.snapshotNotifications()
+        let notifications = await host.notifications
         XCTAssertEqual(notifications, ["Worktree feature-x created"])
 
         // Worktree creation invalidates both the project list and branch listings.
-        _ = try await provider.search(SearchRequest(text: ""))
+        _ = await core.search(kind: .branches, query: "")
         let projectCalls = await runner.calls { $0.args.first == "/mock/devx" && $0.args.dropFirst().first == "project" }
         let branchCalls = await runner.calls { $0.args.first == "/mock/devx" && $0.args.dropFirst().first == "branches" }
         XCTAssertEqual(projectCalls.count, 2)
@@ -469,13 +501,13 @@ final class GitHubBranchesTests: XCTestCase {
 
     func testWorktreeCustomNameCancelInvalidAndFailure() async throws {
         // Custom name.
-        let runner = MockRunner(handler: fixtureHandler())
-        let bridge = MockBridge(promptResponses: ["my-wt"])
-        let provider = await makeProvider(runner: runner, bridge: bridge)
-        let items = try await provider.search(SearchRequest(text: ""))
+        let runner = MockBranchRunner(handler: branchFixtureHandler())
+        let host = MockBranchHost(promptResponses: ["my-wt"])
+        let core = makeBranchCore(runner: runner)
+        let items = await core.search(kind: .branches, query: "")
         let local = try XCTUnwrap(items.first { $0.id == "ghb:local:feature/x" })
         let action = try XCTUnwrap(local.actions.first { $0.id == "create-worktree" })
-        try await provider.activate(local, action: action)
+        _ = try await core.invoke(actionID: action.id, actionValue: action.value, itemTitle: local.title, host: host)
         var worktreeCalls = await runner.calls { $0.args.first == "/mock/devx" && $0.args.contains("worktree") }
         XCTAssertEqual(
             worktreeCalls.first?.args,
@@ -484,102 +516,96 @@ final class GitHubBranchesTests: XCTestCase {
         XCTAssertEqual(worktreeCalls.first?.args.last, "my-wt")
 
         // Cancelled prompt does nothing.
-        let cancelRunner = MockRunner(handler: fixtureHandler())
-        let cancelBridge = MockBridge(promptResponses: [nil])
-        let cancelProvider = await makeProvider(runner: cancelRunner, bridge: cancelBridge)
-        let cancelItems = try await cancelProvider.search(SearchRequest(text: ""))
+        let cancelRunner = MockBranchRunner(handler: branchFixtureHandler())
+        let cancelHost = MockBranchHost(promptResponses: [nil])
+        let cancelCore = makeBranchCore(runner: cancelRunner)
+        let cancelItems = await cancelCore.search(kind: .branches, query: "")
         let cancelLocal = try XCTUnwrap(cancelItems.first { $0.id == "ghb:local:feature/x" })
-        try await cancelProvider.activate(
-            cancelLocal,
-            action: try XCTUnwrap(cancelLocal.actions.first { $0.id == "create-worktree" })
-        )
+        let cancelAction = try XCTUnwrap(cancelLocal.actions.first { $0.id == "create-worktree" })
+        _ = try await cancelCore.invoke(actionID: cancelAction.id, actionValue: cancelAction.value, itemTitle: cancelLocal.title, host: cancelHost)
         let cancelCalls = await cancelRunner.calls { $0.args.contains("worktree") }
         XCTAssertTrue(cancelCalls.isEmpty)
 
         // Invalid name is rejected before devx runs.
-        let invalidRunner = MockRunner(handler: fixtureHandler())
-        let invalidBridge = MockBridge(promptResponses: ["bad/name"])
-        let invalidProvider = await makeProvider(runner: invalidRunner, bridge: invalidBridge)
-        let invalidItems = try await invalidProvider.search(SearchRequest(text: ""))
+        let invalidRunner = MockBranchRunner(handler: branchFixtureHandler())
+        let invalidHost = MockBranchHost(promptResponses: ["bad/name"])
+        let invalidCore = makeBranchCore(runner: invalidRunner)
+        let invalidItems = await invalidCore.search(kind: .branches, query: "")
         let invalidLocal = try XCTUnwrap(invalidItems.first { $0.id == "ghb:local:feature/x" })
-        try await invalidProvider.activate(
-            invalidLocal,
-            action: try XCTUnwrap(invalidLocal.actions.first { $0.id == "create-worktree" })
-        )
+        let invalidAction = try XCTUnwrap(invalidLocal.actions.first { $0.id == "create-worktree" })
+        _ = try await invalidCore.invoke(actionID: invalidAction.id, actionValue: invalidAction.value, itemTitle: invalidLocal.title, host: invalidHost)
         let invalidCalls = await invalidRunner.calls { $0.args.contains("worktree") }
         XCTAssertTrue(invalidCalls.isEmpty)
-        let invalidNotifications = await invalidBridge.snapshotNotifications()
+        let invalidNotifications = await invalidHost.notifications
         XCTAssertEqual(invalidNotifications.last, "Use a single worktree name without / or ..")
 
         // devx failure is reported, not swallowed.
-        let failRunner = MockRunner(handler: { args, _, _ in
-            if args.first == "/mock/devx", args.dropFirst().first == "project" { return okResult(projectList) }
-            if args.first == "/mock/devx", args.dropFirst().first == "branches" { return okResult(repoJSON) }
-            if args.first == "git" { return okResult("git@github.com:owner/repo.git\n") }
+        let failRunner = MockBranchRunner(handler: { args, _, _ in
+            if args.first == "/mock/devx", args.dropFirst().first == "project" { return branchOK(branchProjectList) }
+            if args.first == "/mock/devx", args.dropFirst().first == "branches" { return branchOK(repoBranchJSON) }
+            if args.first == "git" { return branchOK("git@github.com:owner/repo.git\n") }
             if args.first == "/mock/devx", args.contains("worktree") {
-                return failResult("Error: a project named 'x' is already registered\n")
+                return branchFail("Error: a project named 'x' is already registered\n")
             }
-            return failResult("unexpected \(args)")
+            return branchFail("unexpected \(args)")
         })
-        let failBridge = MockBridge(promptResponses: ["x"])
-        let failProvider = await makeProvider(runner: failRunner, bridge: failBridge)
-        let failItems = try await failProvider.search(SearchRequest(text: ""))
+        let failHost = MockBranchHost(promptResponses: ["x"])
+        let failCore = makeBranchCore(runner: failRunner)
+        let failItems = await failCore.search(kind: .branches, query: "")
         let failLocal = try XCTUnwrap(failItems.first { $0.id == "ghb:local:feature/x" })
-        try await failProvider.activate(
-            failLocal,
-            action: try XCTUnwrap(failLocal.actions.first { $0.id == "create-worktree" })
-        )
+        let failAction = try XCTUnwrap(failLocal.actions.first { $0.id == "create-worktree" })
+        _ = try await failCore.invoke(actionID: failAction.id, actionValue: failAction.value, itemTitle: failLocal.title, host: failHost)
         worktreeCalls = await failRunner.calls { $0.args.contains("worktree") }
         XCTAssertEqual(worktreeCalls.count, 1)
-        let failNotifications = await failBridge.snapshotNotifications()
+        let failNotifications = await failHost.notifications
         XCTAssertEqual(failNotifications.last, "Worktree failed: Error: a project named 'x' is already registered")
     }
 
     func testWorktreeRequiresRegisteredProject() async throws {
-        let runner = MockRunner(handler: fixtureHandler(projects: ""))
-        let bridge = MockBridge(promptResponses: ["my-wt"])
-        let provider = await makeProvider(runner: runner, bridge: bridge)
-        let items = try await provider.search(SearchRequest(text: ""))
+        let runner = MockBranchRunner(handler: branchFixtureHandler(projects: ""))
+        let host = MockBranchHost(promptResponses: ["my-wt"])
+        let core = makeBranchCore(runner: runner)
+        let items = await core.search(kind: .branches, query: "")
         let local = try XCTUnwrap(items.first { $0.id == "ghb:local:feature/x" })
         let action = try XCTUnwrap(local.actions.first { $0.id == "create-worktree" })
-        XCTAssertNil(action.value.object?["project"])
-        try await provider.activate(local, action: action)
+        XCTAssertNil(action.value?.objectValue?["project"])
+        _ = try await core.invoke(actionID: action.id, actionValue: action.value, itemTitle: local.title, host: host)
         let worktreeCalls = await runner.calls { $0.args.contains("worktree") }
         XCTAssertTrue(worktreeCalls.isEmpty)
-        let notifications = await bridge.snapshotNotifications()
+        let notifications = await host.notifications
         XCTAssertEqual(notifications.last, "Repository is not a registered devx project")
     }
 
     func testOpenOnGitHubURLAndMissingOrigin() async throws {
         XCTAssertEqual(
-            GitHubProvider.branchWebURL(slug: "owner/repo", branch: "feature/x"),
+            GitHubCore.branchWebURL(slug: "owner/repo", branch: "feature/x"),
             "https://github.com/owner/repo/tree/feature/x"
         )
         XCTAssertEqual(
-            GitHubProvider.branchWebURL(slug: "owner/repo", branch: "fix#1"),
+            GitHubCore.branchWebURL(slug: "owner/repo", branch: "fix#1"),
             "https://github.com/owner/repo/tree/fix%231"
         )
 
         // Missing origin still lists branches; the action reports the error.
-        let runner = MockRunner(handler: fixtureHandler(remoteURL: nil))
-        let bridge = MockBridge()
-        let provider = await makeProvider(runner: runner, bridge: bridge)
-        let items = try await provider.search(SearchRequest(text: ""))
+        let runner = MockBranchRunner(handler: branchFixtureHandler(remoteURL: nil))
+        let host = MockBranchHost()
+        let core = makeBranchCore(runner: runner)
+        let items = await core.search(kind: .branches, query: "")
         XCTAssertEqual(items.map(\.title), ["Fetch origin", "feature/x", "main", "main", "release"])
         let local = try XCTUnwrap(items.first { $0.id == "ghb:local:feature/x" })
         let open = try XCTUnwrap(local.actions.first { $0.id == "open-github" })
-        XCTAssertNil(open.value.object?["url"])
-        XCTAssertEqual(open.value.object?["error"], "No GitHub origin remote for this repository")
-        try await provider.activate(local, action: open)
-        let notifications = await bridge.snapshotNotifications()
+        XCTAssertNil(open.value?.objectValue?["url"])
+        XCTAssertEqual(open.value?.objectValue?["error"]?.stringValue, "No GitHub origin remote for this repository")
+        _ = try await core.invoke(actionID: open.id, actionValue: open.value, itemTitle: local.title, host: host)
+        let notifications = await host.notifications
         XCTAssertEqual(notifications, ["No GitHub origin remote for this repository"])
     }
 
     func testMissingDevxAndNonRepositoryErrors() async throws {
         // Missing devx: setup row with the install trouble, no commands run.
-        let missingRunner = MockRunner(handler: fixtureHandler())
-        let missingProvider = await makeProvider(runner: missingRunner, bridge: MockBridge(), devxPath: nil)
-        let missingItems = try await missingProvider.search(SearchRequest(text: ""))
+        let missingRunner = MockBranchRunner(handler: branchFixtureHandler())
+        let missingCore = makeBranchCore(runner: missingRunner, devxPath: nil)
+        let missingItems = await missingCore.search(kind: .branches, query: "")
         XCTAssertEqual(missingItems.count, 1)
         XCTAssertEqual(missingItems.first?.id, "ghb-missing")
         XCTAssertEqual(missingItems.first?.title, "devx not installed")
@@ -589,12 +615,12 @@ final class GitHubBranchesTests: XCTestCase {
         XCTAssertTrue(missingCalls.isEmpty)
 
         // Not inside a git repository: listed project names are offered.
-        let noRepoRunner = MockRunner(handler: fixtureHandler(
+        let noRepoRunner = MockBranchRunner(handler: branchFixtureHandler(
             branchesStatus: 1,
             branchesStderr: "Error: . is not inside a Git repository\n"
         ))
-        let noRepoProvider = await makeProvider(runner: noRepoRunner, bridge: MockBridge())
-        let noRepoItems = try await noRepoProvider.search(SearchRequest(text: ""))
+        let noRepoCore = makeBranchCore(runner: noRepoRunner)
+        let noRepoItems = await noRepoCore.search(kind: .branches, query: "")
         XCTAssertEqual(noRepoItems.count, 1)
         XCTAssertEqual(noRepoItems.first?.id, "ghb-no-repo")
         XCTAssertEqual(noRepoItems.first?.title, "Not inside a Git repository")
@@ -602,59 +628,59 @@ final class GitHubBranchesTests: XCTestCase {
         XCTAssertTrue(noRepoItems.first?.subtitle?.contains("repo, api") == true)
 
         // No registered projects: instruction only.
-        let emptyProjectsRunner = MockRunner(handler: fixtureHandler(
+        let emptyProjectsRunner = MockBranchRunner(handler: branchFixtureHandler(
             projects: "",
             branchesStatus: 1,
             branchesStderr: "Error: /tmp is not inside a Git repository\n"
         ))
-        let emptyProjectsProvider = await makeProvider(runner: emptyProjectsRunner, bridge: MockBridge())
-        let emptyItems = try await emptyProjectsProvider.search(SearchRequest(text: ""))
+        let emptyProjectsCore = makeBranchCore(runner: emptyProjectsRunner)
+        let emptyItems = await emptyProjectsCore.search(kind: .branches, query: "")
         XCTAssertTrue(emptyItems.first?.subtitle?.contains("Run /ghb inside a Git repository") == true)
     }
 
     func testMalformedOutputOldDevxAndRunnerFailureBecomeInfoRows() async throws {
         // Malformed JSON.
-        let malformedRunner = MockRunner(handler: { args, _, _ in
-            if args.first == "/mock/devx", args.dropFirst().first == "project" { return okResult("") }
-            if args.first == "/mock/devx", args.dropFirst().first == "branches" { return okResult("{\"repository\":\"/tmp/repo\"}") }
-            return failResult("unexpected \(args)")
+        let malformedRunner = MockBranchRunner(handler: { args, _, _ in
+            if args.first == "/mock/devx", args.dropFirst().first == "project" { return branchOK("") }
+            if args.first == "/mock/devx", args.dropFirst().first == "branches" { return branchOK("{\"repository\":\"/tmp/repo\"}") }
+            return branchFail("unexpected \(args)")
         })
-        let malformedProvider = await makeProvider(runner: malformedRunner, bridge: MockBridge())
-        let malformed = try await malformedProvider.search(SearchRequest(text: ""))
+        let malformedCore = makeBranchCore(runner: malformedRunner)
+        let malformed = await malformedCore.search(kind: .branches, query: "")
         XCTAssertEqual(malformed.count, 1)
         XCTAssertEqual(malformed.first?.id, "ghb-error")
         XCTAssertEqual(malformed.first?.subtitle, "Unexpected devx output")
 
         // Installed devx predates the branches subcommand.
-        let oldRunner = MockRunner(handler: fixtureHandler(
+        let oldRunner = MockBranchRunner(handler: branchFixtureHandler(
             branchesStatus: 2,
             branchesStderr: "error: unrecognized subcommand 'branches'\n"
         ))
-        let oldProvider = await makeProvider(runner: oldRunner, bridge: MockBridge())
-        let old = try await oldProvider.search(SearchRequest(text: ""))
+        let oldCore = makeBranchCore(runner: oldRunner)
+        let old = await oldCore.search(kind: .branches, query: "")
         XCTAssertEqual(old.count, 1)
         XCTAssertEqual(old.first?.title, "Update devx for branch listing")
 
         // Runner throws (e.g. spawn failed).
-        let throwingRunner = MockRunner(handler: { _, _, _ in
+        let throwingRunner = MockBranchRunner(handler: { _, _, _ in
             throw ProviderError.failed("spawn exploded")
         })
-        let throwingProvider = await makeProvider(runner: throwingRunner, bridge: MockBridge())
-        let thrown = try await throwingProvider.search(SearchRequest(text: ""))
+        let throwingCore = makeBranchCore(runner: throwingRunner)
+        let thrown = await throwingCore.search(kind: .branches, query: "")
         XCTAssertEqual(thrown.count, 1)
         XCTAssertEqual(thrown.first?.id, "ghb-error")
         XCTAssertTrue(thrown.first?.subtitle?.contains("spawn exploded") == true)
 
         // Explicit unknown project keeps devx's message.
-        let unknownRunner = MockRunner(handler: { args, _, _ in
-            if args.first == "/mock/devx", args.dropFirst().first == "project" { return okResult("api\t/tmp/api\tapi\n") }
+        let unknownRunner = MockBranchRunner(handler: { args, _, _ in
+            if args.first == "/mock/devx", args.dropFirst().first == "project" { return branchOK("api\t/tmp/api\tapi\n") }
             if args.first == "/mock/devx", args.dropFirst().first == "branches" {
-                return failResult("Error: no project named 'nope' is registered\n")
+                return branchFail("Error: no project named 'nope' is registered\n")
             }
-            return failResult("unexpected \(args)")
+            return branchFail("unexpected \(args)")
         })
-        let unknownProvider = await makeProvider(runner: unknownRunner, bridge: MockBridge())
-        let unknown = try await unknownProvider.search(SearchRequest(text: "nope"))
+        let unknownCore = makeBranchCore(runner: unknownRunner)
+        let unknown = await unknownCore.search(kind: .branches, query: "nope")
         XCTAssertEqual(unknown.first?.title, "No matching devx project")
         XCTAssertTrue(unknown.first?.subtitle?.contains("no project named 'nope'") == true)
     }

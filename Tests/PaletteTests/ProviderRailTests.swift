@@ -88,6 +88,25 @@ final class ProviderRailTests: XCTestCase {
         XCTAssertEqual(entries.dropFirst(2).map(\.id), ["group:early", "group:late"])
     }
 
+    func testFilesPluginsAreSeparateUngroupedRows() {
+        let entries = ProviderRail.entries(for: [
+            descriptor("apps", trigger: nil, icon: "symbol:app"),
+            descriptor("neo", trigger: "edit", shortName: "Editor", icon: "symbol:pencil"),
+            descriptor("neof", trigger: "editf", shortName: "Editor Folders"),
+        ])
+        XCTAssertEqual(entries.map(\.id), ["everything", "apps", "neo", "neof"])
+        XCTAssertEqual(entries[2].title, "Editor")
+        XCTAssertEqual(entries[2].trigger, "edit")
+        XCTAssertEqual(entries[2].icon, "symbol:pencil")
+        XCTAssertEqual(entries[3].title, "Editor Folders")
+        XCTAssertEqual(entries[3].trigger, "editf")
+        XCTAssertNil(entries[3].icon)
+        XCTAssertFalse(entries[2].isGroup)
+        XCTAssertFalse(entries[3].isGroup)
+        XCTAssertEqual(ProviderRail.railID(for: "neo", in: entries), "neo")
+        XCTAssertEqual(ProviderRail.railID(for: "neof", in: entries), "neof")
+    }
+
     func testTriggerlessGroupMembersDoNotBecomeRows() {
         let entries = ProviderRail.entries(for: [
             descriptor("apps", trigger: nil),

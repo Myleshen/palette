@@ -1,0 +1,16 @@
+id = "sh.1password"
+name = "1Password"
+version = "1.0.0"
+protocol = 1
+entry = ["./main.py"]
+capabilities = ["passwords"]
+permissions = ["clipboard", "notify", "secret.api_token"]
+priority = 30
+group_order = 30
+
+[[triggers]]
+trigger = "pw"
+capability = "passwords"
+label = "1Password"
+short_name = "1Password"
+icon = "key.fill"

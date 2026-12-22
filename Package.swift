@@ -6,6 +6,16 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [
         .executable(name: "Palette", targets: ["PaletteApp"]),
+        // SwiftPM output paths are case-insensitive on default macOS volumes, so
+        // a product literally named `palette` collides with `Palette` (shared
+        // build intermediates and binary path). Ship/alias as `palette` later.
+        .executable(name: "PaletteCLI", targets: ["PaletteCLI"]),
+        .executable(name: "BitwardenPlugin", targets: ["BitwardenPlugin"]),
+        .executable(name: "SnippetsPlugin", targets: ["SnippetsPlugin"]),
+        .executable(name: "ThemePlugin", targets: ["ThemePlugin"]),
+        .executable(name: "GitHubPlugin", targets: ["GitHubPlugin"]),
+        .executable(name: "FilesPlugin", targets: ["FilesPlugin"]),
+        .executable(name: "CapturePlugin", targets: ["CapturePlugin"]),
     ],
     dependencies: [
         .package(url: "https://github.com/LebJe/TOMLKit.git", from: "0.5.0"),
@@ -21,17 +31,79 @@ let package = Package(
             ]
         ),
         .target(
+            name: "PalettePathEngine",
+            dependencies: ["PaletteCore"]
+        ),
+        .target(
             name: "PalettePlatform",
             dependencies: [
-                "PaletteCore",
+                "PaletteCore", "PalettePathEngine",
                 .product(name: "TOMLKit", package: "TOMLKit"),
             ],
             linkerSettings: [.linkedLibrary("sqlite3")]
         ),
         .target(
+            name: "PalettePluginSDK",
+            dependencies: ["PaletteCore"]
+        ),
+        .target(
+            name: "BitwardenPluginCore",
+            dependencies: ["PaletteCore", "PalettePluginSDK"]
+        ),
+        .executableTarget(
+            name: "BitwardenPlugin",
+            dependencies: ["PaletteCore", "PalettePluginSDK", "BitwardenPluginCore"]
+        ),
+        .target(
+            name: "SnippetsPluginCore",
+            dependencies: [
+                "PaletteCore", "PalettePluginSDK",
+                .product(name: "TOMLKit", package: "TOMLKit"),
+            ]
+        ),
+        .executableTarget(
+            name: "SnippetsPlugin",
+            dependencies: ["PaletteCore", "PalettePluginSDK", "SnippetsPluginCore"]
+        ),
+        .target(
+            name: "ThemePluginCore",
+            dependencies: ["PaletteCore", "PalettePluginSDK"]
+        ),
+        .executableTarget(
+            name: "ThemePlugin",
+            dependencies: ["PaletteCore", "PalettePluginSDK", "ThemePluginCore"]
+        ),
+        .target(
+            name: "GitHubPluginCore",
+            dependencies: [
+                "PaletteCore", "PalettePluginSDK",
+                .product(name: "TOMLKit", package: "TOMLKit"),
+            ]
+        ),
+        .executableTarget(
+            name: "GitHubPlugin",
+            dependencies: ["PaletteCore", "PalettePluginSDK", "GitHubPluginCore"]
+        ),
+        .target(
+            name: "FilesPluginCore",
+            dependencies: ["PaletteCore", "PalettePathEngine", "PalettePluginSDK"]
+        ),
+        .executableTarget(
+            name: "FilesPlugin",
+            dependencies: ["PaletteCore", "PalettePluginSDK", "FilesPluginCore"]
+        ),
+        .target(
+            name: "CapturePluginCore",
+            dependencies: ["PaletteCore", "PalettePluginSDK"]
+        ),
+        .executableTarget(
+            name: "CapturePlugin",
+            dependencies: ["PaletteCore", "PalettePluginSDK", "CapturePluginCore"]
+        ),
+        .target(
             name: "PaletteProviders",
             dependencies: [
-                "PaletteCore", "PalettePlatform",
+                "PaletteCore", "PalettePlatform", "PalettePathEngine",
                 .product(name: "TOMLKit", package: "TOMLKit"),
             ]
         ),
@@ -40,7 +112,8 @@ let package = Package(
             dependencies: [
                 "PaletteCore", "PalettePlatform", "PaletteProviders",
                 .product(name: "TOMLKit", package: "TOMLKit"),
-            ]
+            ],
+            linkerSettings: [.linkedLibrary("sqlite3")]
         ),
         // Rewrites Resources/Themes/*.toml with the same contrast repair the
         // app applies at load time. Not shipped inside the app bundle.
@@ -61,10 +134,18 @@ let package = Package(
             // framework is linked explicitly.
             linkerSettings: [.linkedFramework("AVKit")]
         ),
+        // Headless CLI; must not link AppKit or the provider/runtime stacks.
+        .executableTarget(
+            name: "PaletteCLI",
+            dependencies: ["PaletteCore"]
+        ),
         .testTarget(
             name: "PaletteTests",
             dependencies: [
                 "PaletteApp", "PaletteCore", "PalettePlatform", "PaletteProviders", "PaletteRuntime",
+                "PalettePluginSDK", "BitwardenPluginCore",
+                "SnippetsPluginCore", "ThemePluginCore", "GitHubPluginCore",
+                "FilesPluginCore", "CapturePluginCore", "PalettePathEngine",
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
             ]
         ),

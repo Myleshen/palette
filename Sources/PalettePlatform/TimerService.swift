@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import UserNotifications
+import PaletteCore
 
 public struct TimerSnapshot: Sendable {
     public var isRunning: Bool

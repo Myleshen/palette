@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import PaletteCore
+import PalettePathEngine
 
 public enum CaptureMode: String, Sendable {
     case screen

@@ -1,6 +1,17 @@
 import Foundation
 import PaletteCore
 
+public struct RegistryPartialUpdate: Sendable {
+    public var providerID: String
+    /// Accumulated rows for this provider so far.
+    public var items: [PaletteItem]
+
+    public init(providerID: String, items: [PaletteItem]) {
+        self.providerID = providerID
+        self.items = items
+    }
+}
+
 public struct RegistrySearchResult: Sendable {
     public var items: [PaletteItem]
     public var diagnostics: [Diagnostic]
@@ -142,6 +153,7 @@ public final class ProviderRegistry: @unchecked Sendable {
 
     private let byID: [String: any PaletteProvider]
     private let globalProviders: [any PaletteProvider]
+    private let genericBindings: [String: CapabilityResolution]
     private let globalDeadline: Duration
     private let boundDeadline: Duration
     private let prewarmLock = NSLock()
@@ -158,16 +170,41 @@ public final class ProviderRegistry: @unchecked Sendable {
         globalDeadline: Duration = .milliseconds(300),
         // A trigger is an explicit request that may shell out; ten seconds
         // still bounds a stuck provider without cutting off a real network call.
-        boundDeadline: Duration = .seconds(10)
+        boundDeadline: Duration = .seconds(10),
+        prefer: [String: String] = [:],
+        capabilitySelection: [String: String] = [:],
+        disabledPlugins: [String] = [],
+        pluginStatuses: [String: String] = [:]
     ) {
         var diagnostics = initialDiagnostics
         self.globalDeadline = globalDeadline
         self.boundDeadline = boundDeadline
         let disabledIDs = Set(disabled.map { $0.lowercased() })
+        let disabledPluginIDs = Set(disabledPlugins.map { $0.lowercased() })
+        var pluginProblems: [String: String] = [:]
+        for id in disabledPluginIDs where !id.isEmpty {
+            pluginProblems[id] = "disabled"
+        }
+        for (id, label) in pluginStatuses {
+            let key = id.lowercased()
+            let lowered = label.lowercased()
+            if lowered == "disabled" {
+                pluginProblems[key] = "disabled"
+            } else if lowered.hasPrefix("invalid") || lowered.hasPrefix("incompatible") {
+                pluginProblems[key] = label
+            }
+        }
+        let inputPluginDescriptors = providers.map(\.descriptor).filter { !$0.capabilities.isEmpty }
+
         var byID: [String: any PaletteProvider] = [:]
         for provider in providers {
             let id = provider.descriptor.id
-            if disabledIDs.contains(id.lowercased()), id != "apps" { continue }
+            let key = id.lowercased()
+            if disabledIDs.contains(key), id != "apps" { continue }
+            if !provider.descriptor.capabilities.isEmpty,
+               disabledPluginIDs.contains(key) || pluginProblems[key] != nil {
+                continue
+            }
             if byID[id] != nil {
                 diagnostics.append(Diagnostic(.warning, "Duplicate provider id '\(id)'; the later provider was ignored.", source: "providers"))
                 continue
@@ -187,19 +224,130 @@ public final class ProviderRegistry: @unchecked Sendable {
         }
         self.byID = byID
 
-        var triggers = self.providers.compactMap { provider -> TriggerEntry? in
-            guard let trigger = provider.descriptor.trigger else { return nil }
-            return TriggerEntry(trigger: trigger, providerID: provider.descriptor.id, priority: provider.descriptor.priority)
+        let byProviderID = Dictionary(uniqueKeysWithValues: self.providers.map { ($0.descriptor.id, $0) })
+        let nativeProviders = self.providers.filter { $0.descriptor.capabilities.isEmpty }
+        let eligiblePluginDescriptors = inputPluginDescriptors.filter {
+            let key = $0.id.lowercased()
+            return !disabledPluginIDs.contains(key) && pluginProblems[key] == nil
         }
-        var seen: [String: String] = [:]
-        for entry in triggers.sorted(by: { $0.providerID < $1.providerID }) {
-            let key = entry.trigger.lowercased()
-            if let existing = seen[key] {
-                diagnostics.append(Diagnostic(.warning, "Providers '\(existing)' and '\(entry.providerID)' both use trigger '\(entry.trigger)'; '\(existing)' wins.", source: "providers"))
-            } else {
-                seen[key] = entry.providerID
+        let knownPluginIDs = Set(inputPluginDescriptors.map { $0.id.lowercased() }).union(pluginProblems.keys)
+
+        var entriesByTrigger: [String: [TriggerEntry]] = [:]
+        for provider in self.providers {
+            for trigger in provider.descriptor.allTriggers {
+                entriesByTrigger[trigger.lowercased(), default: []].append(TriggerEntry(
+                    trigger: trigger,
+                    providerID: provider.descriptor.id,
+                    priority: provider.descriptor.priority
+                ))
             }
         }
+        let genericTriggerKeys = Set(CapabilityTriggers.generic.values.map { $0.lowercased() })
+        var triggerByKey: [String: TriggerEntry] = [:]
+        for key in entriesByTrigger.keys.sorted() {
+            let entries = entriesByTrigger[key] ?? []
+            let winner: TriggerEntry
+            if entries.count == 1 {
+                winner = entries[0]
+            } else {
+                let candidates = entries.map { entry in
+                    let descriptor = byProviderID[entry.providerID]?.descriptor
+                    return CapabilityCandidate(
+                        id: entry.providerID,
+                        priority: entry.priority,
+                        capabilities: descriptor?.capabilities ?? []
+                    )
+                }
+                let ranked = CapabilitySelector.ranked(candidates, trigger: key, prefer: prefer)
+                let winnerID = ranked.first?.id ?? entries[0].providerID
+                winner = entries.first(where: { $0.providerID == winnerID }) ?? entries[0]
+            }
+            triggerByKey[key] = winner
+            if !genericTriggerKeys.contains(key) {
+                for loser in entries where loser.providerID != winner.providerID {
+                    diagnostics.append(Diagnostic(
+                        .warning,
+                        "Providers '\(loser.providerID)' and '\(winner.providerID)' both use trigger '\(loser.trigger)'; '\(winner.providerID)' wins.",
+                        source: "providers"
+                    ))
+                }
+            }
+        }
+
+        func nativeProviderID(for trigger: String) -> String? {
+            let key = trigger.lowercased()
+            let matching = nativeProviders.filter { provider in
+                provider.descriptor.allTriggers.contains { $0.lowercased() == key }
+                    || provider.descriptor.id.lowercased() == key
+            }
+            guard !matching.isEmpty else { return nil }
+            let candidates = matching.map {
+                CapabilityCandidate(id: $0.descriptor.id, priority: $0.descriptor.priority, capabilities: [])
+            }
+            return CapabilitySelector.ranked(candidates, trigger: key, prefer: prefer).first?.id
+        }
+
+        var genericBindings: [String: CapabilityResolution] = [:]
+        let pluginCandidates = eligiblePluginDescriptors.map {
+            CapabilityCandidate(id: $0.id, priority: $0.priority, capabilities: $0.capabilities)
+        }
+        for capability in CapabilityTriggers.order {
+            guard let genericTrigger = CapabilityTriggers.trigger(for: capability) else { continue }
+            let key = genericTrigger.lowercased()
+            let explicitSelection = capabilitySelection.first {
+                $0.key.lowercased() == capability.lowercased()
+            }?.value
+            let nativeID = nativeProviderID(for: genericTrigger)
+            let resolution = CapabilitySelector.resolve(
+                capability: capability,
+                trigger: genericTrigger,
+                candidates: pluginCandidates,
+                explicitSelection: explicitSelection,
+                prefer: prefer,
+                knownPluginIDs: knownPluginIDs,
+                pluginProblems: pluginProblems,
+                nativeProviderID: nativeID
+            )
+            if let effective = resolution.effectiveProviderID, let provider = byID[effective] {
+                triggerByKey[key] = TriggerEntry(
+                    trigger: genericTrigger,
+                    providerID: effective,
+                    priority: provider.descriptor.priority
+                )
+                genericBindings[key] = resolution
+                let claimants = (entriesByTrigger[key] ?? []).map(\.providerID)
+                for loserID in claimants where loserID != effective {
+                    diagnostics.append(Diagnostic(
+                        .warning,
+                        "Providers '\(loserID)' and '\(effective)' both use trigger '\(genericTrigger)'; '\(effective)' wins.",
+                        source: "providers"
+                    ))
+                }
+                if let nativeID, nativeID != effective, !claimants.contains(nativeID) {
+                    diagnostics.append(Diagnostic(
+                        .warning,
+                        "Providers '\(nativeID)' and '\(effective)' both use trigger '\(genericTrigger)'; '\(effective)' wins.",
+                        source: "providers"
+                    ))
+                }
+                if let notice = resolution.notice {
+                    diagnostics.append(Diagnostic(.warning, notice, source: "providers"))
+                }
+            } else if triggerByKey[key] != nil {
+                // A plugin-specific trigger already owns this word; keep it
+                // working instead of replacing it with a placeholder.
+            } else {
+                let placeholderID = "capability:\(capability)"
+                triggerByKey[key] = TriggerEntry(trigger: genericTrigger, providerID: placeholderID, priority: 0)
+                genericBindings[key] = resolution
+            }
+        }
+        self.genericBindings = genericBindings
+
+        var triggers = Array(triggerByKey.values)
+        var seen: [String: String] = Dictionary(
+            uniqueKeysWithValues: triggerByKey.map { ($0.key, $0.value.providerID) }
+        )
 
         for providerID in aliases.keys.sorted() {
             guard let provider = byID[providerID] else {
@@ -241,13 +389,27 @@ public final class ProviderRegistry: @unchecked Sendable {
         Set(globalProviders.map { $0.descriptor.id })
     }
 
-    public func search(raw: String, selectedIDs: Set<String> = []) async -> RegistrySearchResult {
+    public func search(
+        raw: String,
+        selectedIDs: Set<String> = [],
+        onPartial: (@Sendable (RegistryPartialUpdate) -> Void)? = nil
+    ) async -> RegistrySearchResult {
         let parsed = parser.parse(raw)
         var diagnostics: [Diagnostic] = []
 
         switch parsed.scope {
         case .provider(let id):
-            return await searchProvider(id, text: parsed.text, parsed: parsed, selectedIDs: selectedIDs)
+            if let trigger = parsed.trigger?.lowercased(),
+               let resolution = genericBindings[trigger] {
+                return await searchCapability(
+                    resolution,
+                    text: parsed.text,
+                    parsed: parsed,
+                    selectedIDs: selectedIDs,
+                    onPartial: onPartial
+                )
+            }
+            return await searchProvider(id, text: parsed.text, parsed: parsed, selectedIDs: selectedIDs, onPartial: onPartial)
 
         case .global:
             let providers = globalProviders
@@ -260,21 +422,43 @@ public final class ProviderRegistry: @unchecked Sendable {
             let collected = await withTaskGroup(of: (Int, [PaletteItem], Diagnostic?, Bool).self) { group in
                 for (index, provider) in providers.enumerated() {
                     group.addTask {
+                        let latest = PartialRowsBox()
                         let outcome = await ProviderDeadline.race(timeout: deadline) {
+                            let forward: @Sendable ([PaletteItem]) -> Void = { snapshot in
+                                let limited = Array(snapshot.prefix(providerLimit))
+                                latest.set(limited)
+                                onPartial?(RegistryPartialUpdate(providerID: provider.descriptor.id, items: limited))
+                            }
                             do {
-                                let items = try await provider.search(SearchRequest(text: parsed.text, limit: providerLimit, isBound: false))
+                                let items: [PaletteItem]
+                                if let streaming = provider as? any StreamingPaletteProvider {
+                                    items = try await streaming.searchStream(
+                                        SearchRequest(text: parsed.text, limit: providerLimit, isBound: false),
+                                        onPartial: forward
+                                    )
+                                } else {
+                                    items = try await provider.search(SearchRequest(text: parsed.text, limit: providerLimit, isBound: false))
+                                }
                                 return (Array(items.prefix(providerLimit)), Diagnostic?.none)
                             } catch is CancellationError {
                                 return ([], Diagnostic?.none)
                             } catch ProviderError.cancelled {
                                 return ([], Diagnostic?.none)
+                            } catch ProviderError.partial(let items, let message) {
+                                let diagnostic = Diagnostic(
+                                    .warning,
+                                    "\(provider.descriptor.name): \(message)",
+                                    source: provider.descriptor.id
+                                )
+                                return (Array(items.prefix(providerLimit)), diagnostic)
                             } catch {
+                                let kept = latest.get()
                                 let diagnostic = Diagnostic(
                                     .warning,
                                     "\(provider.descriptor.name): \(error.localizedDescription)",
                                     source: provider.descriptor.id
                                 )
-                                return ([], Diagnostic?.some(diagnostic))
+                                return (kept, diagnostic)
                             }
                         }
                         switch outcome {
@@ -310,10 +494,11 @@ public final class ProviderRegistry: @unchecked Sendable {
     public func search(
         providerID id: String,
         text: String,
-        selectedIDs: Set<String> = []
+        selectedIDs: Set<String> = [],
+        onPartial: (@Sendable (RegistryPartialUpdate) -> Void)? = nil
     ) async -> RegistrySearchResult {
         let parsed = ParsedQuery(raw: text, scope: .provider(id), text: text)
-        return await searchProvider(id, text: text, parsed: parsed, selectedIDs: selectedIDs)
+        return await searchProvider(id, text: text, parsed: parsed, selectedIDs: selectedIDs, onPartial: onPartial)
     }
 
     private struct BoundOutcome: Sendable {
@@ -321,11 +506,112 @@ public final class ProviderRegistry: @unchecked Sendable {
         var diagnostic: Diagnostic?
     }
 
+    private func searchCapability(
+        _ resolution: CapabilityResolution,
+        text: String,
+        parsed: ParsedQuery,
+        selectedIDs: Set<String>,
+        onPartial: (@Sendable (RegistryPartialUpdate) -> Void)?
+    ) async -> RegistrySearchResult {
+        let capability = resolution.capability
+        let trigger = resolution.trigger
+        guard let effectiveID = resolution.effectiveProviderID, byID[effectiveID] != nil else {
+            let row = placeholderRow(resolution)
+            let detail: String
+            if let explicit = resolution.explicitSelection, let reason = resolution.unavailableReason {
+                detail = "Selected plugin '\(explicit)' \(reason)."
+            } else {
+                detail = "No plugin declares '\(capability)'."
+            }
+            let message = "No \(capability) implementation for \(parser.prefix)\(trigger): \(detail) Install a plugin for '\(capability)' or choose one in Settings → Plugins."
+            return RegistrySearchResult(
+                items: [row],
+                diagnostics: [Diagnostic(.warning, message, source: "providers")],
+                parsed: parsed
+            )
+        }
+
+        let noticeItem: PaletteItem?
+        if let notice = resolution.notice {
+            noticeItem = noticeRow(notice, resolution: resolution, providerID: effectiveID)
+        } else {
+            noticeItem = nil
+        }
+        let wrappedPartial: (@Sendable (RegistryPartialUpdate) -> Void)?
+        if let noticeItem, let onPartial {
+            wrappedPartial = { update in
+                onPartial(RegistryPartialUpdate(
+                    providerID: update.providerID,
+                    items: [noticeItem] + update.items
+                ))
+            }
+        } else {
+            wrappedPartial = onPartial
+        }
+        var result = await searchProvider(
+            effectiveID,
+            text: text,
+            parsed: parsed,
+            selectedIDs: selectedIDs,
+            onPartial: wrappedPartial,
+            capability: resolution.effectivePluginID == nil ? nil : capability
+        )
+        if let noticeItem {
+            result.items.insert(noticeItem, at: 0)
+            if let notice = resolution.notice {
+                result.diagnostics.insert(Diagnostic(.warning, notice, source: "providers"), at: 0)
+            }
+        }
+        return result
+    }
+
+    private func placeholderRow(_ resolution: CapabilityResolution) -> PaletteItem {
+        let capability = resolution.capability
+        let trigger = resolution.trigger
+        let title: String
+        if let explicit = resolution.explicitSelection, let reason = resolution.unavailableReason {
+            title = "No \(capability) implementation — \(explicit) \(reason)"
+        } else {
+            title = "No \(capability) implementation installed"
+        }
+        let detail = "Install a plugin for \(capability), or choose one in Settings → Plugins. \(parser.prefix)\(trigger) stays reserved for this capability."
+        return PaletteItem(
+            id: "missing:\(capability)",
+            title: title,
+            subtitle: detail,
+            icon: .symbol("puzzlepiece.extension"),
+            badge: capability.uppercased(),
+            score: 10_000,
+            trouble: ItemTrouble(title: title, detail: detail, settingsAnchor: "plugins-list"),
+            providerID: "capability:\(capability)"
+        )
+    }
+
+    private func noticeRow(
+        _ notice: String,
+        resolution: CapabilityResolution,
+        providerID: String
+    ) -> PaletteItem {
+        let detail = "Open Settings → Plugins to choose a \(resolution.capability) implementation."
+        return PaletteItem(
+            id: "capability-notice:\(resolution.capability)",
+            title: notice,
+            subtitle: detail,
+            icon: .symbol("exclamationmark.triangle"),
+            badge: resolution.capability.uppercased(),
+            score: 10_000,
+            trouble: ItemTrouble(title: notice, detail: detail, settingsAnchor: "plugins-list"),
+            providerID: providerID
+        )
+    }
+
     private func searchProvider(
         _ id: String,
         text: String,
         parsed: ParsedQuery,
-        selectedIDs: Set<String> = []
+        selectedIDs: Set<String> = [],
+        onPartial: (@Sendable (RegistryPartialUpdate) -> Void)? = nil,
+        capability: String? = nil
     ) async -> RegistrySearchResult {
         guard let provider = byID[id] else {
             return RegistrySearchResult(
@@ -335,22 +621,48 @@ public final class ProviderRegistry: @unchecked Sendable {
             )
         }
         let outcome = await ProviderDeadline.race(timeout: boundDeadline) { [self] in
+            let latest = PartialRowsBox()
+            let forward: @Sendable ([PaletteItem]) -> Void = { snapshot in
+                let limited = Array(snapshot.prefix(5000))
+                latest.set(limited)
+                onPartial?(RegistryPartialUpdate(providerID: provider.descriptor.id, items: limited))
+            }
+            let request = SearchRequest(
+                text: text,
+                limit: 5000,
+                isBound: true,
+                selectedIDs: selectedIDs,
+                trigger: parsed.trigger,
+                capability: capability,
+                prefix: parser.prefix
+            )
             do {
-                let items = try await provider.search(
-                    SearchRequest(text: text, limit: 5000, isBound: true, selectedIDs: selectedIDs)
-                )
+                let items: [PaletteItem]
+                if let streaming = provider as? any StreamingPaletteProvider {
+                    items = try await streaming.searchStream(request, onPartial: forward)
+                } else {
+                    items = try await provider.search(request)
+                }
                 return BoundOutcome(items: Array(items.prefix(5000)), diagnostic: nil)
             } catch is CancellationError {
                 return BoundOutcome(items: [], diagnostic: nil)
             } catch ProviderError.cancelled {
                 return BoundOutcome(items: [], diagnostic: nil)
+            } catch ProviderError.partial(let items, let message) {
+                let diagnostic = Diagnostic(
+                    .warning,
+                    "\(provider.descriptor.name): \(message)",
+                    source: provider.descriptor.id
+                )
+                return BoundOutcome(items: Array(items.prefix(5000)), diagnostic: diagnostic)
             } catch {
+                let kept = latest.get()
                 let diagnostic = Diagnostic(
                     .warning,
                     message(for: error, provider: provider.descriptor.name),
                     source: provider.descriptor.id
                 )
-                return BoundOutcome(items: [], diagnostic: diagnostic)
+                return BoundOutcome(items: Array(kept.prefix(5000)), diagnostic: diagnostic)
             }
         }
         switch outcome {
@@ -382,8 +694,8 @@ public final class ProviderRegistry: @unchecked Sendable {
 
     public func shutdown() async {
         for provider in providers {
-            if let external = provider as? ExternalProvider {
-                await external.shutdown()
+            if let shutdownable = provider as? any ShutdownableProvider {
+                await shutdownable.shutdown()
             }
         }
     }
@@ -415,5 +727,24 @@ public final class ProviderRegistry: @unchecked Sendable {
             }
         }
         return "\(provider): \(error.localizedDescription)"
+    }
+}
+
+
+/// Thread-safe holder for the latest partial rows of one provider.
+private final class PartialRowsBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var rows: [PaletteItem] = []
+
+    func set(_ items: [PaletteItem]) {
+        lock.lock()
+        rows = items
+        lock.unlock()
+    }
+
+    func get() -> [PaletteItem] {
+        lock.lock()
+        defer { lock.unlock() }
+        return rows
     }
 }

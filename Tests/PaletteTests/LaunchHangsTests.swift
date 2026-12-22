@@ -137,7 +137,7 @@ final class LaunchHangsTests: XCTestCase {
         XCTAssertFalse(launch.contains("registerLoginItemOnFirstLaunch"))
 
         let promptsStart = try XCTUnwrap(source.range(of: "// MARK: - First-run prompts"))
-        let promptsEnd = try XCTUnwrap(source.range(of: "private func seedUserProviders"))
+        let promptsEnd = try XCTUnwrap(source.range(of: "private func retireLegacySeededNeofProvider"))
         let prompts = source[promptsStart.lowerBound..<promptsEnd.lowerBound]
         XCTAssertFalse(prompts.contains("runModal"), "first-run prompts must attach as sheets, not runModal")
         XCTAssertTrue(prompts.contains("beginSheetModal(for:"))

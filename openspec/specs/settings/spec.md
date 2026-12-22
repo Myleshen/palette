@@ -9,11 +9,11 @@ the config file's persistence and safety rules.
 
 ### Requirement: Pane structure
 
-Settings SHALL have twenty-two panes in five sidebar groups: Basics (General,
-Launcher, Appearance, Shortcuts), Features (Search, Ask, Linkwarden, Embedded
-Terminal, Bookmarks, Cheatsheets, Web Apps, Screenshots, After a capture,
-Recordings, Captures, Scheduled scripts), Theming, Advanced (Provider Files,
-Config Files, Diagnostics) and System (About, Providers).
+Settings SHALL have twenty-three panes in five sidebar groups: Basics
+(General, Launcher, Appearance, Shortcuts), Features (Search, Ask, Linkwarden,
+Embedded Terminal, Bookmarks, Cheatsheets, Web Apps, Screenshots, After a
+capture, Recordings, Captures, Scheduled scripts), Theming, Advanced (Provider
+Files, Config Files, Diagnostics) and System (About, Providers, Plugins).
 
 #### Scenario: Opening Settings
 
@@ -141,15 +141,17 @@ state so no save overwrites it.
 
 ### Requirement: First run
 
-On first run Palette SHALL write a commented `config.toml`, seed
-`providers/neof` and a commented `bookmarks.toml`, and create the config, state
-and cache directories. A write failure SHALL be reported without preventing the
-app from starting.
+On first run Palette SHALL write a commented `config.toml` and a commented
+`bookmarks.toml`, create the config, state and cache directories including
+`plugins/`, and NOT seed a paths manifest into `providers/` (the bundled `neo`
+and `neof` files plugins ship in the app bundle). A write failure SHALL be
+reported without preventing the app from starting.
 
 #### Scenario: Fresh home
 
 - **WHEN** Palette starts with no config directory
-- **THEN** the default config and seeded examples exist and Palette opens
+- **THEN** the default config and commented bookmarks file exist, the config,
+  state, cache and plugins directories exist, and Palette opens
 
 #### Scenario: Read-only home
 

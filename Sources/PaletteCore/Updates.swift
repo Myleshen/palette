@@ -98,11 +98,29 @@ public struct ReleaseInfo: Equatable, Sendable {
 /// can be tested directly.
 public enum UpdatePolicy {
     public static let releasesAPI = URL(string: "https://api.github.com/repos/Myleshen/palette/releases/latest")!
+    public static let releasesListAPI = URL(string: "https://api.github.com/repos/Myleshen/palette/releases?per_page=30")!
     /// Automatic checks wait this long between attempts. A launch inside the
     /// window reuses the cached answer instead of hitting GitHub.
     public static let checkInterval: TimeInterval = 24 * 60 * 60
-    /// Homebrew stays the update mechanism; Palette only runs this for you.
-    public static let brewCommand = "brew update && brew upgrade --cask palette"
+
+    /// Beta builds install from the `palette@beta` cask; stable builds use
+    /// `palette`. Homebrew stays the update mechanism; Palette only runs this.
+    public static func isPrerelease(_ version: String) -> Bool {
+        guard let parsed = SemanticVersion(version) else { return false }
+        return !parsed.prerelease.isEmpty
+    }
+
+    public static func caskName(for version: String) -> String {
+        isPrerelease(version) ? "palette@beta" : "palette"
+    }
+
+    public static func brewCommand(for version: String) -> String {
+        "brew update && brew upgrade --cask \(caskName(for: version))"
+    }
+
+    public static func copyBrewCommand(for version: String) -> String {
+        "brew upgrade --cask \(caskName(for: version))"
+    }
 
     public static func isCheckDue(lastCheck: Date?, now: Date = Date()) -> Bool {
         guard let lastCheck else { return true }
@@ -141,5 +159,26 @@ public enum UpdatePolicy {
               let page = object["html_url"] as? String,
               let url = URL(string: page) else { return nil }
         return ReleaseInfo(version: version, tag: tag, url: url)
+    }
+
+    /// Parses GitHub's `/releases` list: drafts are always skipped, prereleases
+    /// are skipped unless `includePrereleases` is true, malformed entries are
+    /// ignored, and the highest semantic version wins.
+    public static func parseReleases(_ data: Data, includePrereleases: Bool) -> ReleaseInfo? {
+        guard let raw = try? JSONSerialization.jsonObject(with: data),
+              let objects = raw as? [[String: Any]] else { return nil }
+        var best: ReleaseInfo?
+        for object in objects {
+            if object["draft"] as? Bool == true { continue }
+            if !includePrereleases, object["prerelease"] as? Bool == true { continue }
+            guard let tag = object["tag_name"] as? String,
+                  let version = SemanticVersion(tag),
+                  let page = object["html_url"] as? String,
+                  let url = URL(string: page) else { continue }
+            if !includePrereleases, !version.prerelease.isEmpty { continue }
+            if let best, best.version >= version { continue }
+            best = ReleaseInfo(version: version, tag: tag, url: url)
+        }
+        return best
     }
 }

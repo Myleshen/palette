@@ -1,6 +1,6 @@
 import Foundation
 import PaletteCore
-import PalettePlatform
+import PalettePathEngine
 
 /// Row filtering for providers that hold a whole list in memory (`/atlas`,
 /// `/proj`). Big lists go through fzf, the same engine `/neof` uses; small ones
@@ -48,10 +48,10 @@ public enum RowFilter {
 }
 
 public enum ProviderToolRequirements {
-    /// Tools a provider cannot run without. Paths providers are matched by
-    /// engine, because a user provider picks its own id.
+    /// Tools a provider cannot run without. Files providers are matched by
+    /// capability, since the bundled neo/neof plugins share one binary.
     public static func requirements(for provider: any PaletteProvider) -> [ProviderRequirement] {
-        if provider is PathsProvider { return ProviderRequirements.pathTools }
+        if provider.descriptor.capabilities.contains("files") { return ProviderRequirements.pathTools }
         return ProviderRequirements.requirements(forProviderID: provider.descriptor.id)
     }
 }

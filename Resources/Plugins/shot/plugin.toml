@@ -1,0 +1,18 @@
+# Generic `/cap` resolves from the `capture` capability. Both capture plugins
+# have priority 47, so the selector's stable tie-break picks `rec`; pick `shot`
+# via [capabilities] capture = "shot" or [plugins.prefer] cap = "shot".
+id = "shot"
+name = "Screenshot"
+version = "3.0.0"
+protocol = 1
+entry = ["./capture-plugin"]
+capabilities = ["capture"]
+permissions = ["files.read", "notify"]
+priority = 47
+
+[[triggers]]
+trigger = "shot"
+capability = "capture"
+label = "Screenshot"
+short_name = "Screenshot"
+icon = "camera.viewfinder"

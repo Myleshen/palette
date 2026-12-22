@@ -515,7 +515,7 @@ public final class ProjectProvider: PaletteProvider, @unchecked Sendable {
         return PaletteItem(
             id: "proj:\(project.path)",
             title: project.name,
-            subtitle: PathsProvider.displayPath(project.path),
+            subtitle: PathExpansion.displayPath(project.path),
             icon: .symbol(project.isWorktree ? "arrow.triangle.branch" : "folder"),
             badge: project.isWorktree ? "WORKTREE" : "PROJECT",
             score: 1_000,

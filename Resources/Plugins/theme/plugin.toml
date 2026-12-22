@@ -1,0 +1,15 @@
+id = "theme"
+name = "Themes"
+version = "3.0.0"
+protocol = 1
+entry = ["./theme-plugin"]
+capabilities = ["theme"]
+permissions = ["files.read"]
+priority = 5
+
+[[triggers]]
+trigger = "theme"
+capability = "theme"
+label = "Themes"
+short_name = "Themes"
+icon = "circle.lefthalf.filled"

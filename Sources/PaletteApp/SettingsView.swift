@@ -7,6 +7,7 @@ import ServiceManagement
 import SwiftUI
 import PaletteCore
 import PalettePlatform
+import PaletteRuntime
 
 struct ProviderSettingsInfo: Identifiable, Equatable {
     var id: String
@@ -74,6 +75,7 @@ enum SettingsTab: Int, CaseIterable, Identifiable {
     case configFiles
     case diagnostics
     case theming
+    case plugins
     case linkwarden
     case scheduledScripts
 
@@ -100,6 +102,7 @@ enum SettingsTab: Int, CaseIterable, Identifiable {
         case .configFiles: return "Config Files"
         case .diagnostics: return "Diagnostics"
         case .theming: return "Theming"
+        case .plugins: return "Plugins"
         case .linkwarden: return "Linkwarden"
         case .scheduledScripts: return "Scheduled scripts"
         }
@@ -126,6 +129,7 @@ enum SettingsTab: Int, CaseIterable, Identifiable {
         case .configFiles: return "doc.text.fill"
         case .diagnostics: return "stethoscope"
         case .theming: return "paintbrush.pointed.fill"
+        case .plugins: return "puzzlepiece.extension.fill"
         case .linkwarden: return "bookmark"
         case .scheduledScripts: return "calendar.badge.clock"
         }
@@ -154,6 +158,7 @@ enum SettingsTab: Int, CaseIterable, Identifiable {
         case .configFiles: return Color(red: 0.36, green: 0.42, blue: 0.50)
         case .diagnostics: return Color(red: 0.20, green: 0.62, blue: 0.52)
         case .theming: return Color(red: 0.80, green: 0.36, blue: 0.22)
+        case .plugins: return Color(red: 0.45, green: 0.35, blue: 0.72)
         case .linkwarden: return Color(red: 0.10, green: 0.52, blue: 0.70)
         case .scheduledScripts: return Color(red: 0.46, green: 0.36, blue: 0.78)
         }
@@ -175,7 +180,7 @@ private extension SettingsTab {
         ]),
         SettingsTabGroup(title: "Theming", tabs: [.theming]),
         SettingsTabGroup(title: "Advanced", tabs: [.providerFiles, .configFiles, .diagnostics]),
-        SettingsTabGroup(title: "System", tabs: [.about, .providers]),
+        SettingsTabGroup(title: "System", tabs: [.about, .providers, .plugins]),
     ]
 }
 
@@ -376,6 +381,7 @@ struct SettingsView: View {
     @State private var microphones: [(id: String, name: String)] = []
     @State private var captureDisplays: [CaptureDisplay] = []
     @State private var fontFamilies: [String] = []
+    @State private var pluginPermissionMessage: [String: String] = [:]
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -386,6 +392,8 @@ struct SettingsView: View {
     private let providers: [ProviderSettingsInfo]
     private let commands: [CatalogCommand]
     private let diagnostics: [String]
+    private let plugins: [PluginInfo]
+    private let pluginDiagnostics: [String]
     private let initialWebAppBrowser: String
     private let onApply: (PaletteConfig) -> String?
     private let onOpen: (URL) -> Void
@@ -398,6 +406,8 @@ struct SettingsView: View {
     private let onCronChanged: () -> Void
     /// Reads the newest saved run for a scheduled script.
     private let onLoadCronRun: @MainActor (String) async -> CronRun?
+    /// Allows or resets a plugin's permission decisions; returns an error message.
+    private let onPluginPermissions: ((String, String, [String], Bool) async -> String?)?
 
     private let contentWidth: CGFloat = 640
     private let providerTabWidth: CGFloat = 26
@@ -416,6 +426,8 @@ struct SettingsView: View {
         providers: [ProviderSettingsInfo],
         commands: [CatalogCommand],
         diagnostics: [String],
+        plugins: [PluginInfo] = [],
+        pluginDiagnostics: [String] = [],
         updates: UpdateService,
         onApply: @escaping (PaletteConfig) -> String?,
         onOpen: @escaping (URL) -> Void,
@@ -424,7 +436,8 @@ struct SettingsView: View {
         onExportBackup: @escaping () -> Void,
         onForgetLearned: @escaping () async -> String?,
         onCronChanged: @escaping () -> Void = {},
-        onLoadCronRun: @escaping @MainActor (String) async -> CronRun? = { _ in nil }
+        onLoadCronRun: @escaping @MainActor (String) async -> CronRun? = { _ in nil },
+        onPluginPermissions: ((String, String, [String], Bool) async -> String?)? = nil
     ) {
         _config = State(initialValue: config)
         _savedConfig = State(initialValue: config)
@@ -487,6 +500,8 @@ struct SettingsView: View {
         self.providers = providers
         self.commands = commands
         self.diagnostics = diagnostics
+        self.plugins = plugins
+        self.pluginDiagnostics = pluginDiagnostics
         self.initialWebAppBrowser = config.webAppBrowser
         self.onApply = onApply
         self.onOpen = onOpen
@@ -496,6 +511,7 @@ struct SettingsView: View {
         self.onForgetLearned = onForgetLearned
         self.onCronChanged = onCronChanged
         self.onLoadCronRun = onLoadCronRun
+        self.onPluginPermissions = onPluginPermissions
         _theming = ObservedObject(wrappedValue: theming)
     }
 
@@ -1174,6 +1190,7 @@ struct SettingsView: View {
         case .configFiles: configFilesPane
         case .diagnostics: diagnosticsPane
         case .theming: themingPane
+        case .plugins: pluginsPane
         case .linkwarden: linkwardenPane
         case .scheduledScripts: scheduledScriptsPane
         }
@@ -1259,6 +1276,7 @@ struct SettingsView: View {
             .init(title: "Provider aliases", tab: .providers, anchor: "providers-default", keywords: "provider alias shortcut"),
             .init(title: "Provider Files", tab: .providerFiles, anchor: "providers-files", keywords: "provider commands.toml folder"),
             .init(title: "Missing tools", tab: .providers, anchor: "providers-missing-tools", keywords: "install brew missing tool devx gh fzf copy command"),
+            .init(title: "Plugins", tab: .plugins, anchor: "plugins-list", keywords: "plugins capabilities capability implementation picker selection fallback prefer disabled enable permissions allow reset manifests incompatible degraded diagnostics"),
             .init(title: "File indexing", tab: .providers, anchor: "providers-indexing", keywords: "home folder index consent fd walk permissions privacy"),
             .init(title: "Config Files", tab: .configFiles, anchor: "config-files", keywords: "config log crash backup export reveal diagnostics"),
             .init(title: "Diagnostics", tab: .diagnostics, anchor: "diagnostics-lines", keywords: "diagnostics startup warnings log"),
@@ -1484,6 +1502,7 @@ struct SettingsView: View {
                 bookmarksSaveError = error.localizedDescription
             }
         }
+
         if cronDirty, cronParseError == nil {
             do {
                 try CronConfigStore.save(cronScripts, to: PalettePaths.resolve().cronFile)
@@ -1532,7 +1551,32 @@ struct SettingsView: View {
         case "provider_filter": providerFilter = value
         case "settings_search": settingsSearch = value
         default:
-            Log.shared.warn("Unknown settings script edit: \(key)", source: "settings")
+            if key.hasPrefix("capability:") {
+                let capability = String(key.dropFirst("capability:".count))
+                    .trimmingCharacters(in: .whitespaces)
+                    .lowercased()
+                let id = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard !capability.isEmpty else { return }
+                if id.isEmpty {
+                    config.capabilitySelection.removeValue(forKey: capability)
+                } else {
+                    config.capabilitySelection[capability] = id
+                }
+            } else if key.hasPrefix("plugin_disabled:") {
+                let id = String(key.dropFirst("plugin_disabled:".count))
+                    .trimmingCharacters(in: .whitespaces)
+                    .lowercased()
+                guard !id.isEmpty else { return }
+                var disabled = Set(config.plugins.disabled.map { $0.lowercased() })
+                if ["1", "true", "on", "enable"].contains(value.lowercased()) {
+                    disabled.insert(id)
+                } else {
+                    disabled.remove(id)
+                }
+                config.plugins.disabled = disabled.sorted()
+            } else {
+                Log.shared.warn("Unknown settings script edit: \(key)", source: "settings")
+            }
         }
     }
 
@@ -4343,6 +4387,299 @@ struct SettingsView: View {
 
     /// One row per provider: tab, name, plain-query membership, trigger, aliases,
     /// and order live in the same table so a provider is configured in one place.
+    // MARK: - Plugins
+
+    private func pluginStatusProblem(_ status: PluginStatus) -> String? {
+        switch status {
+        case .disabled: return "disabled"
+        case .invalid(let reason): return "invalid: \(reason)"
+        case .incompatible(let reason): return "incompatible: \(reason)"
+        default: return nil
+        }
+    }
+
+    private func pluginProblems() -> [String: String] {
+        var problems: [String: String] = [:]
+        let disabled = Set(config.plugins.disabled.map { $0.lowercased() })
+        for plugin in plugins {
+            let id = plugin.id.lowercased()
+            if disabled.contains(id) {
+                problems[id] = "disabled"
+            } else if let problem = pluginStatusProblem(plugin.status) {
+                problems[id] = problem
+            }
+        }
+        return problems
+    }
+
+    private func pluginCandidates() -> [CapabilityCandidate] {
+        let problems = pluginProblems()
+        return plugins.compactMap { plugin in
+            guard problems[plugin.id.lowercased()] == nil else { return nil }
+            return CapabilityCandidate(
+                id: plugin.id,
+                priority: plugin.priority,
+                capabilities: plugin.capabilities
+            )
+        }
+    }
+
+    private func capabilityResolution(_ capability: String, explicitSelection: String?) -> CapabilityResolution {
+        let problems = pluginProblems()
+        let known = Set(plugins.map { $0.id.lowercased() }).union(problems.keys)
+        return CapabilitySelector.resolve(
+            capability: capability,
+            candidates: pluginCandidates(),
+            explicitSelection: explicitSelection,
+            prefer: config.plugins.prefer,
+            knownPluginIDs: known,
+            pluginProblems: problems,
+            nativeProviderID: CapabilityTriggers.kernelProviderIDs[capability]
+        )
+    }
+
+    private func capabilityEffectiveLabel(_ resolution: CapabilityResolution) -> String {
+        if let pluginID = resolution.effectivePluginID {
+            let name = plugins.first { $0.id.lowercased() == pluginID.lowercased() }?.name ?? pluginID
+            return "\(name) (\(pluginID))"
+        }
+        if let nativeID = resolution.effectiveProviderID {
+            return "Built-in (\(nativeID))"
+        }
+        return "Not installed"
+    }
+
+    private func capabilitySelectionBinding(_ capability: String) -> Binding<String> {
+        Binding(
+            get: { config.capabilitySelection[capability.lowercased()] ?? "" },
+            set: { value in
+                let key = capability.lowercased()
+                let id = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if id.isEmpty {
+                    config.capabilitySelection.removeValue(forKey: key)
+                } else {
+                    config.capabilitySelection[key] = id
+                }
+            }
+        )
+    }
+
+    private func capabilityChoices(_ capability: String) -> [PaletteMenuChoice<String>] {
+        let trigger = CapabilityTriggers.trigger(for: capability) ?? capability
+        let problems = pluginProblems()
+        let eligible = plugins.filter { plugin in
+            problems[plugin.id.lowercased()] == nil
+                && plugin.capabilities.contains { $0.lowercased() == capability.lowercased() }
+        }
+        let ranked = CapabilitySelector.ranked(
+            eligible.map {
+                CapabilityCandidate(id: $0.id, priority: $0.priority, capabilities: $0.capabilities)
+            },
+            capability: capability,
+            trigger: trigger,
+            prefer: config.plugins.prefer
+        )
+        let byID = Dictionary(
+            plugins.map { ($0.id.lowercased(), $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let automatic = capabilityEffectiveLabel(capabilityResolution(capability, explicitSelection: nil))
+        var choices = [PaletteMenuChoice(value: "", label: "Automatic — \(automatic)")]
+        for candidate in ranked {
+            let name = byID[candidate.id.lowercased()]?.name ?? candidate.id
+            choices.append(PaletteMenuChoice(value: candidate.id, label: "\(name) (\(candidate.id))"))
+        }
+        let selected = config.capabilitySelection[capability.lowercased()] ?? ""
+        if !selected.isEmpty, !choices.contains(where: { $0.value.lowercased() == selected.lowercased() }) {
+            let name = byID[selected.lowercased()]?.name ?? selected
+            choices.append(PaletteMenuChoice(value: selected, label: "\(name) (\(selected)) — unavailable"))
+        }
+        return choices
+    }
+
+    private func capabilityRow(_ capability: String) -> some View {
+        let trigger = CapabilityTriggers.trigger(for: capability) ?? capability
+        let selected = config.capabilitySelection[capability.lowercased()]
+        let resolution = capabilityResolution(capability, explicitSelection: selected)
+        let issue: String? = {
+            if let notice = resolution.notice { return notice }
+            if let explicit = resolution.explicitSelection, let reason = resolution.unavailableReason {
+                return "\(explicit) \(reason)"
+            }
+            if resolution.isPlaceholder, selected == nil {
+                return "No plugin implements this capability."
+            }
+            return nil
+        }()
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(capability).fontWeight(.medium)
+                Text("/\(trigger)")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(muted)
+                Spacer()
+                Text(capabilityEffectiveLabel(resolution))
+                    .font(.caption)
+                    .foregroundStyle(muted)
+                    .lineLimit(1)
+            }
+            PaletteMenuPicker(
+                selection: capabilitySelectionBinding(capability),
+                choices: capabilityChoices(capability),
+                theme: theme
+            )
+            .frame(maxWidth: 320, alignment: .leading)
+            if let issue {
+                Text(issue)
+                    .font(.caption)
+                    .foregroundStyle(dangerText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func pluginToggleBinding(_ plugin: PluginInfo) -> Binding<Bool> {
+        Binding(
+            get: {
+                !config.plugins.disabled.contains { $0.lowercased() == plugin.id.lowercased() }
+            },
+            set: { enabled in
+                var disabled = Set(config.plugins.disabled.map { $0.lowercased() })
+                if enabled {
+                    disabled.remove(plugin.id.lowercased())
+                } else {
+                    disabled.insert(plugin.id.lowercased())
+                }
+                config.plugins.disabled = disabled.sorted()
+            }
+        )
+    }
+
+    private func pluginDisplayStatus(_ plugin: PluginInfo) -> String {
+        if config.plugins.disabled.contains(where: { $0.lowercased() == plugin.id.lowercased() }) {
+            return "disabled"
+        }
+        if case .disabled = plugin.status {
+            return "not started"
+        }
+        return plugin.status.label
+    }
+
+    private func updatePluginPermissions(_ plugin: PluginInfo, allow: Bool, version: String) {
+        guard let onPluginPermissions else { return }
+        Task { @MainActor in
+            let error = await onPluginPermissions(plugin.id, version, plugin.permissions, allow)
+            pluginPermissionMessage[plugin.id] = error ?? (allow
+                ? "Permissions allowed"
+                : "Permissions reset; the next call asks again")
+        }
+    }
+
+    private func pluginRow(_ plugin: PluginInfo) -> some View {
+        let status = pluginDisplayStatus(plugin)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(plugin.name).fontWeight(.medium)
+                Text(plugin.version ?? "—")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(muted)
+                if plugin.isBundled {
+                    Text("BUNDLED")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(muted)
+                }
+                Spacer()
+                Text(status)
+                    .font(.caption)
+                    .foregroundStyle(status.hasPrefix("ready") || status == "not started" ? muted : dangerText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("id: \(plugin.id) · triggers: \(plugin.triggers.isEmpty ? "none" : plugin.triggers.joined(separator: ", ")) · capabilities: \(plugin.capabilities.isEmpty ? "none" : plugin.capabilities.joined(separator: ", "))")
+                .font(.caption)
+                .foregroundStyle(muted)
+                .fixedSize(horizontal: false, vertical: true)
+            if !plugin.permissions.isEmpty {
+                Text("permissions: \(plugin.permissions.map { PluginPermissionDescriptions.plainEnglish($0) }.joined(separator: ", "))")
+                    .font(.caption)
+                    .foregroundStyle(muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                Toggle("Enabled", isOn: pluginToggleBinding(plugin))
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+                if onPluginPermissions != nil, !plugin.permissions.isEmpty, let version = plugin.version {
+                    Button("Allow permissions") {
+                        updatePluginPermissions(plugin, allow: true, version: version)
+                    }
+                    .controlSize(.small)
+                    Button("Reset permissions") {
+                        updatePluginPermissions(plugin, allow: false, version: version)
+                    }
+                    .controlSize(.small)
+                }
+                if let message = pluginPermissionMessage[plugin.id] {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            ForEach(plugin.diagnostics, id: \.self) { line in
+                Text(line)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private var pluginsPane: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            card("Plugins", anchor: "plugins-list") {
+                HStack(spacing: 8) {
+                    Button("Open plugins folder") { onOpen(PalettePaths.resolve().pluginsDir) }
+                    Text("\(plugins.count) installed")
+                        .font(.caption)
+                        .foregroundStyle(muted)
+                }
+                Text("Capabilities")
+                    .font(.caption)
+                    .fontWeight(.medium)
+                    .foregroundStyle(muted)
+                ForEach(CapabilityTriggers.order, id: \.self) { capability in
+                    capabilityRow(capability)
+                }
+                Divider()
+                if plugins.isEmpty {
+                    Text("No plugins installed. Add a folder with plugin.toml under the plugins directory, or drop a legacy provider under providers/.")
+                        .font(.caption)
+                        .foregroundStyle(muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    ForEach(plugins) { plugin in
+                        pluginRow(plugin)
+                        Divider()
+                    }
+                }
+                if !pluginDiagnostics.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Lifecycle diagnostics").font(.caption).fontWeight(.medium)
+                        ForEach(pluginDiagnostics, id: \.self) { line in
+                            Text(line)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            } footer: {
+                Text("Plugins come from the bundled Resources/Plugins folder and ~/.config/palette/plugins; a user plugin with the same id overrides the bundled one. Invalid manifests never run and are listed here with their diagnostics. Choosing an implementation writes [capabilities]; disabling a plugin writes [plugins] disabled. A disabled or missing choice falls back to the next implementation or the built-in provider, and its trigger says why.")
+            }
+        }
+    }
+
     private var providerSettings: some View {
         VStack(alignment: .leading, spacing: 20) {
             if !pendingToolRows.isEmpty {
@@ -4920,6 +5257,8 @@ struct SettingsView: View {
             return "Diagnostics is read-only; there is nothing to reset."
         case .theming:
             return "Restores Palette's default theme and turns cross-app theming off. Generated files already on disk are left alone until the next Apply."
+        case .plugins:
+            return "Restores automatic capability selection and re-enables every plugin. Plugin files and permission decisions are left alone."
         case .linkwarden:
             return "Restores the Linkwarden server URL default. The saved API token is left alone."
         case .scheduledScripts:
@@ -5020,6 +5359,9 @@ struct SettingsView: View {
             cronSaveError = nil
         case .about, .providerFiles, .configFiles, .diagnostics:
             break
+        case .plugins:
+            config.capabilitySelection = [:]
+            config.plugins.disabled = []
         case .providers:
             providerOrder = providers.map(\.id)
             disabledProviders = []

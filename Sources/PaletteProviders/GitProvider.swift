@@ -155,7 +155,7 @@ public final class GitProvider: PaletteProvider, @unchecked Sendable {
         PaletteItem(
             id: "git-output:\(output.path)",
             title: output.title,
-            subtitle: PathsProvider.displayPath(output.path),
+            subtitle: PathExpansion.displayPath(output.path),
             icon: .symbol("terminal"),
             badge: "OUTPUT",
             score: 10_000,
@@ -187,7 +187,7 @@ public final class GitProvider: PaletteProvider, @unchecked Sendable {
         return PaletteItem(
             id: "git:\(repo.path)",
             title: repo.name,
-            subtitle: "\(repo.branch) · \(repo.changes == 0 ? "clean" : "\(repo.changes) change\(repo.changes == 1 ? "" : "s")") · \(PathsProvider.displayPath(repo.path))",
+            subtitle: "\(repo.branch) · \(repo.changes == 0 ? "clean" : "\(repo.changes) change\(repo.changes == 1 ? "" : "s")") · \(PathExpansion.displayPath(repo.path))",
             icon: .symbol("arrow.triangle.branch"),
             badge: repo.changes == 0 ? "GIT" : "DIRTY",
             score: 1_000,
