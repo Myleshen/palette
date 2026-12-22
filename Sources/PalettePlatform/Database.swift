@@ -674,15 +674,20 @@ public actor PaletteStore {
     /// Raw launch counts, used by the "most used" app ordering.
     public func useCounts(for stableIDs: [String]) throws -> [String: Int] {
         guard !stableIDs.isEmpty else { return [:] }
-        let wanted = Set(stableIDs)
-        let statement = try prepare("SELECT id, uses FROM items WHERE uses > 0;")
-        defer { sqlite3_finalize(statement) }
+        let unique = Array(Set(stableIDs))
         var result: [String: Int] = [:]
-        while sqlite3_step(statement) == SQLITE_ROW {
-            guard let text = sqlite3_column_text(statement, 0) else { continue }
-            let id = String(cString: text)
-            guard wanted.contains(id) else { continue }
-            result[id] = Int(sqlite3_column_int(statement, 1))
+        for start in stride(from: 0, to: unique.count, by: Self.sqliteChunkSize) {
+            let chunk = Array(unique[start..<min(start + Self.sqliteChunkSize, unique.count)])
+            let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+            let statement = try prepare("SELECT id, uses FROM items WHERE id IN (\(placeholders)) AND uses > 0;")
+            defer { sqlite3_finalize(statement) }
+            for (offset, id) in chunk.enumerated() {
+                bind(statement, Int32(offset + 1), id)
+            }
+            while sqlite3_step(statement) == SQLITE_ROW {
+                guard let text = sqlite3_column_text(statement, 0) else { continue }
+                result[String(cString: text)] = Int(sqlite3_column_int(statement, 1))
+            }
         }
         return result
     }
@@ -723,22 +728,31 @@ public actor PaletteStore {
 
     public func frecencyBoosts(for stableIDs: [String], now: Date = Date()) throws -> [String: Double] {
         guard !stableIDs.isEmpty else { return [:] }
-        let wanted = Set(stableIDs)
-        let statement = try prepare("SELECT id, uses, last_used FROM items WHERE uses > 0;")
-        defer { sqlite3_finalize(statement) }
+        let unique = Array(Set(stableIDs))
         var result: [String: Double] = [:]
-        while sqlite3_step(statement) == SQLITE_ROW {
-            guard let text = sqlite3_column_text(statement, 0) else { continue }
-            let id = String(cString: text)
-            guard wanted.contains(id) else { continue }
-            let uses = Int(sqlite3_column_int(statement, 1))
-            let lastUsed = sqlite3_column_type(statement, 2) == SQLITE_NULL
-                ? nil
-                : Date(timeIntervalSince1970: sqlite3_column_double(statement, 2))
-            result[id] = Ranking.frecencyBoost(uses: uses, lastUsed: lastUsed, now: now)
+        for start in stride(from: 0, to: unique.count, by: Self.sqliteChunkSize) {
+            let chunk = Array(unique[start..<min(start + Self.sqliteChunkSize, unique.count)])
+            let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+            let statement = try prepare("SELECT id, uses, last_used FROM items WHERE id IN (\(placeholders)) AND uses > 0;")
+            defer { sqlite3_finalize(statement) }
+            for (offset, id) in chunk.enumerated() {
+                bind(statement, Int32(offset + 1), id)
+            }
+            while sqlite3_step(statement) == SQLITE_ROW {
+                guard let text = sqlite3_column_text(statement, 0) else { continue }
+                let id = String(cString: text)
+                let uses = Int(sqlite3_column_int(statement, 1))
+                let lastUsed = sqlite3_column_type(statement, 2) == SQLITE_NULL
+                    ? nil
+                    : Date(timeIntervalSince1970: sqlite3_column_double(statement, 2))
+                result[id] = Ranking.frecencyBoost(uses: uses, lastUsed: lastUsed, now: now)
+            }
         }
         return result
     }
+
+    /// Stay below SQLite's historic 999-variable limit.
+    private static let sqliteChunkSize = 500
 
     // MARK: - Learned ranking
 

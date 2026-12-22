@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import class SwiftTerm.LocalProcessTerminalView
 import class SwiftTerm.TerminalView
 import protocol SwiftTerm.LocalProcessTerminalViewDelegate
@@ -1710,6 +1711,18 @@ struct PromptView: View {
                         .font(.system(size: 11))
                         .foregroundColor(theme.color(theme.palette.fgMuted))
                 }
+            } else if prompt.kind == .choice {
+                PaletteMenuPicker(
+                    selection: Binding(
+                        get: { controller.promptValue },
+                        set: { controller.promptValue = $0 }
+                    ),
+                    choices: prompt.options.map {
+                        PaletteMenuChoice(value: $0, label: $0)
+                    },
+                    theme: theme
+                )
+                .frame(maxWidth: 380, alignment: .leading)
             } else if prompt.kind == .secureText {
                 SecureField(prompt.placeholder ?? "Password", text: Binding(
                     get: { controller.promptValue },
@@ -1803,6 +1816,48 @@ struct QuickLookPreviewView: NSViewRepresentable {
     }
 }
 
+/// Monotonic token for one preview load. A task captures the token it began
+/// with and only applies its result if the selection is still current.
+struct PreviewLoadGate: Equatable {
+    private(set) var generation = 0
+
+    init() {}
+
+    mutating func begin() -> Int {
+        generation += 1
+        return generation
+    }
+
+    func isCurrent(_ token: Int) -> Bool {
+        token == generation
+    }
+}
+
+/// Small bounded cache for decoded clipboard-image previews. NSCache evicts
+/// under memory pressure and obeys the count/byte caps.
+final class PreviewImageCache: @unchecked Sendable {
+    static let shared = PreviewImageCache()
+
+    private let cache = NSCache<NSString, NSImage>()
+
+    init() {
+        cache.countLimit = 8
+        cache.totalCostLimit = 16 * 1024 * 1024
+    }
+
+    func image(for key: String) -> NSImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    func store(_ image: NSImage, for key: String, cost: Int) {
+        cache.setObject(image, forKey: key as NSString, cost: max(1, cost))
+    }
+
+    func removeAll() {
+        cache.removeAllObjects()
+    }
+}
+
 /// Right-hand preview used by the dedicated clipboard window. Text is shown
 /// verbatim, images at their stored size, and Finder selections get a
 /// QuickLook preview plus icons and file metadata.
@@ -1814,6 +1869,8 @@ struct ClipboardPreviewPane: View {
     @State private var files: [FileDetail] = []
     @State private var textPreview: String?
     @State private var directoryListing = false
+    @State private var previewImage: NSImage?
+    @State private var previewLoad = PreviewLoadGate()
 
     private struct FileDetail: Sendable {
         var name: String
@@ -1867,10 +1924,9 @@ struct ClipboardPreviewPane: View {
         case .text(let value):
             PreviewTextView(text: value, theme: theme)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        case .image(let base64, let width, let height):
+        case .image(_, let width, let height):
             VStack(alignment: .leading, spacing: PreviewLayoutMetrics.captionSpacing) {
-                if width > 0, height > 0,
-                   let data = Data(base64Encoded: base64), let image = NSImage(data: data) {
+                if width > 0, height > 0, let image = previewImage {
                     GeometryReader { proxy in
                         let scale = min(
                             proxy.size.width / CGFloat(width),
@@ -1884,6 +1940,10 @@ struct ClipboardPreviewPane: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if width > 0, height > 0 {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 Text("\(width) × \(height) px")
                     .font(.system(size: 10))
@@ -1962,56 +2022,121 @@ struct ClipboardPreviewPane: View {
     }
 
     private func load() async {
+        let token = previewLoad.begin()
         files = []
         textPreview = nil
         directoryListing = false
-        guard let item, case .files(let paths) = item.preview else { return }
+        previewImage = nil
+        guard let item else { return }
 
-        let result = await Task.detached(priority: .userInitiated) { () -> ([FileDetail], String?, Bool) in
-            let manager = FileManager.default
-            func detail(_ path: String) -> FileDetail {
-                let attributes = try? manager.attributesOfItem(atPath: path)
-                return FileDetail(
-                    name: (path as NSString).lastPathComponent,
-                    path: path,
-                    size: (attributes?[.size] as? NSNumber)?.int64Value ?? 0,
-                    isDirectory: (attributes?[.type] as? FileAttributeType) == .typeDirectory
-                )
-            }
-            // A single directory previews its contents, dirs first, rather
-            // than a QuickLook icon that says nothing.
-            if paths.count == 1, let path = paths.first, detail(path).isDirectory {
-                let children = (try? manager.contentsOfDirectory(
-                    at: URL(fileURLWithPath: path),
-                    includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey],
-                    options: [.skipsHiddenFiles]
-                )) ?? []
-                let details = children.map { detail($0.path) }.sorted { lhs, rhs in
-                    if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
-                    return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        switch item.preview {
+        case .files(let paths):
+            let result = await Task.detached(priority: .userInitiated) {
+                () -> ([FileDetail], String?, Bool) in
+                let manager = FileManager.default
+                func detail(_ path: String) -> FileDetail {
+                    let attributes = try? manager.attributesOfItem(atPath: path)
+                    return FileDetail(
+                        name: (path as NSString).lastPathComponent,
+                        path: path,
+                        size: (attributes?[.size] as? NSNumber)?.int64Value ?? 0,
+                        isDirectory: (attributes?[.type] as? FileAttributeType) == .typeDirectory
+                    )
                 }
-                return (Array(details.prefix(60)), nil, true)
+                // A single directory previews its contents, dirs first, rather
+                // than a QuickLook icon that says nothing.
+                if paths.count == 1, let path = paths.first, detail(path).isDirectory {
+                    let children = (try? manager.contentsOfDirectory(
+                        at: URL(fileURLWithPath: path),
+                        includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey],
+                        options: [.skipsHiddenFiles]
+                    )) ?? []
+                    let details = children.map { detail($0.path) }.sorted { lhs, rhs in
+                        if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
+                        return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+                    }
+                    return (Array(details.prefix(60)), nil, true)
+                }
+                var details: [FileDetail] = []
+                for path in paths.prefix(8) {
+                    details.append(detail(path))
+                }
+                var rendered: String?
+                if paths.count == 1, let path = paths.first, details.first?.isDirectory == false {
+                    rendered = Self.batPreview(path)
+                }
+                return (details, rendered, false)
+            }.value
+            guard !Task.isCancelled, previewLoad.isCurrent(token) else { return }
+            files = result.0
+            textPreview = result.1
+            directoryListing = result.2
+        case .image(let base64, let width, let height):
+            guard width > 0, height > 0 else { return }
+            let key = "\(item.stableID)|\(width)x\(height)|\(base64.utf8.count)"
+            if let cached = PreviewImageCache.shared.image(for: key) {
+                guard previewLoad.isCurrent(token) else { return }
+                previewImage = cached
+                return
             }
-            var details: [FileDetail] = []
-            for path in paths.prefix(8) {
-                details.append(detail(path))
+            let image = await Task.detached(priority: .utility) {
+                Self.decodePreviewImage(base64: base64, maxPixel: 1024)
+            }.value
+            guard !Task.isCancelled, previewLoad.isCurrent(token) else { return }
+            if let image {
+                let cost = Int(image.size.width * image.size.height * 4)
+                PreviewImageCache.shared.store(image, for: key, cost: cost)
+                previewImage = image
             }
-            var rendered: String?
-            if paths.count == 1, let path = paths.first, details.first?.isDirectory == false {
-                rendered = Self.batPreview(path)
-            }
-            return (details, rendered, false)
-        }.value
+        default:
+            return
+        }
+    }
 
-        files = result.0
-        textPreview = result.1
-        directoryListing = result.2
+    /// Decodes and downsamples clipboard image previews off the main thread.
+    nonisolated static func decodePreviewImage(base64: String, maxPixel: CGFloat) -> NSImage? {
+        guard let data = Data(base64Encoded: base64), !data.isEmpty else { return nil }
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(32, Int(maxPixel.rounded())),
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+            return NSImage(
+                cgImage: cgImage,
+                size: NSSize(width: cgImage.width, height: cgImage.height)
+            )
+        }
+        return NSImage(data: data)
+    }
+
+    /// Bounded fallback when `bat` is not installed: read at most 256 KB, 80
+    /// lines and 4000 characters instead of a whole huge file.
+    nonisolated static func fallbackTextPreview(
+        path: String,
+        maxBytes: Int = 256 * 1024,
+        maxLines: Int = 80,
+        maxCharacters: Int = 4_000
+    ) -> String? {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        let data = (try? handle.read(upToCount: max(1, maxBytes))) ?? Data()
+        guard !data.isEmpty else { return nil }
+        let text = String(decoding: data, as: UTF8.self)
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+            .prefix(max(1, maxLines))
+            .joined(separator: "\n")
+        let trimmed = lines.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return String(trimmed.prefix(max(1, maxCharacters)))
     }
 
     /// `bat` is the system-friendly text renderer; plain read is the fallback.
     nonisolated private static func batPreview(_ path: String) -> String? {
         guard let bat = ToolLocator.shared.path(for: "bat") else {
-            return (try? String(contentsOfFile: path, encoding: .utf8)).map { String($0.prefix(4_000)) }
+            return Self.fallbackTextPreview(path: path)
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: bat)
@@ -2302,12 +2427,34 @@ struct TerminalSurface: NSViewRepresentable {
         private var zellijName: String?
         /// Automatic stale-session rebuilds already spent for this pane.
         private var rebuilds = 0
+        private var fontSession: TerminalSessionConfig?
+        private var fontMono = ""
+        var fontObserver: NSObjectProtocol?
 
         init(session: TerminalSessionConfig, initialCommand: String?, token: Int, onExit: @escaping (Int32?) -> Void) {
             self.session = session
             self.initialCommand = initialCommand
             self.token = token
             self.onExit = onExit
+        }
+
+        func applyFont(to view: LocalProcessTerminalView, session: TerminalSessionConfig, mono: String) {
+            fontSession = session
+            fontMono = mono
+            view.font = KittyFontCache.shared.resolvedFont(
+                configured: session.font,
+                size: session.fontSize,
+                mono: mono
+            )
+        }
+
+        func applyFont(to view: LocalProcessTerminalView) {
+            guard let session = fontSession else { return }
+            view.font = KittyFontCache.shared.resolvedFont(
+                configured: session.font,
+                size: session.fontSize,
+                mono: fontMono
+            )
         }
 
         func start(restarting: Bool) {
@@ -2448,8 +2595,24 @@ struct TerminalSurface: NSViewRepresentable {
         TerminalPalette.apply(theme, to: terminal)
         terminal.wantsLayer = true
         terminal.layer?.cornerRadius = 10
-        terminal.font = resolvedFont()
+        KittyFontCache.shared.start()
         context.coordinator.view = terminal
+        context.coordinator.applyFont(
+            to: terminal,
+            session: session,
+            mono: theme.typography.mono
+        )
+        let coordinator = context.coordinator
+        coordinator.fontObserver = NotificationCenter.default.addObserver(
+            forName: .paletteTerminalFontChanged,
+            object: nil,
+            queue: .main
+        ) { [weak coordinator] _ in
+            Task { @MainActor in
+                guard let coordinator, let view = coordinator.view else { return }
+                coordinator.applyFont(to: view)
+            }
+        }
         terminal.processDelegate = context.coordinator
         let stoppable = Stoppable(terminal)
         context.coordinator.observer = NotificationCenter.default.addObserver(
@@ -2468,61 +2631,15 @@ struct TerminalSurface: NSViewRepresentable {
         return terminal
     }
 
-    private func resolvedFont() -> NSFont {
-        let configured = session.font.trimmingCharacters(in: .whitespacesAndNewlines)
-        let kitty = kittyFont()
-        let size = session.fontSize > 0 ? session.fontSize : (kitty?.1 ?? 13)
-
-        if !configured.isEmpty, let font = font(named: configured, size: size) {
-            return font
-        }
-        if let kitty, let font = font(named: kitty.0, size: size) {
-            return font
-        }
-        let mono = theme.typography.mono.trimmingCharacters(in: .whitespaces)
-        if !mono.isEmpty, let font = font(named: mono, size: size) {
-            return font
-        }
-        return NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
-    }
-
-    private func font(named name: String, size: Double) -> NSFont? {
-        if let font = NSFont(name: name, size: size) { return font }
-        if let font = NSFontManager.shared.font(
-            withFamily: name,
-            traits: [],
-            weight: 5,
-            size: size
-        ) { return font }
-        return nil
-    }
-
-    private func kittyFont() -> (String, Double)? {
-        let url = URL(fileURLWithPath: NSHomeDirectory())
-            .appendingPathComponent(".config/kitty/kitty.conf")
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
-        var family: String?
-        var size: Double?
-        for raw in text.split(separator: "\n") {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            guard !line.hasPrefix("#") else { continue }
-            let parts = line.split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" })
-            guard parts.count == 2 else { continue }
-            switch parts[0] {
-            case "font_family": family = String(parts[1]).trimmingCharacters(in: .whitespaces)
-            case "font_size": size = Double(parts[1].trimmingCharacters(in: .whitespaces))
-            default: break
-            }
-        }
-        guard let family else { return nil }
-        return (family, size ?? 13)
-    }
-
     func updateNSView(_ terminal: LocalProcessTerminalView, context: Context) {
         // A theme change recolours the live pane in place; the session keeps
         // running, so a palette apply does not restart anyone's shell.
         TerminalPalette.apply(theme, to: terminal)
-        terminal.font = resolvedFont()
+        context.coordinator.applyFont(
+            to: terminal,
+            session: session,
+            mono: theme.typography.mono
+        )
         context.coordinator.session = session
         context.coordinator.initialCommand = initialCommand
         context.coordinator.onExit = onExit
@@ -2536,6 +2653,10 @@ struct TerminalSurface: NSViewRepresentable {
         coordinator.cancelled = true
         if let observer = coordinator.observer {
             NotificationCenter.default.removeObserver(observer)
+        }
+        if let fontObserver = coordinator.fontObserver {
+            NotificationCenter.default.removeObserver(fontObserver)
+            coordinator.fontObserver = nil
         }
         terminal.processDelegate = nil
         terminal.terminate()

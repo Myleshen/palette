@@ -225,12 +225,26 @@ public final class GitProvider: PaletteProvider, @unchecked Sendable {
         }
         let unique = Array(Set(paths)).sorted().prefix(max(0, maxRepos))
         let repos = await withTaskGroup(of: Repo?.self) { group in
-            for path in unique {
+            let targetCount = unique.count
+            let paths = Array(unique)
+            let width = min(8, targetCount)
+            var next = 0
+            // Each process blocks three libdispatch worker threads (spawn,
+            // stdout reader, stderr reader). Running all 60 repos at once can
+            // exhaust the global pool and starve the timeout timers too.
+            for _ in 0..<width {
+                let path = paths[next]
+                next += 1
                 group.addTask { await Self.inspect(path: path) }
             }
             var repos: [Repo] = []
-            for await repo in group {
+            while let repo = await group.next() {
                 if let repo { repos.append(repo) }
+                if next < targetCount {
+                    let path = paths[next]
+                    next += 1
+                    group.addTask { await Self.inspect(path: path) }
+                }
             }
             return repos
         }

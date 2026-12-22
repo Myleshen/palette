@@ -38,15 +38,20 @@ public final class PluginServer: @unchecked Sendable {
         )
     }
 
+    private func withStateLock<T>(_ body: () -> T) -> T {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return body()
+    }
+
     /// Runs the plugin until stdin closes or the host stops it.
     public func run() async throws {
-        stateLock.lock()
-        guard phase == .stopped else {
-            stateLock.unlock()
-            return
+        let shouldRun = withStateLock { () -> Bool in
+            guard phase == .stopped else { return false }
+            phase = .waitingHostInitialize
+            return true
         }
-        phase = .waitingHostInitialize
-        stateLock.unlock()
+        guard shouldRun else { return }
 
         connection.onMessage = { [weak self] message in
             guard let self else { return }
@@ -72,30 +77,26 @@ public final class PluginServer: @unchecked Sendable {
             params: declaration.initializeParams()
         )))
 
-        do {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                stateLock.lock()
-                if didClose {
-                    stateLock.unlock()
-                    continuation.resume(throwing: PluginConnection.ConnectionError.closed)
-                    return
-                }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let closing = withStateLock { () -> Bool in
+                if didClose { return true }
                 readyContinuation = continuation
-                stateLock.unlock()
+                return false
             }
-        } catch {
-            throw error
+            if closing {
+                continuation.resume(throwing: PluginConnection.ConnectionError.closed)
+            }
         }
 
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            stateLock.lock()
-            if didClose {
-                stateLock.unlock()
-                continuation.resume()
-                return
+            let closing = withStateLock { () -> Bool in
+                if didClose { return true }
+                closeContinuation = continuation
+                return false
             }
-            closeContinuation = continuation
-            stateLock.unlock()
+            if closing {
+                continuation.resume()
+            }
         }
     }
 
@@ -121,9 +122,7 @@ public final class PluginServer: @unchecked Sendable {
         let object = notification.params?.objectValue ?? [:]
         guard let rawID = object["id"], let id = rpcID(rawID) else { return }
         let key = id.description
-        stateLock.lock()
-        let task = tasks[id]
-        stateLock.unlock()
+        let task = withStateLock { tasks[id] }
         task?.cancel()
         Task { [handlers] in
             await handlers.onCancel(key)
@@ -131,10 +130,7 @@ public final class PluginServer: @unchecked Sendable {
     }
 
     private func handleRequest(_ request: JSONRPCRequest) {
-        stateLock.lock()
-        let currentPhase = phase
-        let info = hostInfo
-        stateLock.unlock()
+        let (currentPhase, info) = withStateLock { (phase, hostInfo) }
 
         if request.method == "initialize" {
             guard currentPhase == .waitingHostInitialize else {
@@ -144,13 +140,16 @@ public final class PluginServer: @unchecked Sendable {
                 )
                 return
             }
-            let task = Task { [weak self] in
-                guard let self else { return }
-                await self.handleHostInitialize(request)
+            // Holding the lock across Task creation and insertion means a task
+            // that finishes immediately blocks in finishTask until it is
+            // registered, so completed work can never stay retained.
+            withStateLock {
+                tasks[request.id] = Task { [weak self] in
+                    guard let self else { return }
+                    await self.handleHostInitialize(request)
+                    self.finishTask(request.id)
+                }
             }
-            stateLock.lock()
-            tasks[request.id] = task
-            stateLock.unlock()
             return
         }
 
@@ -162,13 +161,12 @@ public final class PluginServer: @unchecked Sendable {
             return
         }
 
-        let task = Task { [weak self] in
-            guard let self else { return }
-            await self.dispatch(request: request, hostInfo: info)
+        withStateLock {
+            tasks[request.id] = Task { [weak self] in
+                guard let self else { return }
+                await self.dispatch(request: request, hostInfo: info)
+            }
         }
-        stateLock.lock()
-        tasks[request.id] = task
-        stateLock.unlock()
     }
 
     private func handleHostInitialize(_ request: JSONRPCRequest) async {
@@ -189,20 +187,19 @@ public final class PluginServer: @unchecked Sendable {
             return
         }
         let info = PluginHostInfo.parse(request.params)
-        stateLock.lock()
-        hostInfo = info
-        stateLock.unlock()
+        withStateLock { hostInfo = info }
         await handlers.onInitialize(info)
         await handlers.onSettings(info)
         connection.sendResponse(id: request.id, result: .object([
             "protocol": .int(declaration.protocolVersion),
             "ok": .bool(true),
         ]))
-        stateLock.lock()
-        phase = .ready
-        let continuation = readyContinuation
-        readyContinuation = nil
-        stateLock.unlock()
+        let continuation = withStateLock { () -> CheckedContinuation<Void, Error>? in
+            phase = .ready
+            let continuation = readyContinuation
+            readyContinuation = nil
+            return continuation
+        }
         continuation?.resume()
     }
 
@@ -247,9 +244,7 @@ public final class PluginServer: @unchecked Sendable {
                         settings: settings,
                         raw: hostInfo.raw
                     )
-                    stateLock.lock()
-                    self.hostInfo = updated
-                    stateLock.unlock()
+                    withStateLock { self.hostInfo = updated }
                     await handlers.onSettings(updated)
                 }
                 await handlers.onReload(reason)
@@ -280,16 +275,15 @@ public final class PluginServer: @unchecked Sendable {
     }
 
     private func finishTask(_ id: JSONRPCID) {
-        stateLock.lock()
-        tasks.removeValue(forKey: id)
-        stateLock.unlock()
+        _ = withStateLock { tasks.removeValue(forKey: id) }
     }
 
     private func failReady(_ error: Error) {
-        stateLock.lock()
-        let continuation = readyContinuation
-        readyContinuation = nil
-        stateLock.unlock()
+        let continuation = withStateLock { () -> CheckedContinuation<Void, Error>? in
+            let continuation = readyContinuation
+            readyContinuation = nil
+            return continuation
+        }
         continuation?.resume(throwing: error)
     }
 

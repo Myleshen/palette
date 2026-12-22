@@ -80,7 +80,9 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.saveForTermination() }
+            MainActor.assumeIsolated {
+                self?.saveForTermination()
+            }
         }
     }
 
@@ -88,6 +90,11 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
         guard draft.unsaved else { return }
         if let saved = persist() {
             Log.shared.info("Annotator: saved to \(saved.path) while quitting", source: "capture")
+        } else {
+            Log.shared.error(
+                "Annotator: could not save annotations while quitting: \(saveError ?? "unknown error")",
+                source: "capture"
+            )
         }
     }
 
@@ -97,12 +104,43 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
     /// path actually written so the caller can tell the user.
     private func persist() -> URL? {
         saveError = nil
-        if editor.sourceURL != nil, let url = try? editor.save() {
-            draft.unsaved = false
-            return url
+        if editor.sourceURL != nil {
+            do {
+                let url = try editor.save()
+                draft.unsaved = false
+                return url
+            } catch {
+                saveError = error.localizedDescription
+                Log.shared.error("Annotator: could not save annotations: \(error.localizedDescription)", source: "capture")
+                return nil
+            }
         }
         do {
             let url = try editor.save(to: tempDestination())
+            draft.unsaved = false
+            return url
+        } catch {
+            saveError = error.localizedDescription
+            Log.shared.error("Annotator: could not save annotations: \(error.localizedDescription)", source: "capture")
+            return nil
+        }
+    }
+
+    private func persistAsync() async -> URL? {
+        saveError = nil
+        if editor.sourceURL != nil {
+            do {
+                let url = try await editor.saveAsync()
+                draft.unsaved = false
+                return url
+            } catch {
+                saveError = error.localizedDescription
+                Log.shared.error("Annotator: could not save annotations: \(error.localizedDescription)", source: "capture")
+                return nil
+            }
+        }
+        do {
+            let url = try await editor.saveAsync(to: tempDestination())
             draft.unsaved = false
             return url
         } catch {
@@ -158,7 +196,7 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
                 guard let self else { return }
                 switch response {
                 case .alertFirstButtonReturn:
-                    if self.persist() != nil {
+                    if await self.persistAsync() != nil {
                         self.forceClose()
                     } else {
                         self.presentSaveError()
@@ -439,7 +477,7 @@ struct AnnotateView: View {
             Button("Open Link") { recognizeText(openLink: true) }
             Button("Save As") { saveAs() }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
-            Button("Save") { save() }
+            Button("Save") { saveTapped() }
                 .keyboardShortcut("s", modifiers: .command)
             Button("Pin") {
                 // The pin reuses the file already captured, never a fresh shot.
@@ -793,10 +831,16 @@ struct AnnotateView: View {
     }
 
     private func copyImage() {
-        if let data = editor.copy() { onCopiedToPasteboard?(.image(PaletteClipboardImage(png: data))) }
-        draft.unsaved = false
-        notify("Copied to the clipboard")
-        closeAfterToast()
+        Task { @MainActor in
+            guard let data = await editor.copyAsync() else {
+                notify("Could not copy to the clipboard")
+                return
+            }
+            onCopiedToPasteboard?(.image(PaletteClipboardImage(png: data)))
+            draft.unsaved = false
+            notify("Copied to the clipboard")
+            closeAfterToast()
+        }
     }
 
     /// On-device Vision read of the image being edited. The window stays open so
@@ -815,7 +859,11 @@ struct AnnotateView: View {
                     notify("No link found")
                     return
                 }
-                NSWorkspace.shared.open(url)
+                guard NSWorkspace.shared.open(url) else {
+                    Log.shared.error("Annotator: could not open \(url.absoluteString)", source: "capture")
+                    notify("Could not open \(url.host ?? raw)")
+                    return
+                }
                 notify("Opened \(url.host ?? raw)")
             } else {
                 guard !recognition.text.isEmpty else {
@@ -824,7 +872,10 @@ struct AnnotateView: View {
                 }
                 let pasteboard = NSPasteboard.general
                 pasteboard.clearContents()
-                pasteboard.setString(recognition.text, forType: .string)
+                guard pasteboard.setString(recognition.text, forType: .string) else {
+                    notify("Could not copy text to the clipboard")
+                    return
+                }
                 ClipboardMonitor.notePaletteWrite(pasteboard.changeCount)
                 notify("Text copied (\(recognition.text.count) chars)")
             }
@@ -839,9 +890,9 @@ struct AnnotateView: View {
     }
 
     @discardableResult
-    private func save() -> Bool {
+    private func save() async -> Bool {
         do {
-            let url = try editor.save()
+            let url = try await editor.saveAsync()
             draft.unsaved = false
             notify("Saved \(url.lastPathComponent)")
             closeAfterToast()
@@ -866,13 +917,21 @@ struct AnnotateView: View {
         panel.allowedContentTypes = ext.lowercased() == "jpg" || ext.lowercased() == "jpeg" ? [.jpeg] : [.png]
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            _ = try editor.save(to: url)
-            draft.unsaved = false
-            notify("Saved \(url.lastPathComponent)")
-            closeAfterToast()
-        } catch {
-            notify("Save failed: \(error.localizedDescription)")
+        Task { @MainActor in
+            do {
+                _ = try await editor.saveAsync(to: url)
+                draft.unsaved = false
+                notify("Saved \(url.lastPathComponent)")
+                closeAfterToast()
+            } catch {
+                notify("Save failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func saveTapped() {
+        Task { @MainActor in
+            _ = await save()
         }
     }
 
@@ -880,8 +939,10 @@ struct AnnotateView: View {
         // Escape owns a drag in flight before it owns "Done": the Done button
         // carries the shortcut, so a cancel must be handled here too.
         if cancelDrag() { return }
-        if draft.unsaved, !save() { return }
-        close()
+        Task { @MainActor in
+            if draft.unsaved, !(await save()) { return }
+            close()
+        }
     }
 
     /// Puts a move or resize still under the mouse back where it started. The

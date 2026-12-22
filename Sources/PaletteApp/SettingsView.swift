@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import ApplicationServices
 import AVFoundation
 import CoreGraphics
@@ -26,6 +27,71 @@ private struct ProviderAliasEntry: Identifiable, Equatable {
     var id = UUID()
     var word: String
     var enabled: Bool
+}
+
+enum PluginStatusTone: Equatable {
+    case normal
+    case warning
+    case error
+}
+
+/// Pure presentation rules for the Plugins pane so status and permission
+/// wording stays testable without rendering SwiftUI.
+enum PluginSettingsPresentation {
+    static let allPermissionsAllowedSummary = "All permissions allowed"
+
+    static func decisionKey(pluginID: String, version: String) -> String {
+        "\(pluginID)\u{1f}\(version)"
+    }
+
+    static func displayStatus(for status: PluginStatus, disabledInConfig: Bool) -> String {
+        disabledInConfig ? PluginStatus.disabled.label : status.label
+    }
+
+    static func tone(for status: PluginStatus, disabledInConfig: Bool) -> PluginStatusTone {
+        if disabledInConfig { return .normal }
+        switch status {
+        case .disabled, .notStarted, .ready: return .normal
+        case .degraded: return .warning
+        case .invalid, .incompatible, .failed: return .error
+        }
+    }
+
+    static func permissionDecisionLabel(_ decision: PermissionDecision?) -> String {
+        switch decision {
+        case .allow: return "Allowed"
+        case .allowOnce: return "Allowed for this session"
+        case .deny: return "Denied"
+        case .none: return "Not requested (asks on first use)"
+        }
+    }
+
+    static func allPermissionsAllowed(
+        declared: [String],
+        decisions: [String: PermissionDecision]
+    ) -> Bool {
+        !declared.isEmpty && declared.allSatisfy { decisions[$0] == .allow }
+    }
+
+    static func showsAllowPermissions(
+        declared: [String],
+        decisions: [String: PermissionDecision]
+    ) -> Bool {
+        !declared.isEmpty && !allPermissionsAllowed(declared: declared, decisions: decisions)
+    }
+
+    static func showsResetPermissions(decisions: [String: PermissionDecision]) -> Bool {
+        !decisions.isEmpty
+    }
+
+    static func permissionsSummary(
+        declared: [String],
+        decisions: [String: PermissionDecision]
+    ) -> String? {
+        allPermissionsAllowed(declared: declared, decisions: decisions)
+            ? allPermissionsAllowedSummary
+            : nil
+    }
 }
 
 private enum AutoWallpaperIntervalUnit: String, CaseIterable {
@@ -278,6 +344,127 @@ private enum SaveState: Equatable {
     case failed(String)
 }
 
+/// Async, bounded-lifetime theme catalogue for the other-apps picker. The
+/// directory is read off-main on first display and again after FSEvents says
+/// a file changed; the body only reads `themes`.
+@MainActor
+final class ThemeCatalogModel: ObservableObject {
+    @Published private(set) var themes: [ThemeInfo] = []
+    private var directory: URL?
+    private var watcher: FSEventsWatcher?
+    private var reloadTask: Task<Void, Never>?
+    private var generation = 0
+
+    func monitor(_ url: URL) async {
+        stop()
+        directory = url
+        await reload()
+        watcher = FSEventsWatcher(paths: [url.path], latency: 0.5) { [weak self] in
+            Task { @MainActor [weak self] in self?.scheduleReload() }
+        }
+        do {
+            while !Task.isCancelled {
+                try await Task.sleep(for: .seconds(60))
+            }
+        } catch {
+            // Cancellation ends the monitor when the pane disappears.
+        }
+        stop()
+    }
+
+    func stop() {
+        watcher?.stop()
+        watcher = nil
+        reloadTask?.cancel()
+        reloadTask = nil
+        generation += 1
+    }
+
+    private func scheduleReload() {
+        reloadTask?.cancel()
+        reloadTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard let self, !Task.isCancelled else { return }
+            await self.reload()
+        }
+    }
+
+    deinit {
+        watcher?.stop()
+        reloadTask?.cancel()
+    }
+
+    private func reload() async {
+        guard let directory else { return }
+        generation += 1
+        let token = generation
+        let loaded = await Task.detached(priority: .userInitiated) {
+            ThemeLoader.catalog(themesDirectory: directory).sorted {
+                $0.shortDisplayName.localizedCaseInsensitiveCompare($1.shortDisplayName) == .orderedAscending
+            }
+        }.value
+        guard !Task.isCancelled, token == generation else { return }
+        themes = loaded
+    }
+}
+
+/// The order of a Settings save: config first, side files only after the
+/// config write succeeded. Kept pure so a failed apply can be proven not to
+/// touch bookmarks.toml or cron.toml.
+struct SettingsPersistOutcome: Equatable {
+    var configError: String?
+    var bookmarksSaved: Bool
+    var bookmarksError: String?
+    var cronSaved: Bool
+    var cronError: String?
+}
+
+enum SettingsPersistCoordinator {
+    static func perform(
+        bookmarksDirty: Bool,
+        bookmarksBlocked: Bool,
+        cronDirty: Bool,
+        cronBlocked: Bool,
+        applyConfig: () -> String?,
+        writeBookmarks: () throws -> Void,
+        writeCron: () throws -> Void
+    ) -> SettingsPersistOutcome {
+        if let error = applyConfig() {
+            return SettingsPersistOutcome(
+                configError: error,
+                bookmarksSaved: false,
+                bookmarksError: nil,
+                cronSaved: false,
+                cronError: nil
+            )
+        }
+        var outcome = SettingsPersistOutcome(
+            configError: nil,
+            bookmarksSaved: false,
+            bookmarksError: nil,
+            cronSaved: false,
+            cronError: nil
+        )
+        if bookmarksDirty, !bookmarksBlocked {
+            do {
+                try writeBookmarks()
+                outcome.bookmarksSaved = true
+            } catch {
+                outcome.bookmarksError = error.localizedDescription
+            }
+        }
+        if cronDirty, !cronBlocked {
+            do {
+                try writeCron()
+                outcome.cronSaved = true
+            } catch {
+                outcome.cronError = error.localizedDescription
+            }
+        }
+        return outcome
+    }
+}
+
 struct SettingsView: View {
     /// Scripted snapshots must not depend on a split-divider position saved by
     /// the user, so the tests pin the sidebar to its ideal width.
@@ -382,6 +569,14 @@ struct SettingsView: View {
     @State private var captureDisplays: [CaptureDisplay] = []
     @State private var fontFamilies: [String] = []
     @State private var pluginPermissionMessage: [String: String] = [:]
+    @State private var plugins: [PluginInfo]
+    @State private var pluginDiagnostics: [String]
+    @State private var pluginDecisions: [String: [String: PermissionDecision]] = [:]
+    @State private var themingIncludeStatuses: [String: ThemingIncludes.Status] = [:]
+    @State private var themingAdviceItems: [ThemingAdvice] = []
+    @State private var wallpaperFolderMissing = false
+    @State private var actionFeedbackMessage: String?
+    @StateObject private var themeCatalog = ThemeCatalogModel()
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -392,8 +587,6 @@ struct SettingsView: View {
     private let providers: [ProviderSettingsInfo]
     private let commands: [CatalogCommand]
     private let diagnostics: [String]
-    private let plugins: [PluginInfo]
-    private let pluginDiagnostics: [String]
     private let initialWebAppBrowser: String
     private let onApply: (PaletteConfig) -> String?
     private let onOpen: (URL) -> Void
@@ -406,6 +599,12 @@ struct SettingsView: View {
     private let onCronChanged: () -> Void
     /// Reads the newest saved run for a scheduled script.
     private let onLoadCronRun: @MainActor (String) async -> CronRun?
+    /// Runs the target-aware update or channel switch from Settings.
+    private let onUpdatePalette: () -> Void
+    /// Re-reads live plugin infos and diagnostics without rebuilding Settings.
+    private let onRefreshPlugins: (() -> (infos: [PluginInfo], diagnostics: [String]))?
+    /// Reads the stored and session permission decisions for one plugin version.
+    private let onFetchPluginDecisions: ((String, String) async -> [String: PermissionDecision])?
     /// Allows or resets a plugin's permission decisions; returns an error message.
     private let onPluginPermissions: ((String, String, [String], Bool) async -> String?)?
 
@@ -437,6 +636,9 @@ struct SettingsView: View {
         onForgetLearned: @escaping () async -> String?,
         onCronChanged: @escaping () -> Void = {},
         onLoadCronRun: @escaping @MainActor (String) async -> CronRun? = { _ in nil },
+        onUpdatePalette: @escaping () -> Void = {},
+        onRefreshPlugins: (() -> (infos: [PluginInfo], diagnostics: [String]))? = nil,
+        onFetchPluginDecisions: ((String, String) async -> [String: PermissionDecision])? = nil,
         onPluginPermissions: ((String, String, [String], Bool) async -> String?)? = nil
     ) {
         _config = State(initialValue: config)
@@ -456,7 +658,7 @@ struct SettingsView: View {
         let cronResult = CronConfigLoader.load(from: PalettePaths.resolve().cronFile)
         _cronScripts = State(initialValue: cronResult.config.scripts)
         _cronParseError = State(initialValue: cronResult.parseError)
-        _cronShellChoices = State(initialValue: CronShellDiscovery.discover())
+        _cronShellChoices = State(initialValue: [])
         _bindingRowIDs = State(initialValue: config.bindings.map { _ in UUID() })
         let order = config.providerOrder.isEmpty ? providers.map(\.id) : config.providerOrder
         let ordered = order.filter { id in providers.contains { $0.id == id } }
@@ -500,8 +702,8 @@ struct SettingsView: View {
         self.providers = providers
         self.commands = commands
         self.diagnostics = diagnostics
-        self.plugins = plugins
-        self.pluginDiagnostics = pluginDiagnostics
+        _plugins = State(initialValue: plugins)
+        _pluginDiagnostics = State(initialValue: pluginDiagnostics)
         self.initialWebAppBrowser = config.webAppBrowser
         self.onApply = onApply
         self.onOpen = onOpen
@@ -511,6 +713,9 @@ struct SettingsView: View {
         self.onForgetLearned = onForgetLearned
         self.onCronChanged = onCronChanged
         self.onLoadCronRun = onLoadCronRun
+        self.onUpdatePalette = onUpdatePalette
+        self.onRefreshPlugins = onRefreshPlugins
+        self.onFetchPluginDecisions = onFetchPluginDecisions
         self.onPluginPermissions = onPluginPermissions
         _theming = ObservedObject(wrappedValue: theming)
     }
@@ -526,6 +731,12 @@ struct SettingsView: View {
     private var dangerText: Color {
         guard let color = RGBA(hex: theme.palette.danger),
               let surface = RGBA(hex: theme.palette.surface) else { return danger }
+        return theme.color(PalettePalette.hex(PalettePalette.readable(color, on: surface, minimum: 4.5)))
+    }
+
+    private var successText: Color {
+        guard let color = RGBA(hex: theme.palette.success),
+              let surface = RGBA(hex: theme.palette.surface) else { return success }
         return theme.color(PalettePalette.hex(PalettePalette.readable(color, on: surface, minimum: 4.5)))
     }
 
@@ -672,6 +883,15 @@ struct SettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: .paletteSettingsJump)) { note in
             guard let anchor = note.object as? String else { return }
             settingsJump = SettingsJump(anchor: anchor, token: (settingsJump?.token ?? 0) + 1)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: PluginHost.statusChangedNotification)) { _ in
+            refreshPluginsFromHost()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .palettePluginPermissionsChanged)) { _ in
+            Task { await reloadPluginDecisions() }
+        }
+        .task {
+            await reloadPluginDecisions()
         }
         .frame(minWidth: 820, minHeight: 560)
         .background {
@@ -850,6 +1070,11 @@ struct SettingsView: View {
                 Image(systemName: "checkmark.circle")
                     .foregroundStyle(muted)
                 Text("Changes save automatically")
+            }
+            if let actionFeedbackMessage {
+                Text(actionFeedbackMessage)
+                    .foregroundStyle(dangerText)
+                    .lineLimit(1)
             }
             Spacer(minLength: 12)
             if issueCount > 0 {
@@ -1210,8 +1435,9 @@ struct SettingsView: View {
             .init(title: "Clamshell mode", tab: .general, anchor: "row-Clamshell mode (lid closed)", keywords: "lid closed ac power"),
             .init(title: "Timer sound", tab: .general, anchor: "row-Play a sound when a timer finishes", keywords: "timer sound notification finish"),
             .init(title: "Timer notification", tab: .general, anchor: "row-Show a notification when a timer finishes", keywords: "timer sound notification finish"),
-            .init(title: "Updates", tab: .general, anchor: "general-updates", keywords: "update upgrade homebrew brew release version check now automatic"),
-            .init(title: "Check for updates automatically", tab: .general, anchor: "row-Check for updates automatically", keywords: "update upgrade homebrew brew release version check automatic"),
+            .init(title: "Updates", tab: .general, anchor: "general-updates", keywords: "update upgrade homebrew brew release version check now automatic channel stable beta prerelease switch"),
+            .init(title: "Release channel", tab: .general, anchor: "row-Release channel", keywords: "update channel stable beta prerelease switch homebrew brew release version automatic"),
+            .init(title: "Check for updates automatically", tab: .general, anchor: "row-Check for updates automatically", keywords: "update upgrade homebrew brew release version check automatic channel stable beta"),
             .init(title: "Editor", tab: .general, anchor: "row-Editor", keywords: "editor neovide vscode cursor zed"),
             .init(title: "Terminal", tab: .general, anchor: "row-Terminal", keywords: "terminal binary zellij project command embedded"),
             .init(title: "Terminal app", tab: .general, anchor: "row-Terminal app", keywords: "terminal kitty ghostty ssh docker github external app"),
@@ -1276,7 +1502,7 @@ struct SettingsView: View {
             .init(title: "Provider aliases", tab: .providers, anchor: "providers-default", keywords: "provider alias shortcut"),
             .init(title: "Provider Files", tab: .providerFiles, anchor: "providers-files", keywords: "provider commands.toml folder"),
             .init(title: "Missing tools", tab: .providers, anchor: "providers-missing-tools", keywords: "install brew missing tool devx gh fzf copy command"),
-            .init(title: "Plugins", tab: .plugins, anchor: "plugins-list", keywords: "plugins capabilities capability implementation picker selection fallback prefer disabled enable permissions allow reset manifests incompatible degraded diagnostics"),
+            .init(title: "Plugins", tab: .plugins, anchor: "plugins-list", keywords: "plugins capabilities capability implementation picker selection fallback prefer disabled enable permissions allow reset allowed denied session on demand ready permission state manifests incompatible degraded diagnostics"),
             .init(title: "File indexing", tab: .providers, anchor: "providers-indexing", keywords: "home folder index consent fd walk permissions privacy"),
             .init(title: "Config Files", tab: .configFiles, anchor: "config-files", keywords: "config log crash backup export reveal diagnostics"),
             .init(title: "Diagnostics", tab: .diagnostics, anchor: "diagnostics-lines", keywords: "diagnostics startup warnings log"),
@@ -1493,30 +1719,39 @@ struct SettingsView: View {
         // An empty list would silently hide every file; keep the defaults.
         next.cheatsheets.extensions = extensions.isEmpty ? CheatsheetConfig().extensions : extensions
 
-        if bookmarksDirty, bookmarksError == nil {
-            do {
+        let outcome = SettingsPersistCoordinator.perform(
+            bookmarksDirty: bookmarksDirty,
+            bookmarksBlocked: bookmarksError != nil,
+            cronDirty: cronDirty,
+            cronBlocked: cronParseError != nil,
+            applyConfig: { onApply(next) },
+            writeBookmarks: {
                 try BookmarkStore.save(bookmarks, to: PalettePaths.resolve().bookmarksFile)
-                bookmarksDirty = false
-                bookmarksSaveError = nil
-            } catch {
-                bookmarksSaveError = error.localizedDescription
-            }
-        }
-
-        if cronDirty, cronParseError == nil {
-            do {
+            },
+            writeCron: {
                 try CronConfigStore.save(cronScripts, to: PalettePaths.resolve().cronFile)
-                cronDirty = false
-                cronSaveError = nil
-                onCronChanged()
-            } catch {
-                cronSaveError = error.localizedDescription
             }
-        }
-
-        if let error = onApply(next) {
+        )
+        if let error = outcome.configError {
+            // A rejected config leaves dirty flags and both side files alone
+            // so the next edit retries instead of losing the user's rows.
             saveState = .failed(error)
-        } else if let bookmarksSaveError {
+            return
+        }
+        if outcome.bookmarksSaved {
+            bookmarksDirty = false
+            bookmarksSaveError = nil
+        } else if let error = outcome.bookmarksError {
+            bookmarksSaveError = error
+        }
+        if outcome.cronSaved {
+            cronDirty = false
+            cronSaveError = nil
+            onCronChanged()
+        } else if let error = outcome.cronError {
+            cronSaveError = error
+        }
+        if let bookmarksSaveError {
             savedConfig = next
             saveState = .failed("bookmarks.toml: \(bookmarksSaveError)")
         } else if let cronSaveError {
@@ -1700,7 +1935,7 @@ struct SettingsView: View {
                 HStack(spacing: 8) {
                     Button("Open accessibility settings") {
                         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-                            NSWorkspace.shared.open(url)
+                            openExternal(url)
                         }
                     }
                     Button("Check again") {
@@ -1733,9 +1968,27 @@ struct SettingsView: View {
 
             card("Updates", anchor: "general-updates") {
                 toggleRow("Check for updates automatically", isOn: $config.updates.automatic)
+                pickerRow("Release channel") {
+                    Picker("Release channel", selection: updateChannelBinding) {
+                        ForEach(UpdateChannel.allCases, id: \.self) { channel in
+                            Text(channel.title).tag(channel)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 260)
+                }
+                Text(updateChannelSummary)
+                    .font(.caption)
+                    .foregroundStyle(muted)
                 HStack(spacing: 8) {
                     Button("Check now") { updates.checkNow() }
                         .disabled(updates.status == .checking)
+                    if let release = updates.available {
+                        Button(release.isChannelSwitch ? "Switch to \(release.channel.title)" : "Update") {
+                            onUpdatePalette()
+                        }
+                    }
                     if updates.status == .checking {
                         PaletteSpinner()
                     }
@@ -1748,7 +2001,7 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(muted)
             } footer: {
-                Text("Homebrew installs updates; Palette only tells you. A newer release appears in the menu bar with an Update command that runs brew in the embedded terminal.")
+                Text("Palette checks the selected release channel and never installs anything itself. Updates and channel switches run Homebrew in the background; the detached updater survives Palette quitting during a cask switch, logs to update.log in the state folder, and reopens Palette when Homebrew finishes.")
             }
 
             card("Apps", anchor: "general-apps") {
@@ -1908,12 +2161,32 @@ struct SettingsView: View {
 
     // MARK: - About
 
+    private var updateChannelBinding: Binding<UpdateChannel> {
+        Binding(
+            get: {
+                UpdatePolicy.effectiveChannel(
+                    configured: config.updates.channel,
+                    currentVersion: updates.currentVersion
+                )
+            },
+            set: { config.updates.channel = $0 }
+        )
+    }
+
+    private var updateChannelSummary: String {
+        "Installed \(updates.currentVersion) (\(updates.installedChannel.title)). Checking \(updates.selectedChannel.title) releases."
+    }
+
     private var updateStatusText: String {
         switch updates.status {
         case .idle: return ""
         case .checking: return "Checking…"
         case .upToDate: return "Up to date"
-        case .available(let version): return "Palette \(version) available"
+        case .available(let version):
+            if let release = updates.available, release.isChannelSwitch {
+                return "Palette \(version) available — switch to \(release.channel.title)"
+            }
+            return "Palette \(version) available"
         case .failed(let message): return message
         }
     }
@@ -1957,11 +2230,16 @@ struct SettingsView: View {
                 }
                 .font(theme.font(size: 12))
                 Button(copiedDiagnostics ? "Copied" : "Copy Diagnostics") {
-                    AboutInfo.copyDiagnostics()
-                    copiedDiagnostics = true
-                    Task {
-                        try? await Task.sleep(for: .seconds(1.5))
+                    if AboutInfo.copyDiagnostics() {
+                        copiedDiagnostics = true
+                        actionFeedbackMessage = nil
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.5))
+                            copiedDiagnostics = false
+                        }
+                    } else {
                         copiedDiagnostics = false
+                        actionFeedbackMessage = "Could not copy diagnostics to the clipboard."
                     }
                 }
                 .controlSize(.small)
@@ -2019,9 +2297,17 @@ struct SettingsView: View {
     }
 
     private func aboutLink(_ title: String, _ url: URL) -> some View {
-        Button(title) { NSWorkspace.shared.open(url) }
+        Button(title) { openExternal(url) }
             .buttonStyle(.link)
             .font(theme.font(size: 12))
+    }
+
+    private func openExternal(_ url: URL) {
+        if LauncherService().openURL(url.absoluteString) {
+            actionFeedbackMessage = nil
+        } else {
+            actionFeedbackMessage = "Could not open \(url.absoluteString)."
+        }
     }
 
     private var keepAwakeBinding: Binding<Bool> {
@@ -2703,38 +2989,45 @@ struct SettingsView: View {
                 card("Targets", anchor: "theming-targets") {
                     ForEach(ThemingTarget.allCases) { target in
                         if target.isImplemented {
-                            let status = theming.includeStatus(for: target)
+                            let status = themingIncludeStatuses[target.rawValue]
                             VStack(alignment: .leading, spacing: 2) {
                                 Toggle(target.title, isOn: themingTargetBinding(target))
                                     .toggleStyle(.checkbox)
                                     .font(theme.font(size: 13))
-                                Text(status.available
-                                    ? status.note
-                                    : "Unavailable — \(target.unavailableReason ?? target.includeHint)")
-                                    .font(.caption)
-                                    .foregroundStyle(muted)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                if status.installed {
-                                    HStack(spacing: 8) {
-                                        Text(theming.reloadStatus(for: target).message)
-                                            .font(.caption)
-                                            .foregroundStyle(muted)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                        if ThemingReload.canAttempt(target) {
-                                            Button("Reload") {
-                                                Task { @MainActor in await theming.reload(target) }
+                                if let status {
+                                    Text(status.available
+                                        ? status.note
+                                        : "Unavailable — \(target.unavailableReason ?? target.includeHint)")
+                                        .font(.caption)
+                                        .foregroundStyle(muted)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    if status.installed {
+                                        HStack(spacing: 8) {
+                                            Text(theming.reloadStatus(for: target).message)
+                                                .font(.caption)
+                                                .foregroundStyle(muted)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                            if ThemingReload.canAttempt(target) {
+                                                Button("Reload") {
+                                                    Task { @MainActor in await theming.reload(target) }
+                                                }
+                                                .controlSize(.small)
+                                                .help("Ask the running app to re-read the Palette colours. Palette never restarts it.")
                                             }
-                                            .controlSize(.small)
-                                            .help("Ask the running app to re-read the Palette colours. Palette never restarts it.")
-                                        }
-                                        if target == .zellij {
-                                            Button("Open themed session") {
-                                                onOpenThemedZellij()
+                                            if target == .zellij {
+                                                Button("Open themed session") {
+                                                    onOpenThemedZellij()
+                                                }
+                                                .controlSize(.small)
+                                                .help("Open a new kitty window on a fresh Palette zellij session. zellij reads the palette only at session start, so a running session keeps its old colours.")
                                             }
-                                            .controlSize(.small)
-                                            .help("Open a new kitty window on a fresh Palette zellij session. zellij reads the palette only at session start, so a running session keeps its old colours.")
                                         }
                                     }
+                                } else {
+                                    Text("Checking included apps…")
+                                        .font(.caption)
+                                        .foregroundStyle(muted)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
                         } else {
@@ -2808,7 +3101,7 @@ struct SettingsView: View {
             .onAppear { prepareTemplates() }
 
             if config.theming.enabled {
-                let advice = themingAdvice
+                let advice = themingAdviceItems
                 if !advice.isEmpty {
                     card("Recommendations", anchor: "theming-recommendations") {
                         ForEach(advice) { item in
@@ -2848,16 +3141,62 @@ struct SettingsView: View {
                 }
             }
         }
+        .task(id: themingStatusTaskID) {
+            await loadThemingStatuses()
+        }
+        .task(id: themesDirectory.path) {
+            await themeCatalog.monitor(themesDirectory)
+        }
     }
 
-    /// Scans the user's own config for lines that beat the palette. Cheap
-    /// enough to recompute: a handful of small files, and the card has to
-    /// refresh after Apply or a target toggle.
-    private var themingAdvice: [ThemingAdvice] {
-        ThemingAdvice.scan(
-            home: palettePaths.home,
-            enabledTargets: Set(config.theming.targets.compactMap(ThemingTarget.init(rawValue:)))
-        )
+    /// Re-runs the include-status and conflict scan off the main actor when
+    /// relevant config, theme or directory state changes.
+    private var themingStatusTaskID: String {
+        let result = theming.lastResult
+        return [
+            config.theming.enabled ? "1" : "0",
+            config.theming.theme,
+            config.theming.source.rawValue,
+            config.theming.wallpaperDirectory,
+            themesDirectory.path,
+            config.theming.targets.sorted().joined(separator: ","),
+            theme.name,
+            theme.appearance,
+            theming.status,
+            result?.status ?? "",
+            result?.written.joined(separator: ",") ?? "",
+            result?.targets.map(\.note).joined(separator: "|") ?? "",
+            theming.reloadStatuses.values.map(\.message).sorted().joined(separator: "|"),
+        ].joined(separator: "\u{1f}")
+    }
+
+    @MainActor
+    private func loadThemingStatuses() async {
+        let targets = ThemingTarget.allCases.filter(\.isImplemented)
+        let enabled = Set(config.theming.targets.compactMap(ThemingTarget.init(rawValue:)))
+        let includes = theming.includes
+        let home = palettePaths.home
+        let wallpaperPath = config.theming.wallpaperDirectory
+        let loaded = await Task.detached(priority: .utility) {
+            () -> ([String: ThemingIncludes.Status], [ThemingAdvice], Bool) in
+            var statuses: [String: ThemingIncludes.Status] = [:]
+            for target in targets {
+                statuses[target.rawValue] = includes.status(for: target)
+            }
+            let advice = ThemingAdvice.scan(home: home, enabledTargets: enabled)
+            let trimmed = wallpaperPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            let missing: Bool
+            if !trimmed.isEmpty, let url = WallpaperLibrary.directory(path: wallpaperPath) {
+                missing = !FileManager.default.fileExists(atPath: url.path)
+            } else {
+                missing = false
+            }
+            return (statuses, advice, missing)
+        }.value
+        guard !Task.isCancelled else { return }
+        themingIncludeStatuses = loaded.0
+        themingAdviceItems = loaded.1
+        wallpaperFolderMissing = loaded.2
     }
 
     /// Warning copy is body text, so it needs 4.5:1 on the card surface; the
@@ -2866,13 +3205,6 @@ struct SettingsView: View {
         guard let color = RGBA(hex: theme.palette.warning),
               let surface = RGBA(hex: theme.palette.surface) else { return warning }
         return theme.color(PalettePalette.hex(PalettePalette.readable(color, on: surface, minimum: 4.5)))
-    }
-
-    private var wallpaperFolderMissing: Bool {
-        let path = config.theming.wallpaperDirectory
-        guard !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let url = WallpaperLibrary.directory(path: path) else { return false }
-        return !FileManager.default.fileExists(atPath: url.path)
     }
 
     /// What the selected targets actually put on disk: a marker block, a
@@ -2894,15 +3226,21 @@ struct SettingsView: View {
     private var otherAppsThemeBinding: Binding<String> {
         Binding(
             get: {
-                ThemeLoader.themeID(for: config.theming.theme, themesDirectory: themesDirectory)
-                    ?? config.theming.theme
+                let value = config.theming.theme
+                guard !value.isEmpty else { return value }
+                if let match = themeCatalog.themes.first(where: {
+                    $0.name == value || $0.displayName == value || $0.shortDisplayName == value
+                }) {
+                    return match.name
+                }
+                return value
             },
             set: { config.theming.theme = $0 }
         )
     }
 
     private var otherAppsThemeChoices: [ThemeInfo] {
-        let themes = themeCatalogThemes
+        let themes = themeCatalog.themes
         let selected = otherAppsThemeBinding.wrappedValue
         guard !selected.isEmpty, !themes.contains(where: { $0.name == selected }) else {
             return themes
@@ -2914,12 +3252,6 @@ struct SettingsView: View {
             isBuiltin: false
         )
         return [missing] + themes
-    }
-
-    private var themeCatalogThemes: [ThemeInfo] {
-        ThemeLoader.catalog(themesDirectory: themesDirectory).sorted {
-            $0.shortDisplayName.localizedCaseInsensitiveCompare($1.shortDisplayName) == .orderedAscending
-        }
     }
 
     private func themingTargetBinding(_ target: ThemingTarget) -> Binding<Bool> {
@@ -2993,7 +3325,7 @@ struct SettingsView: View {
 
     private func openTemplatesFolder() {
         prepareTemplates()
-        NSWorkspace.shared.open(theming.templatesDirectory)
+        onOpen(theming.templatesDirectory)
     }
 
     private func resetTemplates() {
@@ -3009,8 +3341,10 @@ struct SettingsView: View {
     }
 
     private func copyInclude(_ hint: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(hint, forType: .string)
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(hint, forType: .string)
+        ClipboardMonitor.notePaletteWrite(pasteboard.changeCount)
         copiedInclude = hint
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(2))
@@ -3021,8 +3355,10 @@ struct SettingsView: View {
     private func copyAdvice(_ advice: ThemingAdvice) {
         let location = advice.file + (advice.line.map { ":\($0)" } ?? "")
         let text = "\(location)\n\(advice.message)\n\(advice.suggestion)"
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+        ClipboardMonitor.notePaletteWrite(pasteboard.changeCount)
         copiedAdvice = advice.id
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(2))
@@ -3630,8 +3966,12 @@ struct SettingsView: View {
                                     TextField("Name", text: $script.name)
                                         .settingsField()
                                 }
-                                fieldRow("Command", anchor: "row-cron-\(script.id)-command") {
-                                    TextField("echo hello", text: $script.command)
+                                fieldRow(
+                                    "Script path",
+                                    help: "Absolute or ~ path to an executable script. Legacy shell commands still run.",
+                                    anchor: "row-cron-\(script.id)-command"
+                                ) {
+                                    TextField("~/scripts/backup.sh", text: $script.command)
                                         .settingsField()
                                         .font(.system(.body, design: .monospaced))
                                 }
@@ -3646,7 +3986,7 @@ struct SettingsView: View {
                                 }
                                 fieldRow(
                                     "Shell",
-                                    help: "Absolute path to an installed shell. Discovered from /etc/shells and $SHELL.",
+                                    help: "Installed executable shells discovered from /etc/shells, $SHELL and PATH.",
                                     anchor: "row-cron-\(script.id)-shell"
                                 ) {
                                     PaletteMenuPicker(
@@ -3696,11 +4036,13 @@ struct SettingsView: View {
                         }
                         HStack(spacing: 8) {
                             Button("Add script") {
-                                let shell = cronShellChoices.first ?? CronShellDiscovery.defaultShell()
-                                cronScripts.append(CronScript.makeNew(
-                                    existingIDs: cronScripts.map(\.id),
-                                    shell: shell
-                                ))
+                                Task { @MainActor in
+                                    let snapshot = await loadCronShells()
+                                    cronScripts.append(CronScript.makeNew(
+                                        existingIDs: cronScripts.map(\.id),
+                                        shell: snapshot.defaultShell
+                                    ))
+                                }
                             }
                             Button("Reveal cron.toml") {
                                 reveal(PalettePaths.resolve().cronFile.path)
@@ -3718,21 +4060,25 @@ struct SettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .task {
+            _ = await loadCronShells()
+        }
         .task(id: cronScripts.map(\.id).joined(separator: ",")) {
             await loadCronLatestRuns()
         }
     }
 
+    @discardableResult
+    private func loadCronShells() async -> CronShellSnapshot {
+        let snapshot = await CronShellCache.shared.snapshot()
+        cronShellChoices = snapshot.shells
+        return snapshot
+    }
+
     private func cronShellOptions(for current: String) -> [String] {
         var choices = cronShellChoices
-        if choices.isEmpty {
-            choices = CronShellDiscovery.discover()
-        }
         if !current.isEmpty, !choices.contains(current) {
             choices.append(current)
-        }
-        if choices.isEmpty {
-            choices.append(CronShellDiscovery.defaultShell())
         }
         return choices
     }
@@ -4556,27 +4902,86 @@ struct SettingsView: View {
     }
 
     private func pluginDisplayStatus(_ plugin: PluginInfo) -> String {
-        if config.plugins.disabled.contains(where: { $0.lowercased() == plugin.id.lowercased() }) {
-            return "disabled"
+        let disabled = config.plugins.disabled.contains { $0.lowercased() == plugin.id.lowercased() }
+        return PluginSettingsPresentation.displayStatus(for: plugin.status, disabledInConfig: disabled)
+    }
+
+    private func pluginDisplayTone(_ plugin: PluginInfo) -> PluginStatusTone {
+        let disabled = config.plugins.disabled.contains { $0.lowercased() == plugin.id.lowercased() }
+        return PluginSettingsPresentation.tone(for: plugin.status, disabledInConfig: disabled)
+    }
+
+    private func pluginToneColor(_ tone: PluginStatusTone) -> Color {
+        switch tone {
+        case .normal: return muted
+        case .warning: return warningText
+        case .error: return dangerText
         }
-        if case .disabled = plugin.status {
-            return "not started"
+    }
+
+    private func pluginPermissionColor(_ decision: PermissionDecision?) -> Color {
+        switch decision {
+        case .allow: return successText
+        case .allowOnce: return warningText
+        case .deny: return dangerText
+        case .none: return muted
         }
-        return plugin.status.label
+    }
+
+    private func pluginDecisions(for plugin: PluginInfo) -> [String: PermissionDecision] {
+        guard let version = plugin.version else { return [:] }
+        return pluginDecisions[PluginSettingsPresentation.decisionKey(pluginID: plugin.id, version: version)] ?? [:]
+    }
+
+    private func refreshPluginsFromHost() {
+        guard let onRefreshPlugins else { return }
+        let snapshot = onRefreshPlugins()
+        plugins = snapshot.infos
+        pluginDiagnostics = snapshot.diagnostics
+        Task { await reloadPluginDecisions() }
+    }
+
+    private func reloadPluginDecisions() async {
+        guard let onFetchPluginDecisions else { return }
+        var loaded: [String: [String: PermissionDecision]] = [:]
+        for plugin in plugins {
+            guard let version = plugin.version else { continue }
+            let key = PluginSettingsPresentation.decisionKey(pluginID: plugin.id, version: version)
+            loaded[key] = await onFetchPluginDecisions(plugin.id, version)
+        }
+        pluginDecisions = loaded
     }
 
     private func updatePluginPermissions(_ plugin: PluginInfo, allow: Bool, version: String) {
         guard let onPluginPermissions else { return }
+        let key = PluginSettingsPresentation.decisionKey(pluginID: plugin.id, version: version)
         Task { @MainActor in
             let error = await onPluginPermissions(plugin.id, version, plugin.permissions, allow)
-            pluginPermissionMessage[plugin.id] = error ?? (allow
+            if let error {
+                pluginPermissionMessage[plugin.id] = error
+                return
+            }
+            pluginPermissionMessage[plugin.id] = allow
                 ? "Permissions allowed"
-                : "Permissions reset; the next call asks again")
+                : "Permissions reset; the next call asks again"
+            if let onFetchPluginDecisions {
+                pluginDecisions[key] = await onFetchPluginDecisions(plugin.id, version)
+            } else if allow {
+                var updated = pluginDecisions[key] ?? [:]
+                for permission in plugin.permissions {
+                    updated[permission] = .allow
+                }
+                pluginDecisions[key] = updated
+            } else {
+                pluginDecisions[key] = [:]
+            }
         }
     }
 
     private func pluginRow(_ plugin: PluginInfo) -> some View {
         let status = pluginDisplayStatus(plugin)
+        let tone = pluginDisplayTone(plugin)
+        let decisions = pluginDecisions(for: plugin)
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(plugin.name).fontWeight(.medium)
@@ -4591,7 +4996,7 @@ struct SettingsView: View {
                 Spacer()
                 Text(status)
                     .font(.caption)
-                    .foregroundStyle(status.hasPrefix("ready") || status == "not started" ? muted : dangerText)
+                    .foregroundStyle(pluginToneColor(tone))
                     .fixedSize(horizontal: false, vertical: true)
             }
             Text("id: \(plugin.id) · triggers: \(plugin.triggers.isEmpty ? "none" : plugin.triggers.joined(separator: ", ")) · capabilities: \(plugin.capabilities.isEmpty ? "none" : plugin.capabilities.joined(separator: ", "))")
@@ -4599,24 +5004,54 @@ struct SettingsView: View {
                 .foregroundStyle(muted)
                 .fixedSize(horizontal: false, vertical: true)
             if !plugin.permissions.isEmpty {
-                Text("permissions: \(plugin.permissions.map { PluginPermissionDescriptions.plainEnglish($0) }.joined(separator: ", "))")
+                Text("Permissions")
                     .font(.caption)
+                    .fontWeight(.medium)
                     .foregroundStyle(muted)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(plugin.permissions, id: \.self) { permission in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(PluginPermissionDescriptions.plainEnglish(permission))
+                            Text(permission)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(muted)
+                            Spacer(minLength: 8)
+                            Text(PluginSettingsPresentation.permissionDecisionLabel(decisions[permission]))
+                                .foregroundStyle(pluginPermissionColor(decisions[permission]))
+                        }
+                        .font(.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let summary = PluginSettingsPresentation.permissionsSummary(
+                        declared: plugin.permissions,
+                        decisions: decisions
+                    ) {
+                        Text(summary)
+                            .font(.caption)
+                            .foregroundStyle(successText)
+                    }
+                }
             }
             HStack(spacing: 8) {
                 Toggle("Enabled", isOn: pluginToggleBinding(plugin))
                     .toggleStyle(.checkbox)
                     .font(.caption)
                 if onPluginPermissions != nil, !plugin.permissions.isEmpty, let version = plugin.version {
-                    Button("Allow permissions") {
-                        updatePluginPermissions(plugin, allow: true, version: version)
+                    if PluginSettingsPresentation.showsAllowPermissions(
+                        declared: plugin.permissions,
+                        decisions: decisions
+                    ) {
+                        Button("Allow permissions") {
+                            updatePluginPermissions(plugin, allow: true, version: version)
+                        }
+                        .controlSize(.small)
                     }
-                    .controlSize(.small)
-                    Button("Reset permissions") {
-                        updatePluginPermissions(plugin, allow: false, version: version)
+                    if PluginSettingsPresentation.showsResetPermissions(decisions: decisions) {
+                        Button("Reset permissions") {
+                            updatePluginPermissions(plugin, allow: false, version: version)
+                        }
+                        .controlSize(.small)
                     }
-                    .controlSize(.small)
                 }
                 if let message = pluginPermissionMessage[plugin.id] {
                     Text(message)
@@ -4675,7 +5110,7 @@ struct SettingsView: View {
                     }
                 }
             } footer: {
-                Text("Plugins come from the bundled Resources/Plugins folder and ~/.config/palette/plugins; a user plugin with the same id overrides the bundled one. Invalid manifests never run and are listed here with their diagnostics. Choosing an implementation writes [capabilities]; disabling a plugin writes [plugins] disabled. A disabled or missing choice falls back to the next implementation or the built-in provider, and its trigger says why.")
+                Text("Plugins come from the bundled Resources/Plugins folder and ~/.config/palette/plugins; a user plugin with the same id overrides the bundled one. Enabled plugins start on first use (on demand) and show ready while their process is running. Invalid manifests never run and are listed here with their diagnostics. Choosing an implementation writes [capabilities]; disabling a plugin writes [plugins] disabled. A disabled or missing choice falls back to the next implementation or the built-in provider, and its trigger says why.")
             }
         }
     }
@@ -4849,8 +5284,10 @@ struct SettingsView: View {
     }
 
     private func copyToPasteboard(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+        ClipboardMonitor.notePaletteWrite(pasteboard.changeCount)
     }
 
     private var providerFilterField: some View {
@@ -5218,7 +5655,7 @@ struct SettingsView: View {
     private var resetSummary: String {
         switch selectedTab {
         case .general:
-            return "Restores the editor, terminal, terminal app, notification, update-check, clipboard-history, and command-prefix defaults. Startup, permissions, and power are left alone."
+            return "Restores the editor, terminal, terminal app, notification, update-check and release-channel, clipboard-history, and command-prefix defaults. Startup, permissions, and power are left alone."
         case .launcher:
             return "Restores launcher position, search-field behaviour, and layout defaults."
         case .appearance:
@@ -5420,6 +5857,8 @@ extension Notification.Name {
     static let paletteSettingsClearSearch = Notification.Name("palette.settings.clearSearch")
     /// Sets the Settings search field from a script, for the same reason.
     static let paletteSettingsSearch = Notification.Name("palette.settings.search")
+    /// Plugin permission decisions changed outside the pane; refetch them in place.
+    static let palettePluginPermissionsChanged = Notification.Name("palette.pluginPermissionsChanged")
 }
 
 /// Borderless AppKit field that records a real key press instead of asking the

@@ -16,7 +16,10 @@ There are two kinds:
 The old `engine = "paths"` `provider.toml` format is rejected with a migration
 diagnostic; use the bundled files plugins or a plugin instead. Bundled plugins
 ship inside the app under `Resources/Plugins`; a user plugin with the same `id`
-overrides the bundled one.
+overrides the bundled one. For a copy-paste minimal plugin see README →
+**Create a plugin**; the full third-party example is
+[Resources/Examples/plugins/sh.1password](Resources/Examples/plugins/sh.1password/README.md),
+and the bundled `palette-plugin` agent skill covers the same workflow.
 
 ## 1. Plugin manifest
 
@@ -68,8 +71,10 @@ default = "Personal"
 - `permissions` accepts `clipboard`, `notify`, `terminal`, `network`,
   `files.read`, `files.write` and `secret.<key>`; unknown capabilities,
   permissions or protocol versions fail validation. Unknown keys warn.
-  `requires` accepts `platform`, `tool` (resolved with the tool locator) and
-  `plugin` (`id@range`).
+  `terminal` is required for a plugin's `openTerminal` host call and for its
+  rows to expose `run` or `openPathWith` actions; without the declared and
+  granted permission those actions are dropped. `requires` accepts `platform`,
+  `tool` (resolved with the tool locator) and `plugin` (`id@range`).
 - Validation runs on every manifest before anything starts. Errors are
   diagnostics and the plugin never runs; warnings still load.
   `palette plugins validate [path]` prints `error`/`warning` lines with the
@@ -254,6 +259,8 @@ Provider → host:
 | `custom` | any JSON | sent back to the provider via `activate` |
 
 Declarative actions mean most providers never need to implement side effects.
+For plugin rows, `run` and `openPathWith` are executing actions: they survive
+only when the plugin declared and was granted `terminal` for that version.
 
 ### 3.5 Host requests
 
@@ -481,12 +488,18 @@ Copy a plugin directory into `~/.config/palette/plugins/` so the directory name
 equals its `id`, or install from git with the CLI. The app watches the plugins
 directory, reloads manifests, and asks for declared permissions on first use
 (Allow / Allow once / Deny, stored per plugin version). Settings → Plugins
-shows capability pickers, enable/disable toggles, Allow/Reset permission
-buttons and lifecycle diagnostics; pickers write `[capabilities]`, toggles
-write `[plugins] disabled`, and `[plugins.prefer]` / `[plugins.pin]` remain
-config-file controls. Secrets are read/written by the plugin through the host
-`secret` service behind `secret.<key>` grants and stored in
-`$XDG_STATE_HOME/palette/plugins.db` (0600).
+shows capability pickers, live plugin status (**on demand**, **ready**,
+**disabled**, or a reason when degraded/invalid), enable/disable toggles, each
+declared permission with its current state, Allow/Reset buttons only when
+there is something to change, and lifecycle diagnostics; pickers write
+`[capabilities]`, toggles write `[plugins] disabled`, and `[plugins.prefer]` /
+`[plugins.pin]` remain config-file controls. Secrets are read/written by the
+plugin through the host `secret` service behind `secret.<key>` grants and
+stored AES-GCM sealed in `$XDG_STATE_HOME/palette/plugins.db` (0600), with the
+random 32-byte key in `plugins.db.key` (0600); legacy plaintext rows are sealed
+in place when read. Clipboard history ignores copies from 1Password, Bitwarden
+desktop, Apple Passwords and Keychain Access by default (`[clipboard]
+ignored_apps` replaces the list).
 
 ### Palette CLI, Unix socket and MCP
 
@@ -505,18 +518,24 @@ Palette.app/Contents/Helpers/palette plugins validate [path]  # runs locally, no
 Palette.app/Contents/Helpers/palette plugins enable <id>
 Palette.app/Contents/Helpers/palette plugins disable <id>
 Palette.app/Contents/Helpers/palette plugins install git+<url> [--ref <branch|tag>] [--force]  # local
+Palette.app/Contents/Helpers/palette skills list
+Palette.app/Contents/Helpers/palette skills path
+Palette.app/Contents/Helpers/palette skills install <name>... [--dir <dir>] [--force]
 Palette.app/Contents/Helpers/palette mcp                  # MCP server on stdio
 ```
 
 `--trigger` binds the search to a provider trigger; `--json` prints the
 `{items, parsed}` result as one JSON line and the default prints one readable
-row per line. `action` accepts a stable item id or a row object. `palette
-watch` prints each `search` notification as a JSON line (`partial: true` rows
-followed by `partial: false`) until the final update or Ctrl-C, which sends the
-`cancel` notification.
+row per line. `action` accepts a stable item id or a row object; a row object
+resolves only against rows in the host cache or panel, caller-supplied actions
+are ignored, and executing actions (`run`, or `openPathWith` with `create`) are
+refused over the socket. `palette watch` prints each `search` notification as a
+JSON line (`partial: true` rows followed by `partial: false`) until the final
+update or Ctrl-C, which sends the `cancel` notification.
 
-`palette plugins validate` and `palette plugins install` run locally without
-the app. `palette plugins install` shallow-clones `git+<url>` (for example
+`palette plugins validate`, `palette plugins install` and the `skills` commands
+run locally without the app. `palette plugins install` shallow-clones
+`git+<url>` (for example
 `git+https://host/plugin.git`, or `git+file:///path/to/repo` for a local repo)
 into a temp directory, requires `plugin.toml` at the repo root, validates it
 with the same rules as `validate` (id equals the plugin directory name,
@@ -530,11 +549,27 @@ next refresh. The `git+` URL is passed as a separate argv entry to `git clone`
 set.
 
 If the app is not running, socket commands exit 2 with `Palette is not running`
-and never auto-launch the GUI. `palette plugins list` reads the live host's
-installed plugins, status, triggers, permissions and diagnostics;
-`enable`/`disable` mutate `[plugins] disabled` in config and take effect
-without restarting. `palette mcp` serves MCP on stdio; its four tools
-`palette_search`, `palette_action`, `palette_clipboard` and `palette_theme`
-map directly onto the socket methods `search`, `action`,
+and never auto-launch the GUI. `palette plugins validate`, `palette plugins
+install` and the `skills` commands run locally without the app. `palette
+plugins list` reads the live host's installed plugins, status, triggers,
+permissions and diagnostics; `enable`/`disable` mutate `[plugins] disabled` in
+config and take effect without restarting. `palette mcp` serves MCP on stdio;
+its four tools `palette_search`, `palette_action`, `palette_clipboard` and
+`palette_theme` map directly onto the socket methods `search`, `action`,
 `clipboard.read`/`clipboard.write` and
 `theme.current`/`theme.list`/`theme.apply`.
+
+### Agent skills
+
+Palette bundles two agent skills in `Resources/Skills/` (packaged in the app at
+`Palette.app/Contents/Resources/Skills/`): `palette` (CLI, socket and MCP
+usage) and `palette-plugin` (plugin authoring, validation and installation).
+`palette skills list` lists them with descriptions, `palette skills path` prints
+the bundled skills directory, and `palette skills install <name>... [--dir
+<dir>] [--force]` copies the named skills to `--dir`, defaulting to
+`~/.agents/skills` (or `PALETTE_AGENT_SKILLS_DIR` when set); it refuses to
+overwrite an existing skill unless `--force` is passed and runs locally without
+the app. To expose the MCP server to an agent, add a stdio MCP server whose
+command is `Palette.app/Contents/Helpers/palette` and args `["mcp"]` (for
+example under `mcpServers` in the agent's config); Palette must be running for
+the socket tools.

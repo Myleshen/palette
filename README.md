@@ -12,8 +12,8 @@ Dock icon, no script layer holding the core together.
 
 ## Status
 
-v3.0.0-beta.1 on the beta channel. `main` carries 3.x: prerelease tags publish
-to the `palette@beta` Homebrew cask and stable tags to `palette`. `release-2.x`
+v3.0.0 on the stable channel. `main` carries 3.x: stable tags publish to the
+`palette` Homebrew cask and prerelease tags to `palette@beta`. `release-2.x`
 is the maintenance branch for 2.x patches and minor releases, which update the
 stable cask. Built for macOS 14+ (developed on macOS 27), Apple silicon. Not
 sandboxed and not distributed through the App Store, by design: a launcher
@@ -50,7 +50,7 @@ Where each headline feature landed. Every fix, and everything before 1.8, is in
 
 | Feature | Version |
 |---|---|
-| Provider/plugin platform — JSON-RPC 2.0 plugins, capabilities, bundled Swift plugins, Settings → Plugins, `palette` CLI/socket/MCP | 3.0.0-beta.1 |
+| Provider/plugin platform — JSON-RPC 2.0 plugins, capabilities, bundled Swift plugins, Settings → Plugins, `palette` CLI/socket/MCP | 3.0.0 |
 | Scheduled scripts (`/cron`), Linkwarden (`/lw`, `/lwc`, `/lwt`), GitHub branches (`/ghb`), auto wallpaper, one Appearance setting, port preview/search | 2.25.0 |
 | Glass recording UI, stale-while-revalidate caches, 1000-entry provider scale tests | 2.24.0 |
 | Recording area selector and boundary, local live verification harness | 2.23.0 |
@@ -151,11 +151,24 @@ brew uninstall --cask palette@beta
 brew install --cask Myleshen/tap/palette
 ```
 
+Settings → General → **Updates** also has a **Release channel** picker. When
+the selected channel has a target on the other channel, Palette offers **Switch
+to Beta** or **Switch to Stable** and runs the same uninstall-then-install
+Homebrew command in a detached background script. Because the casks quit
+Palette on uninstall, Palette may disappear while Homebrew runs; the script
+finishes the install and reopens Palette when Homebrew exits successfully.
+No `--zap` is used, so your data stays. A failure posts a notification naming
+the log at `~/.local/state/palette/update.log`.
+
 The cask downloads the latest GitHub release for its channel, installs
 `Palette.app` into `/Applications`, and clears the quarantine flag because the
 app is ad-hoc signed rather than notarized. No Apple Developer subscription or
 App Store listing is involved. Manual zip downloads may need System Settings >
-Privacy & Security > Open Anyway.
+Privacy & Security > Open Anyway. The installed bundle also carries the
+`palette` helper at `/Applications/Palette.app/Contents/Helpers/palette` and
+bundled agent skills (`palette` and `palette-plugin`); run its
+`skills install palette palette-plugin` command to copy them into
+`~/.agents/skills`.
 
 Upgrade the installed channel with:
 
@@ -164,31 +177,52 @@ brew upgrade --cask palette        # stable
 brew upgrade --cask palette@beta   # beta
 ```
 
-Palette asks GitHub once a day whether a newer release exists. Stable builds
-check the latest stable release; beta builds check the releases list for the
-highest version, including newer prereleases and a newer stable release. When
-there is one, the menu bar offers **Palette <version> available — Update…**,
+Palette asks GitHub once a day whether a newer release exists on the selected
+channel. The channel follows the installed build (prerelease builds use Beta,
+stable builds use Stable) until you pick one in Settings → General → **Updates**
+→ **Release channel**, or set `[updates] channel = "stable"` / `"beta"`.
+Stable checks the latest stable release and never offers prereleases; Beta
+checks the releases list for the highest version, including newer prereleases
+and a newer stable release.
+
+When there is one, the menu bar offers **Palette <version> available — Update…**,
 which runs `brew update && brew upgrade --cask palette` (or `palette@beta` on a
-beta build) in the embedded terminal; Palette never installs anything itself.
-Turn the check off in Settings → General → **Updates** (or `[updates]
-automatic = false`).
+beta build) in the same detached background script. If the target is on the
+other channel, the menu and Settings offer **Switch to Beta** / **Switch to
+Stable** instead, running `brew uninstall --cask <installed> && brew install
+--cask Myleshen/tap/<target>` in that script. Palette may quit when Homebrew
+uninstalls the cask; the script finishes and reopens Palette, or posts a
+failure notification naming `~/.local/state/palette/update.log`. Palette never
+installs anything itself. Turn the check off in Settings → General → **Updates**
+(or `[updates] automatic = false`).
 
 To publish a new version: bump `CFBundleShortVersionString` and
 `CFBundleVersion` in `Resources/Info.plist`, add a `CHANGELOG.md` entry, merge
 the PR, then push a `v<version>` tag. Tagging is the release: CI runs the tests,
 builds the zip, publishes it with the CHANGELOG entry as the notes, and updates
-the cask in `Myleshen/homebrew-tap`. A version with a hyphen (for example
-`3.0.0-beta.1`) publishes a GitHub prerelease and updates `palette@beta`; a
-stable version updates `palette`. Tags must be on `main` (3.x) or
-`release-2.x` (2.x patches and minor releases). See `CONTRIBUTING.md` and
-`packaging/homebrew/README.md`.
+the cask in `Myleshen/homebrew-tap`. A SemVer prerelease (for example
+`3.0.0-beta.1`; build metadata like `+build.1` does not make a prerelease)
+publishes a GitHub prerelease and updates `palette@beta`; a stable version
+updates `palette` and, on `main`, also moves an older `palette@beta` cask to the
+stable version. Both casks declare the conflict in both directions, an older
+track is marked `--latest=false` and never downgrades the stable cask, and the
+release job fails fast if `TAP_DEPLOY_KEY` is missing. Tags must be on `main`
+(3.x) or `release-2.x` (2.x patches and minor releases). Beta and prerelease
+builds may be published automatically without prior approval so they can be
+tested. Stable releases are never published or promoted without Myleshen's
+explicit approval in that turn, even for bug fixes. New features and major rewrites go
+through beta first and reach stable only after explicit approval; bug fixes
+may go straight to stable only after explicit approval. See `CONTRIBUTING.md`
+and `packaging/homebrew/README.md`.
 
 ### Release integrity
 
 Releases are published as a draft first, carry GitHub build provenance, and
 include a `SHA256SUMS` asset; a post-release job downloads them back and checks
-the checksum and signature. To verify a download yourself, grab the zip and
-`SHA256SUMS` from the release page, then run:
+the checksum, verifies provenance with `gh attestation verify`, verifies the
+deep code signature and confirms the app version matches the tag. To verify a
+download yourself, grab the zip and `SHA256SUMS` from the release page, then
+run:
 
 ```sh
 gh attestation verify Palette-<version>.zip --repo Myleshen/palette
@@ -256,10 +290,10 @@ The bundled `/edit` and `/editf` providers are first-party plugins (`neo` and
 into `providers/`. On first run Palette writes a commented `config.toml`.
 
 State (history, clipboard, frecency, cron run history, and plugin grants and
-secrets in `plugins.db`) lives in `~/.local/state/palette` (or
-`$XDG_STATE_HOME/palette`). While Palette runs, its CLI socket is
-`palette.sock` in that directory (0600, directory 0700). Caches live in
-`~/Library/Caches/Palette`.
+encrypted secrets in `plugins.db` with its `plugins.db.key`) lives in
+`~/.local/state/palette` (or `$XDG_STATE_HOME/palette`). While Palette runs, its
+CLI socket is `palette.sock` in that directory (0600, directory 0700). Caches
+live in `~/Library/Caches/Palette`.
 
 ## Using it
 
@@ -464,7 +498,9 @@ search runs once on DuckDuckGo HTML, reads up to four result pages in parallel,
 and sends the text to the model as an untrusted source note. The answer shows a
 numbered **Sources** list (click opens the browser), and the sources are saved
 with the chat. If search or a page fetch fails, the answer continues and shows
-`Search unavailable`.
+`Search unavailable`. Web fetches and markdown images only contact public
+`https` addresses (loopback, private, local and legacy numeric hosts are
+refused); markdown images are downsampled into a bounded cache.
 
 API keys are stored in an encrypted user-only file under Palette's config
 directory, not in `config.toml`. A key is visible in the Settings field only
@@ -498,9 +534,11 @@ scripts** edits `cron.toml` with shell discovery and validation. **Providers**
 is one table with a row per provider — enable, the **Plain queries** checkbox,
 name, trigger, aliases, and order in the same row. **Plugins** lists each
 capability's effective implementation with a picker, each installed plugin with
-an Enabled toggle, Allow/Reset permission buttons and diagnostics, an **Open
-plugins folder** button, and lifecycle diagnostics; choices write
-`[capabilities]` and `[plugins] disabled` and reload without restarting. The
+its live status, an Enabled toggle, each declared permission with its current
+state, Allow/Reset buttons only when there is something to change, and
+diagnostics, an **Open plugins folder** button, and lifecycle diagnostics;
+choices write `[capabilities]` and `[plugins] disabled` and reload without
+restarting. The
 Advanced panes open the provider and config files, export a backup, and list
 startup diagnostics, separate from the provider table.
 Hotkeys are recorded by pressing them, not typed. The recorder uses a short-lived
@@ -584,7 +622,10 @@ Pinned entries keep their badge and rank higher in search, while the list
 itself stays chronological. `⌘K` toggles **Pin** and **Delete** for every kind. Retention defaults to 5,000
 entries and is configurable in Settings; images are stored as PNG and files as
 paths in Palette’s SQLite state. Anything marked concealed by another app is
-never recorded.
+never recorded. By default Palette also ignores copies from 1Password,
+Bitwarden desktop, Apple Passwords and Keychain Access; change the list with
+`[clipboard] ignored_apps` in `config.toml` or Settings → General → **Ignored
+clipboard apps**.
 
 Values copied from Bitwarden are always written as concealed and clear after 30
 seconds, so they never enter Palette’s clipboard history.
@@ -1144,6 +1185,157 @@ the full manifest and protocol reference is in
 [PROVIDERS.md](PROVIDERS.md#1-plugin-manifest), and a complete third-party-style
 example is [Resources/Examples/plugins/sh.1password](Resources/Examples/plugins/sh.1password/README.md).
 
+### Create a plugin
+
+A plugin lives in `~/.config/palette/plugins/<id>/`; the directory name must
+equal `plugin.toml`'s `id`. This minimal plugin adds a `/hello` trigger with a
+copy action and a custom action. It uses the `snippets` capability only for the
+declared trigger; `/hello` calls the plugin's `search` and `invoke` methods.
+
+1. Create the directory, manifest and executable entry:
+
+```sh
+mkdir -p ~/.config/palette/plugins/com.example.hello
+cd ~/.config/palette/plugins/com.example.hello
+cat > plugin.toml <<'EOF'
+id = "com.example.hello"
+name = "Hello Plugin"
+version = "1.0.0"
+protocol = 1
+entry = ["./main.py"]
+capabilities = ["snippets"]
+permissions = ["clipboard"]
+priority = 10
+
+[[triggers]]
+trigger = "hello"
+capability = "snippets"
+label = "Hello"
+short_name = "Hello"
+icon = "hand.wave"
+EOF
+cat > main.py <<'EOF'
+#!/usr/bin/env python3
+import json
+import sys
+
+
+def send(message):
+    sys.stdout.write(json.dumps(message, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
+
+
+def main():
+    # 1. Plugin -> host: declare what this plugin is and implements.
+    send({"jsonrpc": "2.0", "method": "initialize", "params": {
+        "protocol": 1,
+        "plugin": {"id": "com.example.hello", "name": "Hello Plugin", "version": "1.0.0"},
+        "capabilities": ["snippets"],
+        "triggers": [{"trigger": "hello", "capability": "snippets", "label": "Hello"}],
+    }})
+
+    # 2. Host -> plugin: initialize request. It must be the first request.
+    first = sys.stdin.readline()
+    if not first:
+        return
+    request = json.loads(first)
+    if request.get("method") != "initialize" or "id" not in request:
+        send({"jsonrpc": "2.0", "id": request.get("id"), "error": {"code": -32006, "message": "initialize must be first"}})
+        return
+    if (request.get("params") or {}).get("protocol") != 1:
+        send({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32007, "message": "unsupported protocol"}})
+        return
+    send({"jsonrpc": "2.0", "id": request["id"], "result": {"protocol": 1, "ok": True}})
+
+    # 3. Serve host requests until stdin closes.
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        request = json.loads(line)
+        method = request.get("method")
+        request_id = request.get("id")
+        params = request.get("params") or {}
+
+        if method == "cancel":
+            continue
+        if method == "search":
+            query = str(params.get("query", "")).strip()
+            greeting = "Hello, " + (query or "world") + "!"
+            send({"jsonrpc": "2.0", "id": request_id, "result": {
+                "items": [{
+                    "id": "hello-1",
+                    "title": greeting,
+                    "subtitle": "from com.example.hello",
+                    "actions": [
+                        {"id": "copy", "title": "Copy greeting", "kind": "copy_text", "value": greeting},
+                        {"id": "details", "title": "Show details", "kind": "custom"},
+                    ],
+                }],
+                "partial": False,
+            }})
+        elif method == "invoke":
+            action = params.get("action") or {}
+            if action.get("id") == "details":
+                send({"jsonrpc": "2.0", "id": request_id, "result": {"ok": True, "message": "Hello from the plugin"}})
+            else:
+                send({"jsonrpc": "2.0", "id": request_id, "result": {"ok": True}})
+        elif method == "reload":
+            send({"jsonrpc": "2.0", "id": request_id, "result": {"ok": True}})
+        elif request_id is not None:
+            send({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32601, "message": "Method not found: " + str(method)}})
+
+
+if __name__ == "__main__":
+    main()
+EOF
+chmod +x main.py
+```
+
+The handshake is two-way: the plugin sends its `initialize` notification,
+then answers the host's `initialize` request with `{protocol: 1, ok: true}`.
+After that the host sends `search` and `invoke` requests; respond with the
+matching request `id` and `result` or `error`. `cancel` is a notification and
+needs no response. Keep stdout for JSON-RPC frames only and log diagnostics to
+stderr.
+
+2. Validate locally (the app does not need to be running; use
+`build/Palette.app/Contents/Helpers/palette` for a local build or
+`swift run PaletteCLI ...` from source):
+
+```sh
+Palette.app/Contents/Helpers/palette plugins validate ~/.config/palette/plugins/com.example.hello
+```
+
+3. Install another plugin by copying its directory (the directory name must
+equal `id`), or from git with the helper (also local; it validates before
+installing and refuses an existing id unless `--force` is passed):
+
+```sh
+Palette.app/Contents/Helpers/palette plugins install git+https://example.com/plugin.git --ref main
+```
+
+4. Palette watches `~/.config/palette/plugins/` and reloads manifests
+automatically (`⌘R` forces a full reload). Type `/hello palette` in the
+launcher. The first use shows the declared permissions (Allow / Allow once /
+Deny); Settings → Plugins shows live status (**on demand**, **ready**,
+**disabled**, or a reason), each permission decision, Allow/Reset actions and
+diagnostics. `palette plugins list` prints the same installed state from the
+CLI, and `palette plugins enable <id>` / `disable <id>` toggle
+`[plugins] disabled`.
+
+To use host secrets, add `secret.<key>` to `permissions` (for example
+`secret.api_key`), send a request such as
+`{"jsonrpc":"2.0","id":"p1","method":"secret","params":{"op":"get","key":"api_key"}}`,
+and read `result.value` from the matching response; map it into the environment
+with `[env]` when the manifest declares `API_KEY = "secret.api_key"`. Secrets are
+sealed in `plugins.db` and never belong in argv, rows or logs. The
+[1Password example](Resources/Examples/plugins/sh.1password/README.md) shows the
+full capability, consent and secret flow. If you also want this plugin to serve
+the generic `/snip` trigger via `[capabilities] snippets = "com.example.hello"`,
+implement the `snippets.list`, `snippets.expand` and `snippets.save` operations
+from [ARCHITECTURE-PLUGINS.md](ARCHITECTURE-PLUGINS.md) §4.
+
 ### Bundled plugins
 
 First-party plugins ship under `Resources/Plugins/<id>/` inside the app bundle.
@@ -1186,20 +1378,31 @@ Palette.app/Contents/Helpers/palette plugins validate ~/.config/palette/plugins/
 `plugins validate` runs locally without the app, prints one line per
 diagnostic and exits non-zero on errors. The app also validates every manifest
 on load and lists failures under Settings → Plugins; invalid manifests never
-run.
+run. Enabled plugins start lazily on first use and are shown as **on demand**;
+while their process is running they show **ready**, and a disabled plugin shows
+**disabled**.
 
 The first time a plugin is used Palette shows the permissions its manifest
 declares in plain English, with **Allow**, **Allow Once** and **Deny**. The
 answer is stored per `(plugin id, version)`; a denied call returns
-permission-denied and a visible row, and **Allow permissions** / **Reset
-permissions** in Settings → Plugins change or clear the answer. Plugins declare
+permission-denied and a visible row. Settings → Plugins shows each declared
+permission with its current state (**Allowed**, **Denied**, **Allowed for this
+session** or **Not requested (asks on first use)**). **Allow permissions**
+appears until all declared permissions are allowed, and **Reset permissions**
+appears only when a stored or session decision exists; both update the row
+immediately. Plugins declare
 `secret.<key>` permissions for keyed secrets, read and write them through the
 host `secret` service, and receive them in their environment only when
 `plugin.toml` maps an environment name to a granted key
-(`[env] OP_TOKEN = "secret.op_token"`). Secrets and grants live in
-`~/.local/state/palette/plugins.db` (0600) and never appear in argv. Settings →
-Plugins currently exposes permissions and enable/disable; the example plugin's
-README shows how to seed its secret until a secret editor ships.
+(`[env] OP_TOKEN = "secret.op_token"`). Secrets are sealed with AES-GCM in
+`~/.local/state/palette/plugins.db` (0600) using a random 32-byte key in
+`plugins.db.key` (0600); legacy plaintext rows are sealed in place when read,
+and the key never leaves the Mac (anyone who can read both files can decrypt
+them). Secrets never appear in argv. A plugin's `run` and `openPathWith` row
+actions are dropped unless the plugin declared and was granted `terminal` for
+that version. Settings → Plugins currently exposes permissions and
+enable/disable; the example plugin's README shows how to seed its secret until a
+secret editor ships.
 
 ### Palette CLI, socket and MCP
 
@@ -1224,15 +1427,92 @@ $HELPER mcp                                # MCP stdio server
 `search` returns the same rows in the same order as the panel (`--json` prints
 `{items, parsed}`; the default prints one readable row per line). `watch`
 streams `partial: true` JSON updates followed by `partial: false` and sends
-`cancel` on Ctrl-C. `action` accepts a stable item id or a full row object.
-`plugins validate` and `plugins install` run locally; every other command
-requires Palette to be running, exits 2 with `Palette is not running`
-otherwise, and never auto-launches the GUI. Environment overrides
+`cancel` on Ctrl-C. `action` accepts a stable item id or a full row object;
+row objects resolve only against rows in the host cache or panel, caller-supplied
+actions are ignored, and executing actions (`run`, or `openPathWith` with
+`create`) are refused over the socket. `plugins validate`, `plugins install`
+and the `skills` commands run locally; every other command requires Palette to
+be running, exits 2 with `Palette is not running` otherwise, and never
+auto-launches the GUI. Environment overrides
 (`XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `PALETTE_HOME`, `PALETTE_CONFIG_DIR`,
 `PALETTE_STATE_DIR`) resolve paths the same way in app and helper. `palette
 mcp` runs the stdio MCP server exposing `palette_search`, `palette_action`,
 `palette_clipboard` and `palette_theme`; see
 [PROVIDERS.md](PROVIDERS.md#6-plugins-and-the-palette-cli-v3) for details.
+
+### Agent skills and MCP
+
+Palette bundles two agent skills under `Resources/Skills/` (also installed in
+the app bundle at `Palette.app/Contents/Resources/Skills/`): `palette` for the
+`palette` CLI, socket and MCP tools, and `palette-plugin` for creating,
+validating and installing plugins. Manage them with the helper:
+
+```sh
+HELPER=Palette.app/Contents/Helpers/palette
+$HELPER skills list                 # palette, palette-plugin
+$HELPER skills path                 # bundled skills directory
+$HELPER skills install palette palette-plugin   # copies both into ~/.agents/skills
+$HELPER skills install palette --dir ~/.agents/skills --force
+```
+
+`skills install` takes one or more skill names and copies them into `--dir`
+(default `~/.agents/skills`, or `PALETTE_AGENT_SKILLS_DIR` when set), refusing
+to replace an existing skill unless `--force` is passed; it runs locally without
+the app. `skills list` prints `name - description` lines from each bundled
+`SKILL.md`; `skills path` prints the bundled skills directory. Point your agent
+at the installed directory (for example `~/.agents/skills/palette/SKILL.md`),
+or use `--dir ~/.config/opencode/skills` for OpenCode or
+`--dir ~/.claude/skills` for Claude Code. The bundled
+[Resources/Skills/README.md](Resources/Skills/README.md) lists the agent
+directories.
+
+To use Palette's MCP server from an agent, add it as a stdio server running the
+helper with the `mcp` subcommand. The bundled `palette` skill has the same
+configs:
+
+**OpenCode** (`~/.config/opencode/opencode.jsonc` or project `opencode.json`):
+
+```json
+{
+  "mcp": {
+    "palette": {
+      "type": "local",
+      "command": ["/Applications/Palette.app/Contents/Helpers/palette", "mcp"],
+      "enabled": true
+    }
+  }
+}
+```
+
+**Claude Code** (project `.mcp.json`, or
+`claude mcp add --scope user palette -- /Applications/Palette.app/Contents/Helpers/palette mcp`):
+
+```json
+{
+  "mcpServers": {
+    "palette": {
+      "type": "stdio",
+      "command": "/Applications/Palette.app/Contents/Helpers/palette",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+**Codex** (`~/.codex/config.toml` or a trusted project `.codex/config.toml`):
+
+```toml
+[mcp_servers.palette]
+command = "/Applications/Palette.app/Contents/Helpers/palette"
+args = ["mcp"]
+```
+
+A generic stdio MCP client uses command
+`/Applications/Palette.app/Contents/Helpers/palette`, args `["mcp"]` and
+newline-delimited JSON-RPC 2.0. The server exposes `palette_search`,
+`palette_action`, `palette_clipboard` and `palette_theme`; Palette must be
+running for socket-backed calls. Adjust the command path if Palette lives
+elsewhere (use `build/Palette.app/Contents/Helpers/palette` for a local build).
 
 ### Legacy command providers
 

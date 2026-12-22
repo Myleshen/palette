@@ -26,14 +26,22 @@ jobs:
       # Docs/OpenSpec-only pull requests skip the macOS smoke job. Full tests
       # and e2e run on release tags, not on every PR.
       - id: filter
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
+          if [ "$EVENT_NAME" != "pull_request" ]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          changed="$(git diff --name-only "origin/${{ github.base_ref }}...HEAD" || true)"
-          if printf '%s\n' "$changed" | grep -Eq '^(Sources/|Tests/|Scripts/|Resources/|Makefile$|Package\.swift$|Package\.resolved$|\.github/workflows/)'; then
+          # Fail closed: if the changed-file list cannot be computed, the
+          # required build check must run rather than be silently skipped.
+          if ! changed="$(git diff --name-only "refs/remotes/origin/${BASE_REF}...HEAD")"; then
+            echo "::error title=Changed-file detection failed::git diff against refs/remotes/origin/${BASE_REF} failed; refusing to skip the required build check."
+            exit 1
+          fi
+          if printf '%s\n' "$changed" | grep -Eq '^(Sources/|Tests/|Scripts/|Resources/|packaging/|Makefile$|Package\.swift$|Package\.resolved$|\.github/workflows/)'; then
             echo "code=true" >> "$GITHUB_OUTPUT"
           else
             echo "code=false" >> "$GITHUB_OUTPUT"
@@ -88,5 +96,5 @@ jobs:
       # Full `swift test` (including the 1000-entry local scale suite) and the
       # e2e/layout gates run locally before opening a PR and on release tags.
       - name: Smoke tests
-        run: swift test --filter 'CoreTests|QueryDisplayTests|SearchSelectionResetTests|StaleCacheTests|TransparencyContrastTests|WallpaperVariantTests|RecordingRegionTests|AtlasBulkSelectionTests|PreviewLayoutTests'
+        run: swift test --filter 'CoreTests|QueryDisplayTests|SearchSelectionResetTests|StaleCacheTests|TransparencyContrastTests|WallpaperVariantTests|RecordingRegionTests|AtlasBulkSelectionTests|PreviewLayoutTests|UpdateTests|UpdateChannelTests|SettingsLogicTests|SettingsSearchCoverageTests|StatusPanelMenuTests|PaletteMenuTests|PaletteMenuControllerTests|PluginHostTests|PaletteSocketBackendJSONTests|ClipboardCaptureTests'
 

@@ -10,12 +10,15 @@ public actor FaviconStore {
 
     private let directory: URL
     private var icons: [String: String] = [:]
+    private var iconOrder: [String] = []
     /// Negative results, so an offline machine probes Google once per host per
     /// session instead of once per search.
     private var misses: Set<String> = []
     /// Hosts another search is already fetching; a keystroke must not queue a
     /// second request for the same icon.
     private var inFlight: Set<String> = []
+    private static let maxIcons = 256
+    private static let maxMisses = 512
     /// Cancels a redirect off Google's origin, and is retained by the session.
     private let session: URLSession
 
@@ -36,13 +39,46 @@ public actor FaviconStore {
     /// already has and return at once.
     public func cachedIcon(for urlString: String) async -> String? {
         guard let host = Self.host(of: urlString) else { return nil }
-        if let cached = icons[host] { return cached }
+        if let cached = cachedIconInMemory(host) { return cached }
         guard !misses.contains(host) else { return nil }
-        guard let data = try? Data(contentsOf: file(for: host)), let base64 = pngBase64(data) else {
+        let url = file(for: host)
+        let diskData: Data? = await Task.detached(priority: .utility) {
+            try? Data(contentsOf: url)
+        }.value
+        guard let data = diskData, let base64 = Self.encodedPNGBase64(data) else {
             return nil
         }
-        icons[host] = base64
+        storeIcon(base64, for: host)
         return base64
+    }
+
+    private func cachedIconInMemory(_ host: String) -> String? {
+        guard let cached = icons[host] else { return nil }
+        touch(host)
+        return cached
+    }
+
+    private func storeIcon(_ base64: String, for host: String) {
+        icons[host] = base64
+        touch(host)
+        while icons.count > Self.maxIcons, let oldest = iconOrder.first {
+            iconOrder.removeFirst()
+            icons.removeValue(forKey: oldest)
+        }
+    }
+
+    private func touch(_ host: String) {
+        if let index = iconOrder.firstIndex(of: host) {
+            iconOrder.remove(at: index)
+        }
+        iconOrder.append(host)
+    }
+
+    private func recordMiss(_ host: String) {
+        if misses.count >= Self.maxMisses {
+            misses.removeAll()
+        }
+        misses.insert(host)
     }
 
     /// Whether a host still needs a network fetch: nothing cached, no known
@@ -57,36 +93,43 @@ public actor FaviconStore {
     /// next search does not wait on the same dead host again.
     public func icon(for urlString: String) async -> String? {
         guard let host = Self.host(of: urlString) else { return nil }
-        if let cached = icons[host] { return cached }
+        if let cached = cachedIconInMemory(host) { return cached }
         if misses.contains(host) || inFlight.contains(host) { return nil }
 
         inFlight.insert(host)
         defer { inFlight.remove(host) }
 
         let file = file(for: host)
-        if let data = try? Data(contentsOf: file), let base64 = pngBase64(data) {
-            icons[host] = base64
+        let cachedData: Data? = await Task.detached(priority: .utility) {
+            try? Data(contentsOf: file)
+        }.value
+        if let data = cachedData, let base64 = Self.encodedPNGBase64(data) {
+            storeIcon(base64, for: host)
             return base64
         }
 
         guard let requestURL = Self.faviconURL(for: host) else {
-            misses.insert(host)
+            recordMiss(host)
             return nil
         }
         var request = URLRequest(url: requestURL)
         request.timeoutInterval = 2.5
         request.cachePolicy = .returnCacheDataElseLoad
-        guard let (bytes, response) = try? await session.bytes(for: request),
-              let http = response as? HTTPURLResponse, http.statusCode == 200,
-              let data = try? await Self.read(bytes, limit: Self.maxBytes),
-              let png = try? Self.pngData(from: data) else {
-            misses.insert(host)
+        guard let result = try? await session.data(for: request) else {
+            recordMiss(host)
+            return nil
+        }
+        let (data, response) = result
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+              data.count <= Self.maxBytes,
+              let png = Self.validatedPNG(data) else {
+            recordMiss(host)
             return nil
         }
 
         try? png.write(to: file, options: .atomic)
         let base64 = png.base64EncodedString()
-        icons[host] = base64
+        storeIcon(base64, for: host)
         return base64
     }
 
@@ -110,24 +153,27 @@ public actor FaviconStore {
     }
 
     private static let maxBytes = 2_000_000
-
-    private static func read(_ bytes: URLSession.AsyncBytes, limit: Int) async throws -> Data {
-        var data = Data()
-        for try await byte in bytes {
-            data.append(byte)
-            if data.count >= limit { break }
-        }
-        return data
-    }
+    private static let pngMagic: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
 
     private func file(for host: String) -> URL {
         let key = SHA256.hash(data: Data(host.utf8)).map { String(format: "%02x", $0) }.joined()
         return directory.appendingPathComponent(key + ".png")
     }
 
-    private func pngBase64(_ data: Data) -> String? {
-        guard let png = try? Self.pngData(from: data) else { return nil }
-        return png.base64EncodedString()
+    /// Disk files Palette wrote are already PNG; base64 them directly instead
+    /// of decoding and re-encoding on every cache hit.
+    private static func encodedPNGBase64(_ data: Data) -> String? {
+        if data.starts(with: pngMagic) {
+            return data.base64EncodedString()
+        }
+        return (try? pngData(from: data))?.base64EncodedString()
+    }
+
+    private static func validatedPNG(_ data: Data) -> Data? {
+        if data.starts(with: pngMagic), NSImage(data: data) != nil {
+            return data
+        }
+        return try? pngData(from: data)
     }
 
     private static func pngData(from data: Data) throws -> Data {

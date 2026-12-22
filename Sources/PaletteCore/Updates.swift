@@ -15,8 +15,17 @@ public struct SemanticVersion: Comparable, Equatable, Sendable, CustomStringConv
             text.removeFirst()
         }
         guard !text.isEmpty else { return nil }
-        // Build metadata never takes part in precedence.
+        // Build metadata never takes part in precedence, and it is validated
+        // before being dropped so `1.0.0+foo-bar` does not look like a
+        // prerelease.
         if let plus = text.firstIndex(of: "+") {
+            let build = text[text.index(after: plus)...]
+            let identifiers = build.split(separator: ".", omittingEmptySubsequences: false)
+            guard !identifiers.isEmpty,
+                  identifiers.allSatisfy({ identifier in
+                      !identifier.isEmpty
+                          && identifier.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+                  }) else { return nil }
             text = String(text[..<plus])
         }
         var prereleaseText: String?
@@ -39,7 +48,20 @@ public struct SemanticVersion: Comparable, Equatable, Sendable, CustomStringConv
                 .split(separator: ".", omittingEmptySubsequences: false)
                 .map(String.init)
             guard !identifiers.isEmpty,
-                  identifiers.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") } })
+                  identifiers.allSatisfy({ identifier in
+                      guard !identifier.isEmpty,
+                            identifier.allSatisfy({
+                                $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-")
+                            }) else { return false }
+                      // SemVer forbids leading zeros on numeric identifiers;
+                      // rejecting them keeps comparison a strict total order.
+                      if identifier.allSatisfy({ $0.isASCII && $0.isNumber }),
+                         identifier.count > 1,
+                         identifier.first == "0" {
+                          return false
+                      }
+                      return true
+                  })
             else { return nil }
         }
 
@@ -64,20 +86,36 @@ public struct SemanticVersion: Comparable, Equatable, Sendable, CustomStringConv
         if rhs.prerelease.isEmpty { return true }
 
         for (left, right) in zip(lhs.prerelease, rhs.prerelease) where left != right {
-            let leftNumber = Int(left)
-            let rightNumber = Int(right)
-            switch (leftNumber, rightNumber) {
-            case let (leftNumber?, rightNumber?):
-                return leftNumber < rightNumber
-            case (_?, nil):
+            let leftNumeric = left.allSatisfy { $0.isASCII && $0.isNumber }
+            let rightNumeric = right.allSatisfy { $0.isASCII && $0.isNumber }
+            switch (leftNumeric, rightNumeric) {
+            case (true, true):
+                // Numeric identifiers compare by value, not string length.
+                if left.count != right.count { return left.count < right.count }
+                return left < right
+            case (true, false):
                 return true                      // numeric identifiers sort first
-            case (nil, _?):
+            case (false, true):
                 return false
-            case (nil, nil):
+            case (false, false):
                 return left < right
             }
         }
         return lhs.prerelease.count < rhs.prerelease.count
+    }
+}
+
+/// Which Homebrew cask and GitHub release list a user follows. The installed
+/// build's channel comes from its version; Settings may select the other one.
+public enum UpdateChannel: String, Sendable, Equatable, CaseIterable {
+    case stable
+    case beta
+
+    public var title: String {
+        switch self {
+        case .stable: return "Stable"
+        case .beta: return "Beta"
+        }
     }
 }
 
@@ -110,16 +148,93 @@ public enum UpdatePolicy {
         return !parsed.prerelease.isEmpty
     }
 
+    public static func installedChannel(for version: String) -> UpdateChannel {
+        isPrerelease(version) ? .beta : .stable
+    }
+
+    public static func effectiveChannel(
+        configured: UpdateChannel?,
+        currentVersion: String
+    ) -> UpdateChannel {
+        configured ?? installedChannel(for: currentVersion)
+    }
+
+    public static func caskName(for channel: UpdateChannel) -> String {
+        channel == .beta ? "palette@beta" : "palette"
+    }
+
     public static func caskName(for version: String) -> String {
-        isPrerelease(version) ? "palette@beta" : "palette"
+        caskName(for: installedChannel(for: version))
+    }
+
+    private static func upgradeCommand(for channel: UpdateChannel, includeUpdate: Bool) -> String {
+        let prefix = includeUpdate ? "brew update && " : ""
+        return prefix + "brew upgrade --cask \(caskName(for: channel))"
+    }
+
+    private static func switchCommand(
+        from installed: UpdateChannel,
+        to target: UpdateChannel,
+        includeUpdate: Bool
+    ) -> String {
+        let prefix = includeUpdate ? "brew update && " : ""
+        return prefix
+            + "brew uninstall --cask \(caskName(for: installed))"
+            + " && brew install --cask Myleshen/tap/\(caskName(for: target))"
+    }
+
+    /// The same-channel upgrade or cross-channel switch command for a target.
+    public static func command(
+        from currentVersion: String,
+        to targetVersion: String,
+        includeUpdate: Bool = true
+    ) -> String {
+        command(
+            from: currentVersion,
+            toChannel: installedChannel(for: targetVersion),
+            includeUpdate: includeUpdate
+        )
+    }
+
+    public static func command(
+        from currentVersion: String,
+        toChannel targetChannel: UpdateChannel,
+        includeUpdate: Bool = true
+    ) -> String {
+        let installed = installedChannel(for: currentVersion)
+        if installed == targetChannel {
+            return upgradeCommand(for: targetChannel, includeUpdate: includeUpdate)
+        }
+        return switchCommand(from: installed, to: targetChannel, includeUpdate: includeUpdate)
+    }
+
+    public static func isChannelSwitch(currentVersion: String, targetVersion: String) -> Bool {
+        installedChannel(for: currentVersion) != installedChannel(for: targetVersion)
+    }
+
+    /// Newer releases always qualify. A channel switch also qualifies when the
+    /// target lives on the selected channel, even if it is older or the same
+    /// version. Stable never offers a prerelease target.
+    public static func shouldOffer(
+        currentVersion: String,
+        selectedChannel: UpdateChannel,
+        targetVersion: String
+    ) -> Bool {
+        guard let current = SemanticVersion(currentVersion),
+              let target = SemanticVersion(targetVersion) else { return false }
+        let targetChannel = installedChannel(for: targetVersion)
+        if selectedChannel == .stable, targetChannel == .beta { return false }
+        if target > current { return true }
+        return targetChannel != installedChannel(for: currentVersion)
+            && selectedChannel == targetChannel
     }
 
     public static func brewCommand(for version: String) -> String {
-        "brew update && brew upgrade --cask \(caskName(for: version))"
+        command(from: version, to: version)
     }
 
     public static func copyBrewCommand(for version: String) -> String {
-        "brew upgrade --cask \(caskName(for: version))"
+        command(from: version, to: version, includeUpdate: false)
     }
 
     public static func isCheckDue(lastCheck: Date?, now: Date = Date()) -> Bool {
@@ -154,8 +269,11 @@ public enum UpdatePolicy {
     public static func parseRelease(_ data: Data) -> ReleaseInfo? {
         guard let raw = try? JSONSerialization.jsonObject(with: data),
               let object = raw as? [String: Any],
+              object["draft"] as? Bool != true,
+              object["prerelease"] as? Bool != true,
               let tag = object["tag_name"] as? String,
               let version = SemanticVersion(tag),
+              version.prerelease.isEmpty,
               let page = object["html_url"] as? String,
               let url = URL(string: page) else { return nil }
         return ReleaseInfo(version: version, tag: tag, url: url)

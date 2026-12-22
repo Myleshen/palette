@@ -75,6 +75,7 @@ final class AskWindowController: NSWindowController, NSWindowDelegate {
     /// Closing only hides the window. An in-flight answer keeps streaming,
     /// persists when it completes, and badges the Dock; only Stop cancels.
     func windowWillClose(_ notification: Notification) {
+        AskImageCache.shared.clear()
         onClose?()
     }
 

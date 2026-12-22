@@ -17,6 +17,10 @@ public final class ClipboardMonitor: @unchecked Sendable {
     private var lastChangeCount: Int
     private var intervalMs: Int = 500
 
+    deinit {
+        timer?.cancel()
+    }
+
     public var onCapture: (@Sendable (ClipboardCapture) -> Void)?
 
     /// Bundle ids whose copies are never recorded. Read from the poll queue, so
@@ -32,21 +36,24 @@ public final class ClipboardMonitor: @unchecked Sendable {
 
     /// Change counts Palette wrote itself. Their content is already in history
     /// (or is a save-copy screenshot), so recording it again is noise.
-    nonisolated(unsafe) private static var paletteWrite: Int = -1
+    /// A set keeps a quick second write from overwriting the first count before
+    /// the poll queue consumes it.
+    nonisolated(unsafe) private static var paletteWrites: Set<Int> = []
     private static let paletteWriteLock = NSLock()
 
     public static func notePaletteWrite(_ changeCount: Int) {
         paletteWriteLock.lock()
-        paletteWrite = changeCount
+        paletteWrites.insert(changeCount)
+        if paletteWrites.count > 64, let oldest = paletteWrites.min() {
+            paletteWrites.remove(oldest)
+        }
         paletteWriteLock.unlock()
     }
 
     private static func consumePaletteWrite(_ changeCount: Int) -> Bool {
         paletteWriteLock.lock()
         defer { paletteWriteLock.unlock() }
-        guard paletteWrite == changeCount else { return false }
-        paletteWrite = -1
-        return true
+        return paletteWrites.remove(changeCount) != nil
     }
 
     private static let ignoredTypes: Set<NSPasteboard.PasteboardType> = [
@@ -89,12 +96,13 @@ public final class ClipboardMonitor: @unchecked Sendable {
     }
 
     private func poll(force: Bool = false) {
-        // Sampled every poll: a copy is attributed to whichever app is
-        // frontmost when the pasteboard changes, so the ignore list is checked
-        // against that app rather than the one that happened to launch Palette.
-        let frontmostBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         let current = pasteboard.changeCount
         guard force || current != lastChangeCount else { return }
+        // Sampled only when the pasteboard actually changed: a copy is
+        // attributed to whichever app is frontmost when it changes, so the
+        // ignore list is checked against that app rather than the one that
+        // happened to launch Palette.
+        let frontmostBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         lastChangeCount = current
         guard !Self.consumePaletteWrite(current) else { return }
 
@@ -223,8 +231,16 @@ public extension PasteOutcome {
 
 @MainActor
 public final class PasteboardService {
-    private var clearWorkItem: DispatchWorkItem?
+    nonisolated(unsafe) private var clearWorkItem: DispatchWorkItem?
+    private var clearGeneration = 0
     private var writtenChangeCount: Int = -1
+    private let stateQueue = DispatchQueue(label: "dev.myleshen.palette.clipboard-state", qos: .utility)
+    private static let defaultConcealedClearMs = 30_000
+
+    deinit {
+        clearWorkItem?.cancel()
+    }
+
     /// `stateDir/clipboard-clear.json`. Nil keeps clears in memory only.
     public var stateFile: URL?
     /// Tests drive paste scheduling without triggering the Accessibility prompt.
@@ -288,7 +304,7 @@ public final class PasteboardService {
         writtenChangeCount = changeCount
         ClipboardMonitor.notePaletteWrite(changeCount)
 
-        if let clearAfterMs, clearAfterMs > 0 {
+        if let clearAfterMs = Self.effectiveClear(clearAfterMs, concealed: concealed), clearAfterMs > 0 {
             scheduleClear(
                 changeCount: changeCount,
                 expiresAt: Date().addingTimeInterval(Double(clearAfterMs) / 1000),
@@ -298,8 +314,39 @@ public final class PasteboardService {
         return changeCount
     }
 
+    private static func effectiveClear(_ clearAfterMs: Int?, concealed: Bool) -> Int? {
+        clearAfterMs ?? (concealed ? defaultConcealedClearMs : nil)
+    }
+
     @discardableResult
     public func write(image: Data, concealed: Bool = false, clearAfterMs: Int? = nil) -> Int {
+        let tiff = Self.tiffData(from: image)
+        return write(image: image, tiff: tiff, concealed: concealed, clearAfterMs: clearAfterMs)
+    }
+
+    /// Async variant so the TIFF conversion for a large screenshot runs off
+    /// the main actor. The sync overload stays for source compatibility.
+    @discardableResult
+    public func writeAsync(image: Data, concealed: Bool = false, clearAfterMs: Int? = nil) async -> Int {
+        let tiff = await Task.detached(priority: .utility) {
+            Self.tiffData(from: image)
+        }.value
+        return write(image: image, tiff: tiff, concealed: concealed, clearAfterMs: clearAfterMs)
+    }
+
+    private nonisolated static func tiffData(from png: Data) -> Data? {
+        guard let source = CGImageSourceCreateWithData(png as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            output as CFMutableData, "public.tiff" as CFString, 1, nil
+        ) else { return nil }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return output as Data
+    }
+
+    private func write(image: Data, tiff: Data?, concealed: Bool, clearAfterMs: Int?) -> Int {
         writes += 1
         cancelPendingClear()
         let pasteboard = NSPasteboard.general
@@ -307,7 +354,7 @@ public final class PasteboardService {
 
         let item = NSPasteboardItem()
         item.setData(image, forType: .png)
-        if let tiff = NSImage(data: image)?.tiffRepresentation {
+        if let tiff {
             item.setData(tiff, forType: .tiff)
         }
         if concealed {
@@ -318,7 +365,7 @@ public final class PasteboardService {
         writtenChangeCount = changeCount
         ClipboardMonitor.notePaletteWrite(changeCount)
 
-        if let clearAfterMs, clearAfterMs > 0 {
+        if let clearAfterMs = Self.effectiveClear(clearAfterMs, concealed: concealed), clearAfterMs > 0 {
             scheduleClear(
                 changeCount: changeCount,
                 expiresAt: Date().addingTimeInterval(Double(clearAfterMs) / 1000),
@@ -334,12 +381,21 @@ public final class PasteboardService {
         cancelPendingClear()
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        pasteboard.writeObjects(paths.map { URL(fileURLWithPath: $0) as NSURL })
+        let concealedType = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+        let items = paths.map { path -> NSPasteboardItem in
+            let item = NSPasteboardItem()
+            item.setString(URL(fileURLWithPath: path).absoluteString, forType: .fileURL)
+            if concealed {
+                item.setData(Data(), forType: concealedType)
+            }
+            return item
+        }
+        pasteboard.writeObjects(items)
         let changeCount = pasteboard.changeCount
         writtenChangeCount = changeCount
         ClipboardMonitor.notePaletteWrite(changeCount)
 
-        if let clearAfterMs, clearAfterMs > 0 {
+        if let clearAfterMs = Self.effectiveClear(clearAfterMs, concealed: concealed), clearAfterMs > 0 {
             scheduleClear(
                 changeCount: changeCount,
                 expiresAt: Date().addingTimeInterval(Double(clearAfterMs) / 1000),
@@ -359,20 +415,26 @@ public final class PasteboardService {
     }
 
     private func scheduleClear(changeCount: Int, expiresAt: Date) {
+        clearGeneration &+= 1
+        let generation = clearGeneration
         let delay = max(0, expiresAt.timeIntervalSinceNow)
         let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            if NSPasteboard.general.changeCount == changeCount {
-                NSPasteboard.general.clearContents()
+            MainActor.assumeIsolated {
+                guard let self, self.clearGeneration == generation else { return }
+                if NSPasteboard.general.changeCount == changeCount {
+                    NSPasteboard.general.clearContents()
+                }
+                self.clearWorkItem = nil
+                self.clearPendingClear()
             }
-            self.clearWorkItem = nil
-            self.clearPendingClear()
         }
+        clearWorkItem?.cancel()
         clearWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func cancelPendingClear() {
+        clearGeneration &+= 1
         clearWorkItem?.cancel()
         clearWorkItem = nil
         clearPendingClear()
@@ -380,31 +442,37 @@ public final class PasteboardService {
 
     private func persistPendingClear(_ record: PendingClipboardClear) {
         guard let stateFile else { return }
-        do {
-            let data = try JSONEncoder().encode(record)
-            try data.write(to: stateFile, options: .atomic)
-            try FileManager.default.setAttributes(
-                [.posixPermissions: 0o600],
-                ofItemAtPath: stateFile.path
-            )
-        } catch {
-            Log.shared.warn("Could not persist the clipboard clear: \(error.localizedDescription)", source: "clipboard")
+        stateQueue.async {
+            do {
+                let data = try JSONEncoder().encode(record)
+                try data.write(to: stateFile, options: .atomic)
+                try FileManager.default.setAttributes(
+                    [.posixPermissions: 0o600],
+                    ofItemAtPath: stateFile.path
+                )
+            } catch {
+                Log.shared.warn("Could not persist the clipboard clear: \(error.localizedDescription)", source: "clipboard")
+            }
         }
     }
 
     private func readPendingClear() -> PendingClipboardClear? {
-        guard let stateFile,
-              let data = try? Data(contentsOf: stateFile) else { return nil }
-        guard let record = try? JSONDecoder().decode(PendingClipboardClear.self, from: data) else {
-            try? FileManager.default.removeItem(at: stateFile)
-            return nil
+        guard let stateFile else { return nil }
+        return stateQueue.sync { () -> PendingClipboardClear? in
+            guard let data = try? Data(contentsOf: stateFile) else { return nil }
+            guard let record = try? JSONDecoder().decode(PendingClipboardClear.self, from: data) else {
+                try? FileManager.default.removeItem(at: stateFile)
+                return nil
+            }
+            return record
         }
-        return record
     }
 
     private func clearPendingClear() {
         guard let stateFile else { return }
-        try? FileManager.default.removeItem(at: stateFile)
+        stateQueue.async {
+            try? FileManager.default.removeItem(at: stateFile)
+        }
     }
 
     /// SHA-256 of the pasteboard's current value in the same shape the writes
@@ -454,7 +522,7 @@ public final class PasteboardService {
         into app: NSRunningApplication?,
         route: PasteTarget.Route? = nil
     ) async -> PasteOutcome {
-        write(image: image, concealed: concealed, clearAfterMs: clearAfterMs)
+        await writeAsync(image: image, concealed: concealed, clearAfterMs: clearAfterMs)
         // TUI editors such as OpenCode read images from the clipboard when
         // they receive Ctrl+V; Cmd+V only reaches the terminal's text paste.
         return await deliver(to: app, route: route, modifiers: Self.imagePasteModifiers(for: app), isImage: true)
@@ -463,11 +531,12 @@ public final class PasteboardService {
     @discardableResult
     public func paste(
         files paths: [String],
+        concealed: Bool = false,
         clearAfterMs: Int? = nil,
         into app: NSRunningApplication?,
         route: PasteTarget.Route? = nil
     ) async -> PasteOutcome {
-        write(files: paths, clearAfterMs: clearAfterMs)
+        write(files: paths, concealed: concealed, clearAfterMs: clearAfterMs)
         return await deliver(to: app, route: route)
     }
 

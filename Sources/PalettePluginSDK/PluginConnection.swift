@@ -34,12 +34,39 @@ public final class PluginConnection: @unchecked Sendable {
     private var nextRequestSequence = 1
     private var closed = false
     private var started = false
+    private var inputClosed = false
+    private var outputClosed = false
 
     public init(inputFD: Int32 = STDIN_FILENO, outputFD: Int32 = STDOUT_FILENO, ownsDescriptors: Bool = false) {
         self.inputFD = inputFD
         self.outputFD = outputFD
         self.ownsDescriptors = ownsDescriptors
         _ = Self.ignoreSIGPIPE
+    }
+
+    deinit {
+        guard ownsDescriptors else { return }
+        let (closeInput, closeOutput) = withLock { () -> (Bool, Bool) in
+            var closeInput = false
+            var closeOutput = false
+            if !inputClosed {
+                inputClosed = true
+                closeInput = true
+            }
+            if !outputClosed {
+                outputClosed = true
+                closeOutput = true
+            }
+            return (closeInput, closeOutput)
+        }
+        if closeInput { Darwin.close(inputFD) }
+        if closeOutput { Darwin.close(outputFD) }
+    }
+
+    private func withLock<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
     }
 
     /// Plugin processes must ignore SIGPIPE so a closed host stdin yields EPIPE
@@ -93,11 +120,28 @@ public final class PluginConnection: @unchecked Sendable {
         for (_, continuation) in continuations {
             continuation.resume(throwing: ConnectionError.closed)
         }
+        closeOwnedDescriptors()
         if !alreadyClosed {
             onClose?()
         }
-        if ownsDescriptors {
-            _ = Darwin.close(inputFD)
+    }
+
+    private func closeOwnedDescriptors() {
+        guard ownsDescriptors else { return }
+        let closeInput = withLock { () -> Bool in
+            guard !inputClosed else { return false }
+            inputClosed = true
+            return true
+        }
+        if closeInput { Darwin.close(inputFD) }
+        let closeOutput = withLock { () -> Bool in
+            guard !outputClosed else { return false }
+            outputClosed = true
+            return true
+        }
+        if closeOutput {
+            let fd = outputFD
+            writeQueue.async { Darwin.close(fd) }
         }
     }
 
@@ -125,17 +169,22 @@ public final class PluginConnection: @unchecked Sendable {
         }
     }
 
+    private func takePending(_ id: JSONRPCID) -> CheckedContinuation<JSONValue, Error>? {
+        withLock { pending.removeValue(forKey: id) }
+    }
+
     private func resolve(_ response: JSONRPCResponse) {
-        guard let id = response.id else { return }
-        lock.lock()
-        let continuation = pending.removeValue(forKey: id)
-        lock.unlock()
-        guard let continuation else { return }
+        guard let id = response.id, let continuation = takePending(id) else { return }
         if let error = response.error {
             continuation.resume(throwing: error)
         } else {
             continuation.resume(returning: response.result ?? .null)
         }
+    }
+
+    private func failPending(id: JSONRPCID, error: Error) {
+        guard let continuation = takePending(id) else { return }
+        continuation.resume(throwing: error)
     }
 
     // MARK: Writing
@@ -157,16 +206,24 @@ public final class PluginConnection: @unchecked Sendable {
         } catch {
             throw ConnectionError.transport("could not encode request: \(error.localizedDescription)")
         }
-        return try await withCheckedThrowingContinuation { continuation in
-            lock.lock()
-            if closed {
-                lock.unlock()
-                continuation.resume(throwing: ConnectionError.closed)
-                return
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let outcome = withLock { () -> (accepted: Bool, closed: Bool) in
+                    if closed { return (false, true) }
+                    if Task.isCancelled { return (false, false) }
+                    pending[id] = continuation
+                    return (true, false)
+                }
+                guard outcome.accepted else {
+                    continuation.resume(
+                        throwing: outcome.closed ? ConnectionError.closed : CancellationError()
+                    )
+                    return
+                }
+                write(data)
             }
-            pending[id] = continuation
-            lock.unlock()
-            write(data)
+        } onCancel: {
+            failPending(id: id, error: CancellationError())
         }
     }
 
@@ -191,12 +248,10 @@ public final class PluginConnection: @unchecked Sendable {
     }
 
     private func write(_ data: Data) {
-        lock.lock()
-        let isClosed = closed
-        lock.unlock()
         guard !isClosed else { return }
         let fd = outputFD
-        writeQueue.async {
+        writeQueue.async { [weak self] in
+            guard let self, !self.isClosed else { return }
             _ = Self.writeAll(data, to: fd)
         }
     }
@@ -220,6 +275,6 @@ public final class PluginConnection: @unchecked Sendable {
     }
 
     private func logStderr(_ message: String) {
-        FileHandle.standardError.write(Data("[palette-plugin] \(message)\n".utf8))
+        _ = Self.writeAll(Data("[palette-plugin] \(message)\n".utf8), to: STDERR_FILENO)
     }
 }

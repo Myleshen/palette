@@ -194,6 +194,7 @@ final class EncryptedSecretStore: @unchecked Sendable {
               manager.fileExists(atPath: legacyKeyURL.path) else { return }
         do {
             try manager.createDirectory(at: supportDirectory, withIntermediateDirectories: true)
+            try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: supportDirectory.path)
             try manager.moveItem(at: legacyKeyURL, to: keyURL)
             try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyURL.path)
         } catch {
@@ -207,6 +208,8 @@ final class EncryptedSecretStore: @unchecked Sendable {
             let manager = FileManager.default
             try manager.createDirectory(at: configDirectory, withIntermediateDirectories: true)
             try manager.createDirectory(at: supportDirectory, withIntermediateDirectories: true)
+            try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: configDirectory.path)
+            try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: supportDirectory.path)
             let keyData: Data
             if let existing = try? Data(contentsOf: keyURL), existing.count == 32 {
                 keyData = existing
@@ -218,8 +221,8 @@ final class EncryptedSecretStore: @unchecked Sendable {
                 }
                 keyData = Data(bytes)
                 try keyData.write(to: keyURL, options: .atomic)
-                try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyURL.path)
             }
+            try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyURL.path)
             let clear = try JSONEncoder().encode(values)
             guard let sealed = try AES.GCM.seal(clear, using: SymmetricKey(data: keyData)).combined else {
                 Log.shared.warn("Could not seal the \(displayName) file", source: source)

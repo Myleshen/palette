@@ -54,6 +54,10 @@ public struct PalettePluginInstallResult: Equatable, Sendable {
 
 public enum PalettePluginInstaller {
     /// Accepts `git+<url>` and returns the URL passed to `git clone`.
+    /// Only ordinary transports are allowed: `https://`, `ssh://`, `file://`,
+    /// scp-style `git@host:path`, and an absolute local path. Git's
+    /// command-executing remote helpers (`ext::...`) and option-like values
+    /// are rejected.
     public static func gitURL(from spec: String) throws -> String {
         let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("git+") else {
@@ -66,7 +70,35 @@ public enum PalettePluginInstaller {
         guard !url.hasPrefix("-") else {
             throw PalettePluginInstallerError.invalidSpec("git URL must not start with '-'")
         }
-        return url
+        guard !url.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else {
+            throw PalettePluginInstallerError.invalidSpec("git URL must not contain control characters")
+        }
+        let lower = url.lowercased()
+        let schemePrefixes = ["https://", "ssh://", "file://"]
+        if let scheme = schemePrefixes.first(where: { lower.hasPrefix($0) }) {
+            let rest = url.dropFirst(scheme.count)
+            guard !rest.isEmpty, rest.first != "-" else {
+                throw PalettePluginInstallerError.invalidSpec(
+                    "git URL must use https://, ssh://, file://, git@host:path, or an absolute path"
+                )
+            }
+            return url
+        }
+        if url.hasPrefix("git@") {
+            guard let colon = url.firstIndex(of: ":"),
+                  url.distance(from: url.startIndex, to: colon) > 4,
+                  url.index(after: colon) < url.endIndex,
+                  !url[url.index(after: colon)...].isEmpty else {
+                throw PalettePluginInstallerError.invalidSpec("git@ URL needs a host and repository path")
+            }
+            return url
+        }
+        if url.hasPrefix("/") {
+            return url
+        }
+        throw PalettePluginInstallerError.invalidSpec(
+            "git URL must use https://, ssh://, file://, git@host:path, or an absolute path"
+        )
     }
 
     public static func validateRef(_ ref: String) throws -> String {

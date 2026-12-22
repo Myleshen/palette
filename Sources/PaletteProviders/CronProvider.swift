@@ -24,6 +24,7 @@ public actor CronProvider: PaletteProvider {
     private let configURL: URL
     private let home: String
     private let environment: [String: String]
+    private let shellCache: CronShellCache
     private let clock: @Sendable () -> Date
 
     public init(
@@ -33,7 +34,8 @@ public actor CronProvider: PaletteProvider {
         configURL: URL = PalettePaths.resolve().cronFile,
         home: String = NSHomeDirectory(),
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        clock: @escaping @Sendable () -> Date = Date.init
+        shellCache: CronShellCache? = nil,
+        clock: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.store = store
         self.bridge = bridge
@@ -41,6 +43,9 @@ public actor CronProvider: PaletteProvider {
         self.configURL = configURL
         self.home = home
         self.environment = environment
+        self.shellCache = shellCache ?? CronShellCache(load: {
+            CronShellDiscovery.snapshot(environment: environment)
+        })
         self.clock = clock
     }
 
@@ -98,7 +103,7 @@ public actor CronProvider: PaletteProvider {
                 id: "add",
                 title: "Add Scheduled Script…",
                 subtitle: addPrefill.isEmpty
-                    ? "Name, command, cron schedule, shell and folder"
+                    ? "Name, script path, cron schedule, shell and folder"
                     : "Add “\(addPrefill)” in cron.toml",
                 icon: .symbol("plus.circle"),
                 badge: "new",
@@ -268,12 +273,30 @@ public actor CronProvider: PaletteProvider {
 
         guard let commandRaw = await bridge.prompt(
             kind: .text,
-            title: "Shell command",
-            placeholder: "echo hello"
+            title: "Script path",
+            placeholder: "~/scripts/backup.sh"
         ) else { return }
         let command = commandRaw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !command.isEmpty else {
-            await bridge.notify("Command is required")
+            await bridge.notify("Script path is required")
+            return
+        }
+        guard command.hasPrefix("/") || command == "~" || command.hasPrefix("~/") else {
+            await bridge.notify("Script path must be an absolute or ~ path (e.g. ~/scripts/backup.sh)")
+            return
+        }
+        let expandedCommand = PathExpansion.expand(command, home: home)
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: expandedCommand, isDirectory: &isDirectory) else {
+            await bridge.notify("Script path does not exist: \(expandedCommand)")
+            return
+        }
+        guard !isDirectory.boolValue else {
+            await bridge.notify("Script path is a directory, not a script: \(expandedCommand)")
+            return
+        }
+        guard FileManager.default.isExecutableFile(atPath: expandedCommand) else {
+            await bridge.notify("Script is not executable: \(expandedCommand)")
             return
         }
 
@@ -293,29 +316,34 @@ public actor CronProvider: PaletteProvider {
             return
         }
 
-        let shells = CronShellDiscovery.discover(environment: environment)
-        let defaultShell = CronShellDiscovery.defaultShell(environment: environment)
-        let shellTitle: String
-        if shells.isEmpty {
-            shellTitle = "Shell absolute path (installed shells: none from /etc/shells or $SHELL)"
-        } else {
-            shellTitle = "Shell absolute path (installed: \(shells.joined(separator: ", ")))"
+        let shellSnapshot = await shellCache.snapshot()
+        let shells = shellSnapshot.shells
+        guard !shells.isEmpty else {
+            await bridge.notify("No executable shells found from /etc/shells, $SHELL or PATH")
+            return
         }
+        let defaultShell = shellSnapshot.defaultShell
         guard let shellRaw = await bridge.prompt(
-            kind: .text,
-            title: shellTitle,
-            placeholder: defaultShell
+            kind: .choice,
+            title: "Shell",
+            placeholder: defaultShell,
+            options: shells
         ) else { return }
         let trimmedShell = shellRaw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let shell = trimmedShell.isEmpty ? defaultShell : trimmedShell
-        guard shell.hasPrefix("/") else {
+        guard !trimmedShell.isEmpty else {
+            await bridge.notify("Shell is required")
+            return
+        }
+        guard trimmedShell.hasPrefix("/") else {
             await bridge.notify("Shell must be an absolute path, e.g. \(defaultShell)")
             return
         }
-        guard FileManager.default.isExecutableFile(atPath: shell) else {
-            await bridge.notify("Shell is not an executable file: \(shell)")
+        guard shells.contains(trimmedShell),
+              FileManager.default.isExecutableFile(atPath: trimmedShell) else {
+            await bridge.notify("Shell is not an installed executable: \(trimmedShell)")
             return
         }
+        let shell = trimmedShell
 
         guard let cwdRaw = await bridge.prompt(
             kind: .text,

@@ -27,7 +27,7 @@ public enum ProcessRunner {
     /// Keys and session tokens that must never leak into a provider script or
     /// an unrelated child (`git`, `gh`, a provider's own subprocesses).
     public static let secretEnvironmentNames: [String] =
-        AskEndpoint.allCases.flatMap(\.keyEnvironment) + ["BW_SESSION", "BW_PASSWORD"]
+        AskEndpoint.allCases.flatMap(\.keyEnvironment) + ["BW_SESSION", "BW_PASSWORD", "LINKWARDEN_TOKEN"]
 
     /// Drops inherited secrets but keeps anything the caller passes explicitly
     /// (Bitwarden hands `BW_SESSION` to `bw` on purpose).

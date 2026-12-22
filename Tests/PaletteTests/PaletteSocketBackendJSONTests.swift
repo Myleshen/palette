@@ -364,6 +364,7 @@ final class PaletteSocketBackendJSONTests: XCTestCase {
             dependencies: executionDeps(runtime: runtime, executed: executed)
         )
 
+        _ = try await backend.search(PaletteSearchRequest(query: "pr"))
         let row = PaletteSocketRowCodec.encode(item)
         let byRow = try await backend.action(item: row, action: "copy-url")
         XCTAssertTrue(byRow.ok)
@@ -372,7 +373,6 @@ final class PaletteSocketBackendJSONTests: XCTestCase {
         XCTAssertEqual(executed.current.last?.providerID, "gh")
         XCTAssertEqual(executed.current.last?.actionID, "copy-url")
 
-        _ = try await backend.search(PaletteSearchRequest(query: "pr"))
         let byID = try await backend.action(item: .string("gh:pr:1"), action: nil)
         XCTAssertTrue(byID.ok)
         XCTAssertEqual(executed.current.last?.actionID, "open")
@@ -592,6 +592,30 @@ final class PaletteSocketBackendJSONTests: XCTestCase {
         XCTAssertEqual(diagnostics[1]["level"], .string("error"))
         XCTAssertEqual(diagnostics[1]["source"], .string("palette"))
         XCTAssertEqual(diagnostics[1]["message"], .string("no source"))
+    }
+
+    func testPluginsListShowsOnDemandStatusForLazyPlugin() async throws {
+        let infos = [
+            PluginInfo(
+                id: "lazy",
+                name: "Lazy",
+                version: "1.0.0",
+                isBundled: true,
+                directory: URL(fileURLWithPath: "/plugins/lazy", isDirectory: true),
+                triggers: ["lz"],
+                capabilities: ["files"],
+                permissions: [],
+                status: .notStarted,
+                diagnostics: [],
+                priority: 0
+            ),
+        ]
+        let deps = AppPaletteSocketDependencies(pluginInfos: { infos })
+        let backend = AppPaletteSocketBackend(dependencies: deps)
+        let response = try await backend.pluginsList()
+        let row = try XCTUnwrap(response.plugins.first?.objectValue)
+        XCTAssertEqual(row["enabled"], .bool(true))
+        XCTAssertEqual(row["status"], .string("on demand"))
     }
 
     func testPluginsEnableDisableDelegationAndUnknownID() async throws {

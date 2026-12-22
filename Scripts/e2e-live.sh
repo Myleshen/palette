@@ -50,7 +50,6 @@ CHECK_LOG="$WORK/checks.log"
 pcount=0
 fcount=0
 scount=0
-failed_flag=0
 app_pid=""
 KITTY_PID=""
 NEOVIDE_PID=""
@@ -102,7 +101,7 @@ cleanup() {
   if [ "${E2E_LIVE_KEEP:-0}" = "1" ]; then
     echo "kept run directory: $WORK"
   else
-    rm -rf "$WORK"
+    rm -rf "${WORK:?}"
   fi
 }
 trap cleanup EXIT INT TERM
@@ -117,6 +116,8 @@ finalize() {
   else
     emit_line "e2e-live failed"
   fi
+  cleanup
+  trap - EXIT INT TERM
   exit "$code"
 }
 
@@ -423,7 +424,7 @@ remote_pid() {
 
 snapshot_theme() {
   local name="$1"
-  rm -rf "$WORK/$name"
+  rm -rf "${WORK:?}/$name"
   cp -R "$THEME_DIR" "$WORK/$name"
 }
 

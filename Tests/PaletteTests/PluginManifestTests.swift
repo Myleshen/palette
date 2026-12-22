@@ -199,7 +199,7 @@ final class PluginManifestTests: XCTestCase {
         XCTAssertEqual(manifest.resolvedEntryArguments().first, manifest.directoryURL.appendingPathComponent("bin/run").standardizedFileURL.path)
     }
 
-    func testAbsoluteEntryPathIsPreserved() throws {
+    func testAbsoluteEntryPathOutsidePluginDirectoryIsRejected() throws {
         let toml = """
         id = "test.plugin"
         name = "Absolute"
@@ -210,9 +210,50 @@ final class PluginManifestTests: XCTestCase {
         triggers = [{trigger = "files", capability = "files"}]
         """
         let result = try load(toml)
-        let manifest = try XCTUnwrap(result.manifest, "\(result.diagnostics.map(\.rendered))")
-        XCTAssertEqual(manifest.resolvedEntryArguments(), ["/bin/sh", "-c"])
-        XCTAssertEqual(manifest.resolvedEntryURL?.path, "/bin/sh")
+        XCTAssertNil(result.manifest)
+        assertDiagnostic(result, level: .error, field: "entry[0]", messageContains: "inside the plugin directory")
+        XCTAssertTrue(result.diagnostics.contains { $0.field == "entry[0]" && $0.message.contains("inside") })
+    }
+
+    func testParentTraversalEntryIsRejected() throws {
+        let toml = """
+        id = "test.plugin"
+        name = "Escape"
+        version = "1.0.0"
+        protocol = 1
+        entry = ["../outside/run", "-c"]
+        capabilities = ["files"]
+        triggers = [{trigger = "files", capability = "files"}]
+        """
+        let result = try load(toml, createEntry: false)
+        XCTAssertNil(result.manifest)
+        assertDiagnostic(result, level: .error, field: "entry[0]", messageContains: "inside the plugin directory")
+    }
+
+    func testSymlinkEntryOutsidePluginDirectoryIsRejected() throws {
+        let root = try makeTempRoot()
+        let dir = root.appendingPathComponent("test.plugin", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        let outside = root.appendingPathComponent("outside-run")
+        try "#!/bin/sh\nexit 0\n".write(to: outside, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: outside.path)
+        try FileManager.default.createSymbolicLink(
+            at: dir.appendingPathComponent("bin/run"),
+            withDestinationURL: outside
+        )
+        let toml = """
+        id = "test.plugin"
+        name = "Symlink"
+        version = "1.0.0"
+        protocol = 1
+        entry = ["./bin/run", "-c"]
+        capabilities = ["files"]
+        triggers = [{trigger = "files", capability = "files"}]
+        """
+        try toml.write(to: dir.appendingPathComponent("plugin.toml"), atomically: true, encoding: .utf8)
+        let result = PluginManifestLoader.load(fromDirectory: dir)
+        XCTAssertNil(result.manifest)
+        assertDiagnostic(result, level: .error, field: "entry[0]", messageContains: "inside the plugin directory")
     }
 
     // MARK: Identity, protocol, entry

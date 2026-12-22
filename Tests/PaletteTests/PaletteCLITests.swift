@@ -46,7 +46,8 @@ final class PaletteCLITests: XCTestCase {
     private func runCLI(
         _ arguments: [String],
         socketPath: URL? = nil,
-        paths: PalettePaths? = nil
+        paths: PalettePaths? = nil,
+        skillsDirectory: URL? = nil
     ) -> CLIResult {
         let stdout = TestBox<[String]>([])
         let stderr = TestBox<[String]>([])
@@ -55,7 +56,8 @@ final class PaletteCLITests: XCTestCase {
             socketPath: socketPath,
             paths: paths,
             stdout: { line in stdout.withLock { $0.append(line) } },
-            stderr: { line in stderr.withLock { $0.append(line) } }
+            stderr: { line in stderr.withLock { $0.append(line) } },
+            skillsDirectory: skillsDirectory
         )
         return CLIResult(code: code, stdout: stdout.current, stderr: stderr.current)
     }
@@ -133,6 +135,20 @@ final class PaletteCLITests: XCTestCase {
             .pluginsInstall(spec: "git+file:///tmp/p", ref: nil, force: true)
         )
         XCTAssertEqual(try PaletteCLI.parse(arguments: ["mcp"]), .mcp)
+        XCTAssertEqual(try PaletteCLI.parse(arguments: ["skills", "list"]), .skillsList)
+        XCTAssertEqual(try PaletteCLI.parse(arguments: ["skills", "path"]), .skillsPath)
+        XCTAssertEqual(
+            try PaletteCLI.parse(arguments: [
+                "skills", "install", "palette", "palette-plugin", "--dir", "/tmp/skills", "--force",
+            ]),
+            .skillsInstall(names: ["palette", "palette-plugin"], directory: "/tmp/skills", force: true)
+        )
+        XCTAssertEqual(
+            try PaletteCLI.parse(arguments: ["skills", "install", "--dir=/tmp/skills", "palette"]),
+            .skillsInstall(names: ["palette"], directory: "/tmp/skills", force: false)
+        )
+        XCTAssertEqual(try PaletteCLI.parse(arguments: ["skills", "--help"]), .help)
+        XCTAssertEqual(try PaletteCLI.parse(arguments: ["skills", "install", "--help"]), .help)
     }
 
     func testParseInvalidCommands() {
@@ -174,6 +190,192 @@ final class PaletteCLITests: XCTestCase {
         assertUsageError(["plugins", "install", "git+file:///tmp/p", "extra"], contains: "Too many arguments")
         assertUsageError(["plugins", "install", "git+file:///tmp/p", "--bogus"], contains: "Unknown option: --bogus")
         assertUsageError(["mcp", "extra"], contains: "Too many arguments")
+        assertUsageError(["skills"], contains: "Missing skills subcommand")
+        assertUsageError(["skills", "bogus"], contains: "Unknown command: skills bogus")
+        assertUsageError(["skills", "list", "extra"], contains: "Too many arguments")
+        assertUsageError(["skills", "path", "extra"], contains: "Too many arguments")
+        assertUsageError(["skills", "install"], contains: "Missing skill name")
+        assertUsageError(["skills", "install", "palette", "--dir"], contains: "Missing value for --dir")
+        assertUsageError(["skills", "install", "palette", "--dir="], contains: "Missing value for --dir")
+        assertUsageError(["skills", "install", "palette", "--bogus"], contains: "Unknown option: --bogus")
+        assertUsageError(["skills", "install", "../evil"], contains: "Invalid skill name")
+        assertUsageError(["skills", "install", "a/b"], contains: "Invalid skill name")
+        assertUsageError(["skills", "install", "--", "-bad"], contains: "Invalid skill name")
+    }
+
+    // MARK: Skills
+
+    private func makeBundledSkills(_ root: URL) throws -> URL {
+        let skills = root.appendingPathComponent("Resources/Skills", isDirectory: true)
+        let palette = skills.appendingPathComponent("palette", isDirectory: true)
+        let plugin = skills.appendingPathComponent("palette-plugin", isDirectory: true)
+        try FileManager.default.createDirectory(at: palette, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: plugin, withIntermediateDirectories: true)
+        try """
+        ---
+        name: palette
+        description: "Drive the Palette launcher from the command line."
+        ---
+
+        # Palette
+        """.write(to: palette.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+        try """
+        ---
+        name: palette-plugin
+        description: >
+          Build and test Palette plugins with the bundled
+          JSON-RPC contract.
+        ---
+
+        # Palette plugin
+        """.write(to: plugin.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+        let helper = palette.appendingPathComponent("scripts/run")
+        try FileManager.default.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "#!/bin/sh\nexit 0\n".write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
+        return skills
+    }
+
+    func testSkillsListAndPathReadBundledFrontMatter() throws {
+        let root = try makeTempDirectory("palette-cli-skills-list")
+        let skills = try makeBundledSkills(root)
+        let list = runCLI(["skills", "list"], skillsDirectory: skills)
+        XCTAssertEqual(list.code, 0, "stderr: \(list.stderr)")
+        XCTAssertTrue(list.stderr.isEmpty)
+        XCTAssertEqual(list.stdout, [
+            "palette - Drive the Palette launcher from the command line.",
+            "palette-plugin - Build and test Palette plugins with the bundled JSON-RPC contract.",
+        ])
+
+        let path = runCLI(["skills", "path"], skillsDirectory: skills)
+        XCTAssertEqual(path.code, 0, "stderr: \(path.stderr)")
+        XCTAssertEqual(path.stdout, [skills.standardizedFileURL.path])
+        XCTAssertTrue(path.stderr.isEmpty)
+        XCTAssertTrue(runCLI(["skills", "list", "--help"]).stdout.joined(separator: "\n").contains("palette skills install"))
+    }
+
+    func testSkillsResolverFindsAppHelperAndRepositoryResources() throws {
+        let root = try makeTempDirectory("palette-cli-skills-resolve")
+        let app = root.appendingPathComponent("Palette.app/Contents", isDirectory: true)
+        let helper = app.appendingPathComponent("Helpers/palette")
+        try FileManager.default.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "#!/bin/sh\n".write(to: helper, atomically: true, encoding: .utf8)
+        let bundleSkills = try makeBundledSkills(app)
+        XCTAssertEqual(
+            PaletteCLI.resolveSkillsDirectory(
+                executablePath: helper.path,
+                bundleResourceURL: nil,
+                currentDirectory: root.appendingPathComponent("empty", isDirectory: true),
+                paths: PalettePaths(
+                    home: root.path,
+                    configDir: root.appendingPathComponent("config", isDirectory: true),
+                    stateDir: root.appendingPathComponent("state", isDirectory: true),
+                    cacheDir: root.appendingPathComponent("cache", isDirectory: true)
+                )
+            )?.standardizedFileURL,
+            bundleSkills.standardizedFileURL
+        )
+
+        let cwdRoot = try makeTempDirectory("palette-cli-skills-cwd")
+        let cwdSkills = try makeBundledSkills(cwdRoot)
+        XCTAssertEqual(
+            PaletteCLI.resolveSkillsDirectory(
+                executablePath: nil,
+                bundleResourceURL: nil,
+                currentDirectory: cwdRoot,
+                paths: PalettePaths(
+                    home: cwdRoot.path,
+                    configDir: cwdRoot.appendingPathComponent("config", isDirectory: true),
+                    stateDir: cwdRoot.appendingPathComponent("state", isDirectory: true),
+                    cacheDir: cwdRoot.appendingPathComponent("cache", isDirectory: true)
+                )
+            )?.standardizedFileURL,
+            cwdSkills.standardizedFileURL
+        )
+    }
+
+    func testSkillsInstallCopiesIntoDirectoryAndRefusesExistingUnlessForced() throws {
+        let root = try makeTempDirectory("palette-cli-skills-install")
+        let skills = try makeBundledSkills(root)
+        let target = root.appendingPathComponent("agent-skills", isDirectory: true)
+
+        let install = runCLI(
+            ["skills", "install", "palette", "palette-plugin", "--dir", target.path],
+            skillsDirectory: skills
+        )
+        XCTAssertEqual(install.code, 0, "stderr: \(install.stderr)")
+        XCTAssertTrue(install.stderr.isEmpty)
+        XCTAssertEqual(install.stdout.count, 2)
+        let paletteSkill = target.appendingPathComponent("palette/SKILL.md")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paletteSkill.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: target.appendingPathComponent("palette-plugin/SKILL.md").path))
+        let helper = target.appendingPathComponent("palette/scripts/run")
+        let mode = try FileManager.default.attributesOfItem(atPath: helper.path)[.posixPermissions] as? NSNumber
+        XCTAssertNotEqual((mode?.intValue ?? 0) & 0o111, 0, "executable bits must survive the copy")
+
+        let stale = target.appendingPathComponent("palette/stale.txt")
+        try "old".write(to: stale, atomically: true, encoding: .utf8)
+        let refusal = runCLI(
+            ["skills", "install", "palette", "--dir", target.path],
+            skillsDirectory: skills
+        )
+        XCTAssertEqual(refusal.code, 1)
+        XCTAssertTrue(refusal.stderr.joined(separator: "\n").contains("already installed"))
+        XCTAssertTrue(refusal.stderr.joined(separator: "\n").contains("--force"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stale.path), "refusal must not touch the existing skill")
+
+        let forced = runCLI(
+            ["skills", "install", "palette", "--dir", target.path, "--force"],
+            skillsDirectory: skills
+        )
+        XCTAssertEqual(forced.code, 0, "stderr: \(forced.stderr)")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path), "--force should replace the old directory")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paletteSkill.path))
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: target.path)
+            .filter { $0.hasPrefix(".palette-skill-") }
+        XCTAssertTrue(leftovers.isEmpty, "staging leftovers: \(leftovers)")
+    }
+
+    func testSkillsInstallMissingDirectoryAndUnknownNameFail() throws {
+        let root = try makeTempDirectory("palette-cli-skills-errors")
+        let skills = try makeBundledSkills(root)
+        let target = root.appendingPathComponent("target", isDirectory: true)
+
+        let missing = runCLI(
+            ["skills", "install", "palette", "--dir", target.path],
+            skillsDirectory: root.appendingPathComponent("no-skills", isDirectory: true)
+        )
+        XCTAssertEqual(missing.code, 1)
+        XCTAssertTrue(missing.stderr.joined(separator: "\n").contains("Could not find bundled Skills directory"))
+
+        let missingPath = runCLI(
+            ["skills", "path"],
+            skillsDirectory: root.appendingPathComponent("no-skills", isDirectory: true)
+        )
+        XCTAssertEqual(missingPath.code, 1)
+        XCTAssertTrue(missingPath.stderr.joined(separator: "\n").contains("Could not find bundled Skills directory"))
+
+        let unknown = runCLI(
+            ["skills", "install", "palette", "does-not-exist", "--dir", target.path],
+            skillsDirectory: skills
+        )
+        XCTAssertEqual(unknown.code, 1)
+        XCTAssertTrue(unknown.stderr.joined(separator: "\n").contains("Unknown skill 'does-not-exist'"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.appendingPathComponent("palette").path), "a bad name must fail before any copy")
+    }
+
+    func testSkillsInstallUsesAgentSkillsEnvironmentDefault() throws {
+        let root = try makeTempDirectory("palette-cli-skills-env")
+        let skills = try makeBundledSkills(root)
+        let target = root.appendingPathComponent("env-skills", isDirectory: true)
+        let oldValue = ProcessInfo.processInfo.environment["PALETTE_AGENT_SKILLS_DIR"]
+        setenv("PALETTE_AGENT_SKILLS_DIR", target.path, 1)
+        defer {
+            if let oldValue { setenv("PALETTE_AGENT_SKILLS_DIR", oldValue, 1) } else { unsetenv("PALETTE_AGENT_SKILLS_DIR") }
+        }
+        let result = runCLI(["skills", "install", "palette"], skillsDirectory: skills)
+        XCTAssertEqual(result.code, 0, "stderr: \(result.stderr)")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: target.appendingPathComponent("palette/SKILL.md").path))
     }
 
     func testRunHelpAndUsageExitCodes() {

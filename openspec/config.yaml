@@ -23,7 +23,7 @@ rules:
     - State what is out of scope and which capabilities' requirements change.
   specs:
     - One capability per directory under openspec/specs/<capability>/spec.md.
-    - Write exhaustive behaviour: every branch, error path, refusal, cancellation, permission denial, partial failure, migration and empty state gets its own SHALL requirement and scenario.
+    - "Write exhaustive behaviour: every branch, error path, refusal, cancellation, permission denial, partial failure, migration and empty state gets its own SHALL requirement and scenario."
     - Requirements state observable behaviour; no class, function or file names.
     - Every requirement needs at least one WHEN/THEN scenario, and descriptions stay under 500 characters.
   design:

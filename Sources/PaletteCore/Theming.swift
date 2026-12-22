@@ -216,11 +216,7 @@ public struct ThemingConfig: Sendable, Equatable {
     }
 
     static func quote(_ value: String) -> String {
-        let escaped = value
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-            .replacingOccurrences(of: "\n", with: "\\n")
-        return "\"\(escaped)\""
+        TOMLQuoting.quote(value)
     }
 
     /// Values a hand-edited file got wrong. `parse` has to keep going with

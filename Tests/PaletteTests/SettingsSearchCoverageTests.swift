@@ -75,6 +75,26 @@ final class SettingsSearchCoverageTests: XCTestCase {
         }
     }
 
+    func testUpdateChannelIsSearchablePersistedAndReset() throws {
+        let text = try sourceLines().joined(separator: "\n")
+        XCTAssertTrue(text.contains(".init(title: \"Release channel\""))
+        XCTAssertTrue(text.contains("keywords: \"update channel stable beta"))
+        XCTAssertTrue(text.contains("UpdatePolicy.effectiveChannel("))
+        XCTAssertTrue(text.contains("config.updates.channel = $0"))
+        XCTAssertTrue(text.contains("onUpdatePalette()"))
+        XCTAssertTrue(text.contains("config.updates = UpdateConfig()"))
+    }
+
+    func testPluginStatusAndPermissionLabelsAreSearchable() throws {
+        let text = try sourceLines().joined(separator: "\n")
+        XCTAssertTrue(text.contains("keywords: \"plugins capabilities capability implementation picker selection fallback prefer disabled enable permissions allow reset allowed denied session on demand ready permission state"))
+        XCTAssertTrue(text.contains("PluginSettingsPresentation.permissionDecisionLabel"))
+        XCTAssertTrue(text.contains("PluginSettingsPresentation.showsAllowPermissions"))
+        XCTAssertTrue(text.contains("PluginHost.statusChangedNotification"))
+        XCTAssertTrue(text.contains("onFetchPluginDecisions"))
+        XCTAssertFalse(text.contains("return \"not started\""))
+    }
+
     func testEveryPaneTitleHasAReachableDestination() throws {
         let lines = try sourceLines()
 

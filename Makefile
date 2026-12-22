@@ -41,6 +41,7 @@ define assemble_bundle
 	cp -R Resources/Providers "$(1)/Contents/Resources/Providers"
 	cp -R Resources/Examples "$(1)/Contents/Resources/Examples"
 	cp -R Resources/Plugins "$(1)/Contents/Resources/Plugins"
+	cp -R Resources/Skills "$(1)/Contents/Resources/Skills"
 	cp "$(3)/BitwardenPlugin" "$(1)/Contents/Resources/Plugins/bitwarden/bitwarden-plugin"
 	chmod +x "$(1)/Contents/Resources/Plugins/bitwarden/bitwarden-plugin"
 	cp "$(3)/SnippetsPlugin" "$(1)/Contents/Resources/Plugins/snip/snippets-plugin"

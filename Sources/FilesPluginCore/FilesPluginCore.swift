@@ -418,15 +418,17 @@ public final class FilesPluginCore: @unchecked Sendable {
             return [installRow(missing: missing, configuration: snapshot.configuration)]
         }
 
-        if let browsed = try await browseItems(
-            for: query,
-            limit: limit,
-            state: snapshot
-        ) {
+        let indexingAllowed = canIndex(snapshot)
+        if indexingAllowed,
+           let browsed = try await browseItems(
+               for: query,
+               limit: limit,
+               state: snapshot
+           ) {
             return browsed
         }
 
-        if let indexed = await snapshotServingRefresh(snapshot) {
+        if indexingAllowed, let indexed = await snapshotServingRefresh(snapshot) {
             return try await rankedItems(
                 snapshot: indexed,
                 query: query,
@@ -436,7 +438,7 @@ public final class FilesPluginCore: @unchecked Sendable {
         }
 
         guard isBound else { return freeformItems(for: query, state: snapshot) }
-        let fallback = canIndex(snapshot)
+        let fallback = indexingAllowed
             ? indexingRow(configuration: snapshot.configuration)
             : homeConsentRow(configuration: snapshot.configuration)
         return freeformItems(for: query, state: snapshot) + [fallback]
@@ -699,6 +701,17 @@ public final class FilesPluginCore: @unchecked Sendable {
         )
     }
 
+    private func directoryWithinScope(_ dir: String, scope: Scope) -> Bool {
+        let target = FDEnumerator.canonicalPath(dir)
+        for root in scope.expandedRoots {
+            let canonical = FDEnumerator.canonicalPath(root)
+            if target == canonical { return true }
+            let prefix = canonical == "/" ? "/" : canonical + "/"
+            if target.hasPrefix(prefix) { return true }
+        }
+        return false
+    }
+
     /// `~/dev/` browses that directory breadth-first: direct children first,
     /// then the next level. This keeps navigation predictable instead of
     /// letting fzf scatter deep paths above the folder you are standing in.
@@ -707,6 +720,7 @@ public final class FilesPluginCore: @unchecked Sendable {
         limit: Int,
         state: State
     ) async throws -> [PluginRow]? {
+        guard canIndex(state) else { return nil }
         let configuration = state.configuration
         let scope = state.scope
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -723,6 +737,9 @@ public final class FilesPluginCore: @unchecked Sendable {
 
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDirectory), isDirectory.boolValue else {
+            return nil
+        }
+        if !configuration.freeform, !directoryWithinScope(dir, scope: scope) {
             return nil
         }
 

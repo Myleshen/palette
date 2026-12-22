@@ -29,7 +29,7 @@ SHALL only warn.
 #### Scenario: Invalid capability
 
 - **WHEN** a manifest declares a capability Palette does not implement
-- **THEN** the plugin is not started and Settings → Plugins shows the field and
+- **THEN** the plugin does not start and Settings → Plugins shows the field and
   the unknown name
 
 #### Scenario: Validation from the CLI
@@ -241,8 +241,30 @@ degraded with a reason instead of disappearing.
 #### Scenario: Disabled plugin
 
 - **WHEN** a plugin is disabled
-- **THEN** it is not started, its trigger reports that the capability is
+- **THEN** it does not start, its trigger reports that the capability is
   unavailable, and its settings remain editable
+
+#### Scenario: Lazy and disabled status labels
+
+- **WHEN** an enabled plugin has not spawned yet or has exited idle
+- **THEN** Settings → Plugins and `palette plugins list` show `on demand`; while
+  its process is running they show `ready`, and a disabled plugin shows
+  `disabled`
+
+#### Scenario: Live plugin status refresh
+
+- **WHEN** a plugin's status changes while Settings → Plugins is open
+- **THEN** the row updates in place without reopening or rebuilding the Settings
+  window
+
+#### Scenario: Permission decision state
+
+- **WHEN** a plugin declares permissions
+- **THEN** Settings → Plugins lists each permission in plain English with its
+  current decision (Allowed, Denied, Allowed for this session, or Not requested
+  / asks on first use), shows Allow permissions only while not all declared
+  permissions are allowed, shows Reset permissions only when a stored or session
+  decision exists, and updates the row after either action
 
 #### Scenario: Manifest change
 

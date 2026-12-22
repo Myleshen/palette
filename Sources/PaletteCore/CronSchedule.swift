@@ -251,10 +251,10 @@ public struct CronSchedule: Equatable, Sendable {
                 } else {
                     values.insert(value)
                 }
+                // Stop before a signed overflow for a huge step; the next
+                // value would already be past the field's upper bound.
+                if step > upper - value { break }
                 value += step
-            }
-            if step > 0, lower > upper {
-                continue
             }
         }
 

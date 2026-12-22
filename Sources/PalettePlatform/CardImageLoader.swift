@@ -78,7 +78,15 @@ public actor CardImageLoader {
     }()
     private let monitor = DecodeMonitor()
 
+    private struct SendableCardImage: @unchecked Sendable {
+        let image: NSImage
+    }
+
     private var loads: [String: Int] = [:]
+    private var loadOrder: [String] = []
+    private var inFlight: [String: Task<CardThumbnail?, Never>] = [:]
+    private static let maxLoadKeys = 1024
+    private static let maxPixelLimit = 2048
 
     /// `cacheDirectory` is injectable so tests never touch the real cache.
     public init(
@@ -95,32 +103,52 @@ public actor CardImageLoader {
     }
 
     public func thumbnail(for url: URL, maxPixel: CGFloat = 512) async -> CardThumbnail? {
-        let pixel = max(32, Int(maxPixel.rounded()))
+        let pixel = max(32, min(Self.maxPixelLimit, Int(maxPixel.rounded())))
         let key = Self.cacheKey(url, maxPixel: pixel)
         if let hit = memory.object(forKey: key as NSString) { return hit.thumbnail }
-        loads[key, default: 0] += 1
-        let image: NSImage?
-        if WallpaperLibrary.videoExtensions.contains(url.pathExtension.lowercased()) {
-            image = await Self.videoFrame(url: url, maxPixel: pixel)
-        } else {
-            let directory = cacheDirectory
-            let monitor = monitor
-            image = await withCheckedContinuation { continuation in
-                queue.addOperation {
-                    monitor.begin()
-                    let decoded = Self.imageThumbnail(
-                        url: url,
-                        maxPixel: pixel,
-                        cacheDirectory: directory
-                    )
-                    monitor.end()
-                    continuation.resume(returning: decoded)
-                }
+        if let existing = inFlight[key] { return await existing.value }
+
+        if loads[key] == nil {
+            loads[key] = 0
+            loadOrder.removeAll { $0 == key }
+            loadOrder.append(key)
+            while loads.count > Self.maxLoadKeys, let oldest = loadOrder.first {
+                loadOrder.removeFirst()
+                loads.removeValue(forKey: oldest)
             }
         }
-        guard let image else { return nil }
-        let thumbnail = CardThumbnail(image)
-        let cost = Int(image.size.width * image.size.height * 4)
+        loads[key, default: 0] += 1
+
+        let directory = cacheDirectory
+        let monitor = monitor
+        let queue = queue
+        let isVideo = WallpaperLibrary.videoExtensions.contains(url.pathExtension.lowercased())
+        let task = Task<CardThumbnail?, Never> {
+            let image: SendableCardImage?
+            if isVideo {
+                image = await Self.videoFrame(url: url, maxPixel: pixel)
+            } else {
+                image = await withCheckedContinuation { continuation in
+                    queue.addOperation {
+                        monitor.begin()
+                        let decoded = Self.imageThumbnail(
+                            url: url,
+                            maxPixel: pixel,
+                            cacheDirectory: directory
+                        )
+                        monitor.end()
+                        continuation.resume(
+                            returning: decoded.map(SendableCardImage.init)
+                        )
+                    }
+                }
+            }
+            return image.map { CardThumbnail($0.image) }
+        }
+        inFlight[key] = task
+        defer { inFlight[key] = nil }
+        guard let thumbnail = await task.value else { return nil }
+        let cost = Int(thumbnail.image.size.width * thumbnail.image.size.height * 4)
         memory.setObject(Entry(thumbnail), forKey: key as NSString, cost: cost)
         return thumbnail
     }
@@ -138,15 +166,18 @@ public actor CardImageLoader {
     public func resetForTesting() {
         memory.removeAllObjects()
         loads.removeAll()
+        loadOrder.removeAll()
+        inFlight.removeAll()
         monitor.reset()
     }
 
     /// The key both caches use: a changed file or mtime is a different picture.
     static func cacheKey(_ url: URL, maxPixel: Int) -> String {
+        let pixel = max(32, min(2048, maxPixel))
         let path = url.standardizedFileURL.path
         let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey])
             .contentModificationDate?.timeIntervalSince1970) ?? 0
-        return "\(path)|\(Int(modified))|\(maxPixel)"
+        return "\(path)|\(Int(modified))|\(pixel)"
     }
 
     private static func imageThumbnail(url: URL, maxPixel: Int, cacheDirectory: URL) -> NSImage? {
@@ -226,7 +257,7 @@ public actor CardImageLoader {
         }
     }
 
-    private static func videoFrame(url: URL, maxPixel: Int) async -> NSImage? {
+    private static func videoFrame(url: URL, maxPixel: Int) async -> SendableCardImage? {
         let asset = AVURLAsset(url: url)
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
@@ -234,6 +265,8 @@ public actor CardImageLoader {
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
         guard let (image, _) = try? await generator.image(at: .zero) else { return nil }
-        return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+        return SendableCardImage(
+            image: NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+        )
     }
 }

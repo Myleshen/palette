@@ -1,4 +1,5 @@
 import XCTest
+import AppKit
 @testable import PaletteApp
 @testable import PaletteCore
 
@@ -202,5 +203,251 @@ final class PaletteMenuTests: XCTestCase {
             + PaletteMenuMetrics.verticalPadding
             + PaletteMenuMetrics.searchBarHeight
         XCTAssertEqual(PaletteMenuMetrics.contentHeight(of: items, searchable: true), expected)
+    }
+}
+
+/// The panel is non-key so Settings keeps its active look, and a local key
+/// monitor still drives arrows, typing and Esc.
+@MainActor
+final class PaletteMenuControllerTests: XCTestCase {
+    private var parent: NSWindow!
+
+    override func setUp() async throws {
+        _ = NSApplication.shared
+        parent = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        parent.isReleasedWhenClosed = false
+        parent.makeKeyAndOrderFront(nil)
+        pumpEvents(0.05)
+    }
+
+    override func tearDown() async throws {
+        PaletteMenuController.shared.hide()
+        parent.close()
+        parent = nil
+    }
+
+    func testPanelNeverBecomesKeyAndParentStaysKey() {
+        let items = [
+            PaletteMenuItem(id: "one", title: "One"),
+            PaletteMenuItem(id: "two", title: "Two"),
+        ]
+        PaletteMenuController.shared.show(
+            items: items,
+            anchoredTo: NSRect(x: 100, y: 200, width: 120, height: 20),
+            theme: Theme()
+        ) { _ in }
+        pumpEvents(0.05)
+
+        let panel = PaletteMenuController.shared.window
+        XCTAssertNotNil(panel)
+        XCTAssertFalse(panel?.canBecomeKey ?? true, "the panel must never take key status")
+        XCTAssertFalse(panel?.isKeyWindow ?? true)
+        if parent.isKeyWindow {
+            XCTAssertTrue(NSApp.keyWindow === parent, "Settings stays the key window")
+        }
+        XCTAssertTrue(PaletteMenuController.shared.isOpen)
+    }
+
+    func testLocalMonitorRoutesTypingAndBackspaceToTheFilter() {
+        let items = (1...50).map {
+            PaletteMenuItem(
+                id: "row-\($0)",
+                title: $0.isMultiple(of: 2) ? "Alpha \($0)" : "Beta \($0)"
+            )
+        }
+        PaletteMenuController.shared.show(
+            items: items,
+            anchoredTo: NSRect(x: 100, y: 200, width: 120, height: 20),
+            theme: Theme()
+        ) { _ in }
+        pumpEvents(0.05)
+
+        postKey(37, characters: "l")
+        XCTAssertEqual(PaletteMenuController.shared.scriptRowCount, 25, "only Alpha rows contain l")
+        postKey(51, characters: "\u{7F}")
+        XCTAssertEqual(PaletteMenuController.shared.scriptRowCount, 50, "backspace restores the list")
+    }
+
+    func testMouseClickOnARowSelectsItWhileThePanelIsNotKey() {
+        let items = [
+            PaletteMenuItem(id: "one", title: "One"),
+            PaletteMenuItem(id: "two", title: "Two"),
+            PaletteMenuItem(id: "three", title: "Three"),
+        ]
+        var selected: String?
+        PaletteMenuController.shared.show(
+            items: items,
+            at: NSPoint(x: 300, y: 500),
+            theme: Theme()
+        ) { selected = $0 }
+        pumpEvents(0.1)
+
+        guard let panel = PaletteMenuController.shared.window else {
+            return XCTFail("panel was not created")
+        }
+        let hosting = panel.contentView?.subviews.first {
+            String(describing: type(of: $0)).hasPrefix("PaletteMenuHostingView")
+        }
+        XCTAssertNotNil(hosting)
+        XCTAssertEqual(hosting?.acceptsFirstMouse(for: nil), true)
+
+        let frame = panel.frame
+        let windowPoint = NSPoint(
+            x: frame.width / 2,
+            y: frame.height - 5 - PaletteMenuMetrics.rowHeight / 2
+        )
+        let down = NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: windowPoint,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: panel.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 1
+        )!
+        let up = NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: windowPoint,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime + 0.05,
+            windowNumber: panel.windowNumber,
+            context: nil,
+            eventNumber: 2,
+            clickCount: 1,
+            pressure: 0
+        )!
+        // Route the click to the hosting view's production mouseDown path
+        // directly: `NSApp.sendEvent`/`NSWindow.sendEvent` drop synthetic clicks
+        // for an inactive test process on headless CI.
+        hosting?.mouseDown(with: down)
+        hosting?.mouseUp(with: up)
+        pumpEvents(0.3)
+        XCTAssertEqual(selected, "one")
+        XCTAssertFalse(PaletteMenuController.shared.isOpen)
+    }
+
+    func testClickOutsideDismissesAndIsConsumed() {
+        final class ClickCounter: NSView {
+            var clicks = 0
+            override func mouseDown(with event: NSEvent) { clicks += 1 }
+        }
+        let counter = ClickCounter(frame: parent.contentView?.bounds ?? .zero)
+        parent.contentView = counter
+        PaletteMenuController.shared.show(
+            items: [PaletteMenuItem(id: "one", title: "One")],
+            anchoredTo: NSRect(x: 100, y: 200, width: 120, height: 20),
+            theme: Theme()
+        ) { _ in }
+        pumpEvents(0.05)
+        XCTAssertTrue(PaletteMenuController.shared.isOpen)
+
+        let click = NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: NSPoint(x: 20, y: 20),
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: parent.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 1
+        )!
+        NSApp.postEvent(click, atStart: false)
+        pumpEvents(0.2)
+        XCTAssertFalse(PaletteMenuController.shared.isOpen)
+        XCTAssertEqual(counter.clicks, 0, "the dismissing click must not reach Settings")
+    }
+
+    func testLocalMonitorRoutesArrowsReturnAndEscape() {
+        let items = [
+            PaletteMenuItem(id: "one", title: "One"),
+            PaletteMenuItem(id: "two", title: "Two"),
+        ]
+        var selected: String?
+        PaletteMenuController.shared.show(
+            items: items,
+            anchoredTo: NSRect(x: 100, y: 200, width: 120, height: 20),
+            theme: Theme()
+        ) { selected = $0 }
+        pumpEvents(0.05)
+        XCTAssertEqual(PaletteMenuController.shared.scriptHighlightedID, "one")
+
+        postKey(125, characters: "")
+        XCTAssertEqual(PaletteMenuController.shared.scriptHighlightedID, "two")
+        postKey(126, characters: "")
+        XCTAssertEqual(PaletteMenuController.shared.scriptHighlightedID, "one")
+        postKey(36, characters: "\r")
+        XCTAssertEqual(selected, "one")
+        XCTAssertFalse(PaletteMenuController.shared.isOpen)
+
+        PaletteMenuController.shared.show(
+            items: items,
+            anchoredTo: NSRect(x: 100, y: 200, width: 120, height: 20),
+            theme: Theme()
+        ) { selected = $0 }
+        pumpEvents(0.05)
+        postKey(53, characters: "\u{1B}")
+        XCTAssertFalse(PaletteMenuController.shared.isOpen)
+        XCTAssertEqual(selected, "one", "Esc dismisses without selecting")
+    }
+
+    func testNonSearchableMenuConsumesPlainTypingWithoutChangingHighlight() {
+        let items = [
+            PaletteMenuItem(id: "one", title: "One"),
+            PaletteMenuItem(id: "two", title: "Two"),
+        ]
+        PaletteMenuController.shared.show(
+            items: items,
+            anchoredTo: NSRect(x: 100, y: 200, width: 120, height: 20),
+            theme: Theme()
+        ) { _ in }
+        pumpEvents(0.05)
+        postKey(7, characters: "x")
+        XCTAssertTrue(PaletteMenuController.shared.isOpen)
+        XCTAssertEqual(PaletteMenuController.shared.scriptHighlightedID, "one")
+        XCTAssertEqual(PaletteMenuController.shared.scriptRowCount, 2)
+    }
+
+    // MARK: - Helpers
+
+    private func keyEvent(_ keyCode: UInt16, characters: String) -> NSEvent {
+        NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: parent.windowNumber,
+            context: nil,
+            characters: characters,
+            charactersIgnoringModifiers: characters,
+            isARepeat: false,
+            keyCode: keyCode
+        )!
+    }
+
+    private func postKey(_ keyCode: UInt16, characters: String) {
+        NSApp.postEvent(keyEvent(keyCode, characters: characters), atStart: false)
+        pumpEvents(0.1)
+    }
+
+    private func pumpEvents(_ duration: TimeInterval) {
+        let deadline = Date().addingTimeInterval(duration)
+        while Date() < deadline {
+            if let event = NSApp.nextEvent(
+                matching: .any,
+                until: Date(timeIntervalSinceNow: 0.01),
+                inMode: .default,
+                dequeue: true
+            ) {
+                NSApp.sendEvent(event)
+            }
+        }
     }
 }

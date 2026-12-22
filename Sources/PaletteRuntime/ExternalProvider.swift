@@ -3,28 +3,62 @@ import PaletteCore
 import PalettePlatform
 
 private final class LineReader: @unchecked Sendable {
+    private static let maxLineBytes = JSONRPCCodec.maxFrameBytes
     private let lock = NSLock()
     private var buffer = Data()
+    private var discardingLine = false
     private let onLine: @Sendable (String) -> Void
+    private let onOverflow: @Sendable (Int) -> Void
 
-    init(onLine: @escaping @Sendable (String) -> Void) {
+    init(
+        onOverflow: @escaping @Sendable (Int) -> Void,
+        onLine: @escaping @Sendable (String) -> Void
+    ) {
+        self.onOverflow = onOverflow
         self.onLine = onLine
     }
 
     func append(_ data: Data) {
         guard !data.isEmpty else { return }
         var lines: [String] = []
+        var overflowCount = 0
         lock.lock()
-        buffer.append(data)
-        while let newline = buffer.firstIndex(of: 0x0A) {
-            var lineData = buffer[buffer.startIndex..<newline]
-            if lineData.last == 0x0D { lineData = lineData.dropLast() }
-            if !lineData.isEmpty {
-                lines.append(String(decoding: lineData, as: UTF8.self))
+        var cursor = data.startIndex
+        while cursor < data.endIndex {
+            if discardingLine {
+                guard let newline = data[cursor...].firstIndex(of: 0x0A) else { break }
+                discardingLine = false
+                cursor = data.index(after: newline)
+                continue
             }
-            buffer.removeSubrange(buffer.startIndex...newline)
+            guard let newline = data[cursor...].firstIndex(of: 0x0A) else {
+                let tail = data[cursor...]
+                if buffer.count + tail.count > Self.maxLineBytes {
+                    buffer.removeAll(keepingCapacity: true)
+                    discardingLine = true
+                    overflowCount += 1
+                } else {
+                    buffer.append(tail)
+                }
+                break
+            }
+            let piece = data[cursor..<newline]
+            if buffer.count + piece.count > Self.maxLineBytes {
+                buffer.removeAll(keepingCapacity: true)
+                overflowCount += 1
+            } else {
+                buffer.append(piece)
+                var lineData = buffer
+                buffer.removeAll(keepingCapacity: true)
+                if lineData.last == 0x0D { lineData.removeLast() }
+                if !lineData.isEmpty {
+                    lines.append(String(decoding: lineData, as: UTF8.self))
+                }
+            }
+            cursor = data.index(after: newline)
         }
         lock.unlock()
+        if overflowCount > 0 { onOverflow(overflowCount) }
         for line in lines { onLine(line) }
     }
 }
@@ -54,11 +88,27 @@ public actor ExternalProvider: PaletteProvider, ShutdownableProvider {
     private let writeQueue = DispatchQueue(label: "dev.myleshen.palette.provider-write")
     private var lineContinuation: AsyncStream<String>.Continuation?
     private var lineTask: Task<Void, Never>?
+    private var stdoutHandle: FileHandle?
+    private var stderrHandle: FileHandle?
 
     public init(manifest: ProviderManifest, host: HostBridge) {
         self.manifest = manifest
         self.host = host
         self.descriptor = manifest.descriptor
+    }
+
+    deinit {
+        process?.terminationHandler = nil
+        stdoutHandle?.readabilityHandler = nil
+        stderrHandle?.readabilityHandler = nil
+        try? stdoutHandle?.close()
+        try? stderrHandle?.close()
+        stdoutHandle = nil
+        stderrHandle = nil
+        try? input?.close()
+        if let process, process.isRunning {
+            process.terminate()
+        }
     }
 
     public func search(_ request: SearchRequest) async throws -> [PaletteItem] {
@@ -118,9 +168,15 @@ public actor ExternalProvider: PaletteProvider, ShutdownableProvider {
             try? await Task.sleep(nanoseconds: 200_000_000)
             process.terminate()
         }
+        process?.terminationHandler = nil
         process = nil
-        input = nil
+        tearDownHandles()
         stopLineStream()
+        if let active {
+            self.active = nil
+            timeoutTask?.cancel()
+            active.continuation.resume(throwing: ProviderError.failed("Provider '\(manifest.id)' stopped"))
+        }
     }
 
     private func stopLineStream() {
@@ -128,6 +184,24 @@ public actor ExternalProvider: PaletteProvider, ShutdownableProvider {
         lineContinuation = nil
         lineTask?.cancel()
         lineTask = nil
+    }
+
+    /// Closes pipe handles once the child is gone or replaced. Any pending
+    /// stdin write retains its own handle until the queued write finishes, so a
+    /// closed descriptor is never reused under a write.
+    private func tearDownHandles() {
+        stdoutHandle?.readabilityHandler = nil
+        stderrHandle?.readabilityHandler = nil
+        try? stdoutHandle?.close()
+        try? stderrHandle?.close()
+        stdoutHandle = nil
+        stderrHandle = nil
+        if let handle = input {
+            input = nil
+            writeQueue.async {
+                try? handle.close()
+            }
+        }
     }
 
     // MARK: - Process lifecycle
@@ -164,6 +238,7 @@ public actor ExternalProvider: PaletteProvider, ShutdownableProvider {
         process.arguments = Array(arguments.dropFirst())
         process.currentDirectoryURL = manifest.directory
         var environment = ProcessRunner.sanitizedEnvironment(ProcessInfo.processInfo.environment)
+        environment.removeValue(forKey: "PALETTE_SOCKET")
         environment["PALETTE_PROVIDER_ID"] = manifest.id
         environment["PALETTE_CONFIG_DIR"] = PalettePaths.resolve().configDir.path
         process.environment = environment
@@ -175,6 +250,7 @@ public actor ExternalProvider: PaletteProvider, ShutdownableProvider {
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
 
+        tearDownHandles()
         let (lines, continuation) = AsyncStream<String>.makeStream(bufferingPolicy: .unbounded)
         lineContinuation = continuation
         lineTask = Task { [weak self] in
@@ -183,20 +259,33 @@ public actor ExternalProvider: PaletteProvider, ShutdownableProvider {
                 await self.receive(line)
             }
         }
-        let reader = LineReader { line in
-            continuation.yield(line)
-        }
         let providerID = manifest.id
-        stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
+        let reader = LineReader(
+            onOverflow: { count in
+                Log.shared.warn(
+                    "Dropped \(count) provider line(s) over \(JSONRPCCodec.maxFrameBytes) bytes",
+                    source: "provider:\(providerID)"
+                )
+            },
+            onLine: { line in
+                continuation.yield(line)
+            }
+        )
+        let outHandle = stdoutPipe.fileHandleForReading
+        let errHandle = stderrPipe.fileHandleForReading
+        let inHandle = stdinPipe.fileHandleForWriting
+        outHandle.readabilityHandler = { handle in
             reader.append(handle.availableData)
         }
-        stderrPipe.fileHandleForReading.readabilityHandler = { handle in
+        errHandle.readabilityHandler = { handle in
             let data = handle.availableData
             guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
             for line in text.split(separator: "\n") {
                 Log.shared.warn("\(line)", source: "provider:\(providerID)")
             }
         }
+        stdoutHandle = outHandle
+        stderrHandle = errHandle
         process.terminationHandler = { [weak self] process in
             guard let self else { return }
             let pid = process.processIdentifier
@@ -207,11 +296,14 @@ public actor ExternalProvider: PaletteProvider, ShutdownableProvider {
         do {
             try process.run()
         } catch {
+            try? inHandle.close()
+            tearDownHandles()
+            stopLineStream()
             throw ProviderError.failed("Could not start '\(arguments[0])': \(error.localizedDescription)")
         }
 
         self.process = process
-        self.input = stdinPipe.fileHandleForWriting
+        self.input = inHandle
         restartDelay = 0
         crashedAt = nil
         send(["type": "init", "api_version": 1, "config": [:] as [String: Any]])
@@ -221,8 +313,9 @@ public actor ExternalProvider: PaletteProvider, ShutdownableProvider {
     private func processExited(pid: Int32, status: Int32) async {
         // Ignore a late exit from a process we already replaced or killed.
         guard let current = process, current.processIdentifier == pid else { return }
-        input = nil
+        current.terminationHandler = nil
         process = nil
+        tearDownHandles()
         stopLineStream()
         if let active {
             self.active = nil
@@ -250,9 +343,10 @@ public actor ExternalProvider: PaletteProvider, ShutdownableProvider {
     private func idleShutdown() {
         guard active == nil, let process, process.isRunning else { return }
         send(["type": "shutdown"])
+        process.terminationHandler = nil
         process.terminate()
         self.process = nil
-        input = nil
+        tearDownHandles()
         stopLineStream()
     }
 
@@ -292,6 +386,7 @@ public actor ExternalProvider: PaletteProvider, ShutdownableProvider {
         case "prompt":
             guard let id = object["id"] as? String else { return }
             let kind = PromptKind(rawValue: object["kind"] as? String ?? "text") ?? .text
+            guard kind != .choice else { return }
             let title = object["title"] as? String ?? "Input"
             let placeholder = object["placeholder"] as? String
             let bridge = host
@@ -322,17 +417,17 @@ public actor ExternalProvider: PaletteProvider, ShutdownableProvider {
     }
 
     private func send(_ object: [String: Any]) {
-        guard let input, let data = try? JSONSerialization.data(withJSONObject: object),
+        guard let handle = input, let data = try? JSONSerialization.data(withJSONObject: object),
               var line = String(data: data, encoding: .utf8) else { return }
         line += "\n"
         let payload = Data(line.utf8)
-        let fd = input.fileDescriptor
         let providerID = manifest.id
         // Raw write: FileHandle's write path can raise on EPIPE, and SIGPIPE is
         // ignored at startup so a provider that stopped reading is just a short
-        // write, logged rather than fatal.
+        // write, logged rather than fatal. Retaining the handle keeps its fd
+        // alive until this queued write runs, even if the process exits first.
         writeQueue.async {
-            let written = ProcessRunner.writeAll(payload, to: fd)
+            let written = ProcessRunner.writeAll(payload, to: handle.fileDescriptor)
             if written < payload.count {
                 Log.shared.warn(
                     "Provider '\(providerID)' closed stdin; dropped \(payload.count - written) bytes",
@@ -362,8 +457,10 @@ public actor ExternalProvider: PaletteProvider, ShutdownableProvider {
         active.continuation.resume(throwing: ProviderError.timedOut)
         send(["type": "cancel", "id": id])
         if let process, process.isRunning { process.terminate() }
+        process?.terminationHandler = nil
         process = nil
-        input = nil
+        tearDownHandles()
+        stopLineStream()
         scheduleIdle()
     }
 

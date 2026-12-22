@@ -123,6 +123,37 @@ final class StatusPanelMenuTests: XCTestCase {
         XCTAssertNotNil(row(.releaseNotes, in: sections))
     }
 
+    func testChannelSwitchUpdateRowNamesTheTargetChannel() throws {
+        let beta = sections(StatusPanelSnapshot(
+            updateVersion: "3.0.0-beta.2",
+            updateIsChannelSwitch: true,
+            updateTargetChannel: .beta
+        ))
+        XCTAssertEqual(
+            row(.updatePalette, in: beta)?.title,
+            "Palette 3.0.0-beta.2 available — Switch to Beta…"
+        )
+
+        let stable = sections(StatusPanelSnapshot(
+            updateVersion: "2.26.0",
+            updateIsChannelSwitch: true,
+            updateTargetChannel: .stable
+        ))
+        XCTAssertEqual(
+            row(.updatePalette, in: stable)?.title,
+            "Palette 2.26.0 available — Switch to Stable…"
+        )
+
+        let unknown = sections(StatusPanelSnapshot(
+            updateVersion: "2.26.0",
+            updateIsChannelSwitch: true
+        ))
+        XCTAssertEqual(
+            row(.updatePalette, in: unknown)?.title,
+            "Palette 2.26.0 available — Switch to other channel…"
+        )
+    }
+
     func testDefaultSnapshotProducesRowsToDraw() throws {
         let built = StatusPanelMenu.sections(StatusPanelSnapshot())
         XCTAssertFalse(built.isEmpty)

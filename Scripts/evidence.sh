@@ -18,7 +18,7 @@
 #   Tests/Evidence/index.html
 set -uo pipefail
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 
 ROOT="$PWD"
 APP="$ROOT/build/Palette.app/Contents/MacOS/Palette"
@@ -410,8 +410,7 @@ run_scenario() {
     fi
     local dims="" variance=""
     if [ -s "$png" ]; then
-        variance=$(swift "$ROOT/Scripts/image-variance.swift" "$png" 2>&1)
-        if [ $? -ne 0 ]; then
+        if ! variance=$(swift "$ROOT/Scripts/image-variance.swift" "$png" 2>&1); then
             verdict="FAIL"
             [ -n "$reason" ] || reason="uniform image ($variance)"
         fi

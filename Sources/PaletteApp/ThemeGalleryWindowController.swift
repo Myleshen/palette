@@ -24,6 +24,21 @@ enum ThemeDeckInk {
     static let wallpaperCounter: Double = 0.7
 }
 
+/// Count bounds for the gallery's in-memory caches. Pictures and parsed
+/// themes are large; a long browsing session must not keep every one alive.
+enum ThemeGalleryCachePolicy {
+    static let paletteLimit = 120
+    static let thumbnailLimit = 80
+    static let previewThemeLimit = 80
+    static let vividLimit = 80
+
+    static func trim(_ order: inout [String], limit: Int, evict: (String) -> Void) {
+        while order.count > max(0, limit) {
+            evict(order.removeFirst())
+        }
+    }
+}
+
 /// The gallery shows both halves of an apply: what happened, and whether it
 /// failed, so an error is red instead of looking like success.
 struct ThemeGalleryApplyOutcome: Sendable {
@@ -170,6 +185,13 @@ final class ThemeGalleryWindowController: NSWindowController {
     private var wallpaperLoading = false
     private var wallpaperLoaded = false
     private var lastScrollTime: TimeInterval = 0
+    /// Bumped on close/reconfigure so loads that finish late cannot write into
+    /// a newer open or a cleared cache.
+    private var loadGeneration = 0
+    private var paletteOrder: [String] = []
+    private var thumbnailOrder: [String] = []
+    private var previewThemeOrder: [String] = []
+    private var vividOrder: [String] = []
 
     init(
         themeManager: ThemeManager,
@@ -276,6 +298,7 @@ final class ThemeGalleryWindowController: NSWindowController {
     }
 
     deinit {
+        catalogTask?.cancel()
         for observer in [appearanceObserver, screenObserver].compactMap({ $0 }) {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -327,6 +350,7 @@ final class ThemeGalleryWindowController: NSWindowController {
         guard url != wallpaperDirectory else { return }
         wallpaperDirectory = url
         wallpapers = []
+        clearCaches()
         guard catalog != nil else { return }
         // Drop the old folder's cards now; an empty new folder has nothing to
         // compare against, so waiting for the rescan would keep them.
@@ -461,6 +485,7 @@ final class ThemeGalleryWindowController: NSWindowController {
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
               !WindowPresentation.isScripted else {
             window.orderOut(nil)
+            clearCaches()
             return
         }
         model.closing = true
@@ -469,6 +494,63 @@ final class ThemeGalleryWindowController: NSWindowController {
             guard let self, self.model.closing else { return }
             self.model.closing = false
             self.window?.orderOut(nil)
+            self.clearCaches()
+        }
+    }
+
+    /// Drops decoded pictures and parsed themes when the deck closes, and
+    /// invalidates any in-flight load so it cannot repopulate the cache.
+    private func clearCaches() {
+        loadGeneration += 1
+        loadingPalettes.removeAll()
+        loadingThumbnails.removeAll()
+        loadingWallpaperPalettes.removeAll()
+        failedThumbnails.removeAll()
+        paletteOrder.removeAll()
+        thumbnailOrder.removeAll()
+        previewThemeOrder.removeAll()
+        vividOrder.removeAll()
+        model.palettes.removeAll()
+        model.thumbnails.removeAll()
+        model.previewThemes.removeAll()
+        model.vividPalettes.removeAll()
+        model.wallpaperPalettes.removeAll()
+        model.wallpaperImage = nil
+        model.wallpaperUnavailable = false
+        wallpaperLoading = false
+        wallpaperLoaded = false
+        thumbnailBatchStart = nil
+    }
+
+    private func storePalette(_ palette: ThemeCardPalette, for key: String) {
+        if model.palettes[key] == nil { paletteOrder.append(key) }
+        model.palettes[key] = palette
+        ThemeGalleryCachePolicy.trim(&paletteOrder, limit: ThemeGalleryCachePolicy.paletteLimit) {
+            self.model.palettes.removeValue(forKey: $0)
+        }
+    }
+
+    private func storePreviewTheme(_ theme: Theme, for key: String) {
+        if model.previewThemes[key] == nil { previewThemeOrder.append(key) }
+        model.previewThemes[key] = theme
+        ThemeGalleryCachePolicy.trim(&previewThemeOrder, limit: ThemeGalleryCachePolicy.previewThemeLimit) {
+            self.model.previewThemes.removeValue(forKey: $0)
+        }
+    }
+
+    private func storeThumbnail(_ image: NSImage, for path: String) {
+        if model.thumbnails[path] == nil { thumbnailOrder.append(path) }
+        model.thumbnails[path] = image
+        ThemeGalleryCachePolicy.trim(&thumbnailOrder, limit: ThemeGalleryCachePolicy.thumbnailLimit) {
+            self.model.thumbnails.removeValue(forKey: $0)
+        }
+    }
+
+    private func storeVividPalette(_ palette: ThemeCardPalette, for key: String) {
+        if model.vividPalettes[key] == nil { vividOrder.append(key) }
+        model.vividPalettes[key] = palette
+        ThemeGalleryCachePolicy.trim(&vividOrder, limit: ThemeGalleryCachePolicy.vividLimit) {
+            self.model.vividPalettes.removeValue(forKey: $0)
         }
     }
 
@@ -622,15 +704,16 @@ final class ThemeGalleryWindowController: NSWindowController {
               !loadingPalettes.contains(card.cacheKey) else { return }
         loadingPalettes.insert(card.cacheKey)
         let directory = themesDirectory
+        let token = loadGeneration
         Task { @MainActor [weak self] in
             let loaded = await Task.detached(priority: .userInitiated) {
                 let theme = ThemeLoader.load(name: info.name, themesDirectory: directory).theme
                 return (ThemeCardPalette(theme: theme), theme)
             }.value
-            guard let self else { return }
+            guard let self, token == self.loadGeneration, !Task.isCancelled else { return }
             self.loadingPalettes.remove(card.cacheKey)
-            self.model.palettes[card.cacheKey] = loaded.0
-            self.model.previewThemes[card.cacheKey] = loaded.1
+            self.storePalette(loaded.0, for: card.cacheKey)
+            self.storePreviewTheme(loaded.1, for: card.cacheKey)
         }
     }
 
@@ -640,13 +723,15 @@ final class ThemeGalleryWindowController: NSWindowController {
               !loadingThumbnails.contains(path),
               !failedThumbnails.contains(path) else { return }
         loadingThumbnails.insert(path)
+        let token = loadGeneration
         Task { @MainActor [weak self] in
             let thumbnail = await CardImageLoader.shared.thumbnail(for: url)
-            guard let self else { return }
+            guard let self, token == self.loadGeneration, !Task.isCancelled else { return }
             self.loadingThumbnails.remove(path)
             if let thumbnail {
-                self.model.thumbnails[path] = thumbnail.image
+                self.storeThumbnail(thumbnail.image, for: path)
             } else {
+                if self.failedThumbnails.count > 500 { self.failedThumbnails.removeAll() }
                 self.failedThumbnails.insert(path)
             }
             self.logThumbnailBatchIfReady()
@@ -674,44 +759,51 @@ final class ThemeGalleryWindowController: NSWindowController {
         guard model.palettes[key] == nil, !loadingWallpaperPalettes.contains(key) else { return }
         loadingWallpaperPalettes.insert(key)
         let appearance = themeManager.theme.appearance
+        let token = loadGeneration
         Task { @MainActor [weak self] in
             // Same downsample the card draws, so this is a cache hit, not a
             // second decode of the original.
             let small = await CardImageLoader.shared.thumbnail(for: url)
-            guard let self else { return }
-            self.loadingWallpaperPalettes.remove(key)
-            guard let image = small?.image,
-                  let pixels = WallpaperPalette.pixels(from: image) else { return }
-            let extracted = await Task.detached(priority: .utility) {
-                (
-                    WallpaperPalette.extract(pixels: pixels, appearance: appearance),
-                    WallpaperPalette.extract(
-                        pixels: pixels,
-                        appearance: appearance,
-                        variant: .vivid
-                    )
-                )
-            }.value
-            guard let faithful = extracted.0 else { return }
-            self.model.palettes[key] = ThemeCardPalette(palette: faithful)
-            if let vividPalette = extracted.1 {
-                self.model.vividPalettes[key] = ThemeCardPalette(palette: vividPalette)
+            guard let self, token == self.loadGeneration, !Task.isCancelled else { return }
+            guard let small else {
+                self.loadingWallpaperPalettes.remove(key)
+                return
             }
+            // Pixel sampling and k-means both run off the main thread.
+            let extracted = await Task.detached(priority: .utility) {
+                () -> (ThemeCardPalette?, ThemeCardPalette?)? in
+                guard let pixels = WallpaperPalette.pixels(from: small.image) else { return nil }
+                let faithful = WallpaperPalette.extract(pixels: pixels, appearance: appearance)
+                    .map { ThemeCardPalette(palette: $0) }
+                let vivid = WallpaperPalette.extract(
+                    pixels: pixels,
+                    appearance: appearance,
+                    variant: .vivid
+                ).map { ThemeCardPalette(palette: $0) }
+                return (faithful, vivid)
+            }.value
+            guard token == self.loadGeneration, !Task.isCancelled else { return }
+            self.loadingWallpaperPalettes.remove(key)
+            guard let extracted else { return }
+            if let faithful = extracted.0 { self.storePalette(faithful, for: key) }
+            if let vividPalette = extracted.1 { self.storeVividPalette(vividPalette, for: key) }
         }
     }
 
     private func loadWallpaperIfNeeded() {
         guard !wallpaperLoaded, !wallpaperLoading, !model.wallpaperUnavailable else { return }
         wallpaperLoading = true
+        let token = loadGeneration
         Task { @MainActor [weak self] in
             guard let self else { return }
             let (image, palettes) = await self.loadWallpaper()
+            guard token == self.loadGeneration, !Task.isCancelled else { return }
             self.wallpaperLoading = false
             self.wallpaperLoaded = image != nil || !palettes.isEmpty
             self.model.wallpaperImage = image
             self.model.wallpaperPalettes = palettes
             if let faithful = palettes[.faithful] {
-                self.model.palettes[ThemeCard.wallpaper.cacheKey] = faithful
+                self.storePalette(faithful, for: ThemeCard.wallpaper.cacheKey)
             } else if image == nil {
                 // The configured desktop picture can point at a deleted file;
                 // say so instead of showing "Loading palette…" forever.

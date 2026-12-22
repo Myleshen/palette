@@ -1,6 +1,6 @@
 # Provider and plugin platform — design RFC
 
-- Status: beta (v3.0.0-beta.1; milestones 1–6 implemented)
+- Status: shipped in v3.0.0 (milestones 1–6 implemented)
 - Date: 2026-11-29 (design), implemented 2026-12-21
 - Decisions: [0011](openspec/decisions/0011-plugin-transport-jsonrpc.md), [0012](openspec/decisions/0012-capabilities-over-tools.md)
 - Change: [provider-plugin-api](openspec/changes/provider-plugin-api/proposal.md)
@@ -70,6 +70,11 @@ the same tree but may only import the capability API.
 
 ## 3. Wire protocol
 
+For a copy-paste minimal plugin see README → **Create a plugin**; the complete
+third-party example is
+[Resources/Examples/plugins/sh.1password](Resources/Examples/plugins/sh.1password/README.md).
+The bundled `palette-plugin` agent skill covers the same authoring workflow.
+
 ### 3.1 Framing
 
 Newline-delimited JSON-RPC 2.0 over stdio, one request or response per line.
@@ -91,8 +96,8 @@ Newline-delimited JSON-RPC 2.0 over stdio, one request or response per line.
 ### 3.2 Handshake
 
 1. The host spawns `entry` (argv, no shell) with `cwd` at the plugin directory,
-   a sanitized environment plus `PALETTE_PLUGIN_ID`, `PALETTE_CONFIG_DIR`,
-   `PALETTE_SOCKET`.
+   a sanitized environment plus `PALETTE_PLUGIN_ID` and `PALETTE_CONFIG_DIR`.
+   Plugins do not receive the CLI socket path.
 2. Plugin → host `initialize` **notification**: what the plugin is and what it
    implements.
 3. Host → plugin `initialize` **request**: what the user granted. The manifest
@@ -424,7 +429,7 @@ dropping the plugin silently.
 |---|---|
 | User plugins | `$XDG_CONFIG_HOME/palette/plugins/<id>/` (`~/.config/palette/plugins/<id>/`) |
 | Bundled plugins | `Palette.app/Contents/Resources/Plugins/<id>/` |
-| Grants and secrets | `$XDG_STATE_HOME/palette/plugins.db` (0600) |
+| Grants and secrets | `$XDG_STATE_HOME/palette/plugins.db` (0600) and its key `plugins.db.key` (0600) |
 | Socket | `$XDG_STATE_HOME/palette/palette.sock` (0600, dir 0700) |
 
 - **Override by id.** A user plugin with a bundled plugin's id replaces it.
@@ -459,7 +464,8 @@ dropping the plugin silently.
   <branch|tag>] [--force]` shallow-clones, validates, atomically moves the tree
   into `plugins/<id>/` and refuses an existing id unless `--force`; the app
   discovers the plugin on its next refresh and asks for its permissions on
-  first use.
+  first use. `palette plugins validate [path]` runs the same validation locally
+  without the app (defaulting to the user plugins directory).
 
 ## 7. Permissions and secrets
 
@@ -469,19 +475,36 @@ Declared permissions:
 |---|---|
 | `clipboard` | `readClipboard`, `writeClipboard` |
 | `notify` | `notify` |
-| `terminal` | `openTerminal` |
+| `terminal` | `openTerminal`, and executing row actions (`run`, `openPathWith`) |
 | `network` | the manifest may claim network use; the kernel does not sandbox it but shows it in consent |
 | `files.read` / `files.write` | rows and actions may touch those paths |
 | `secret.<key>` | `secret.get`/`set`/`delete` for that key only |
 
+Rows whose `run` or `openPathWith` action the plugin is not allowed to emit are
+dropped before they reach the UI: a plugin must declare and be granted
+`terminal` for the current version for those actions to survive.
+
 First run of a plugin shows what it declared, in the plugin's own words plus the
 kernel's plain-English line, and stores the answer per `(plugin id, version)`.
 Allow / Allow once / Deny. A denied permission is not retried on every query; the
-call returns `-32001`, the row explains it, and Settings → Plugins has Allow and
-Reset buttons to change the answer. No permission is implied by another.
+call returns `-32001`, the row explains it, and Settings → Plugins lists each
+declared permission with its current state (Allowed / Denied / Allowed for this
+session / Not requested), showing Allow only while not all are allowed and
+Reset only when a decision exists. No permission is implied by another.
 
-Secrets: the kernel holds per-plugin key/value pairs in `plugins.db` (0600).
-They are never passed in argv. They reach the environment only when the manifest
+Status labels are user-facing: an enabled plugin that has not spawned yet (or
+exited idle) reads **on demand**, a running one **ready**, a disabled one
+**disabled**, and degraded/invalid/incompatible/failed states carry their
+reason and a distinct warning or error tone. The host posts a coalesced
+main-queue status-change notification so an open Settings window updates in
+place without rebuilding.
+
+Secrets: the kernel holds per-plugin key/value pairs in `plugins.db` (0600),
+sealed with AES-GCM using a random 32-byte per-user key stored beside the
+database as `plugins.db.key` (0600). Legacy plaintext rows are migrated in
+place when read. Because the key lives next to the database, anyone who can
+read both files can decrypt the values; the key never leaves this Mac. Secrets
+are never passed in argv. They reach the environment only when the manifest
 maps an env name to a granted key — `[env] OP_TOKEN = "secret.op_token"` — and
 only with that key granted. Plugins that store secrets themselves are not
 prevented, but the documented path is `secret`, so the values are not duplicated
@@ -512,6 +535,11 @@ and gets `{protocol, version, capabilities[]}`.
 | `theme.current` / `.list` | as §4.5 | as §4.5 |
 | `theme.apply` | `id` | `{ok}` (applies through the kernel's theme engine) |
 
+Socket actions are resolved only against host state: an `item` string or row
+object is matched against the recent search cache or panel items, and
+caller-supplied row fields and actions are ignored. Executing actions (`run`)
+and `openPathWith` actions with `create = true` are refused over the socket.
+
 CLI (packaged at `Palette.app/Contents/Helpers/palette`, built from the
 `PaletteCLI` product):
 
@@ -521,17 +549,34 @@ palette action "gh:pr:1842" [--action open]
 palette watch "github pr"    # search updates as JSON lines until final or Ctrl-C
 palette plugins list|validate|enable|disable [id|path]
 palette plugins install git+https://… [--ref <branch|tag>] [--force]
+palette skills list|path
+palette skills install <name>... [--dir <dir>] [--force]
 palette mcp                  # MCP server on stdio
 ```
 
 `palette search` returns the same rows, in the same order, as the panel for the
 same query — it calls the kernel's registry, not a reimplementation. `palette
-plugins validate` and `palette plugins install` run locally without the app;
-every other command requires the app, exits 2 with "Palette is not running"
-when it is not running, and never auto-launches the GUI. `plugins
-enable`/`disable` mutate `[plugins] disabled` and take effect without restart.
+plugins validate`, `palette plugins install` and the `skills` commands run
+locally without the app; every other command requires the app, exits 2 with
+"Palette is not running" when it is not running, and never auto-launches the
+GUI. `plugins enable`/`disable` mutate `[plugins] disabled` and take effect
+without restart.
 Environment overrides `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `PALETTE_HOME`,
 `PALETTE_CONFIG_DIR` and `PALETTE_STATE_DIR` resolve paths in both app and CLI.
+
+Bundled agent skills live in `Resources/Skills/` and ship inside the app bundle
+at `Contents/Resources/Skills/`: `palette` (CLI, socket and MCP usage) and
+`palette-plugin` (creating, validating and installing plugins). `palette skills
+list` names them with their descriptions, `palette skills path` prints the
+bundled skills directory, and `palette skills install <name>... --dir <dir>
+--force` copies the named skills into `--dir`, defaulting to
+`~/.agents/skills` (or `PALETTE_AGENT_SKILLS_DIR` when set), refusing to
+overwrite unless `--force` is passed; it runs locally without the app. To give
+an agent the MCP tools, configure a stdio MCP server whose command is
+`Palette.app/Contents/Helpers/palette` (or the local `build/Palette.app` path)
+with args `["mcp"]`; the tools are `palette_search`, `palette_action`,
+`palette_clipboard` and `palette_theme`, and Palette must be running for
+socket-backed calls.
 
 MCP tools map onto socket methods with no extra logic:
 
@@ -547,8 +592,8 @@ plugin that calls `palette action` for rows another plugin produced.
 
 ## 9. Migration plan (landed in 3.0.0)
 
-All six milestones ship together in the 3.0.0 release (currently 3.0.0-beta.1 on
-the beta channel) with the existing UX kept intact.
+All six milestones ship together in the 3.0.0 release on the stable channel
+with the existing UX kept intact.
 
 | # | Milestone | Status and acceptance gate |
 |---|---|---|
@@ -593,13 +638,18 @@ What shipped relative to the original RFC, and current known limits:
   carries updated settings so plugins reconfigure without restart.
 - **Clients.** `palette` is the `PaletteCLI` product packaged at
   `Palette.app/Contents/Helpers/palette`; the socket is 0600 in a 0700 state
-  directory; `palette plugins install` and `validate` run locally; every other
-  client command requires the running app and exits 2 otherwise.
+  directory; socket actions resolve only host-cached rows and refuse executing
+  actions; `palette plugins install` and `validate` and the `skills` commands
+  run locally; every other client command requires the running app and exits 2
+  otherwise. Bundled agent skills (`palette` and `palette-plugin`) ship in
+  `Resources/Skills/` and are listed, located and installed (default
+  `~/.agents/skills`) by `palette skills list|path|install`.
 - **Settings.** Settings has 23 panes including Plugins (capability pickers,
-  enable/disable toggles, Allow/Reset permissions, diagnostics), Linkwarden and
-  Scheduled scripts. Plugin settings schema defaults and kernel settings are
-  sent to plugins, but Settings → Plugins does not yet render arbitrary plugin
-  settings or edit secret values; secrets are written by plugins through the
-  `secret` service.
+  enable/disable toggles, live status, per-permission decision state with
+  contextual Allow/Reset actions, diagnostics), Linkwarden and Scheduled
+  scripts. Plugin settings schema defaults and kernel settings are sent to
+  plugins, but Settings → Plugins does not yet render arbitrary plugin settings
+  or edit secret values; secrets are written by plugins through the `secret`
+  service and sealed in `plugins.db` with a `0600` key file beside it.
 - **Not yet.** Plugin signing/content hashes, a marketplace UI, remote
   transport, a WASM sandbox and a secret editor UI remain future work.

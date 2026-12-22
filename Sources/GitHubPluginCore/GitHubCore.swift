@@ -142,7 +142,13 @@ public final class GitHubCore: @unchecked Sendable {
         }
         return rows.filter { row in
             guard Self.listingPrefixes.contains(where: { row.id.hasPrefix($0) }) else { return true }
-            return Ranking.score(query: query, candidate: "\(row.title) \(row.subtitle ?? "")") != nil
+            let base = "\(row.title) \(row.subtitle ?? "")"
+            if Ranking.score(query: query, candidate: base) != nil { return true }
+            if row.id.hasPrefix("repo:") {
+                let slug = row.id.dropFirst("repo:".count)
+                return Ranking.score(query: query, candidate: String(slug)) != nil
+            }
+            return false
         }
     }
 

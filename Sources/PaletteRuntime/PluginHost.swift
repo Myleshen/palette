@@ -18,7 +18,7 @@ public enum PluginStatus: Equatable, Sendable {
         case .disabled: return "disabled"
         case .invalid(let reason): return "invalid: \(reason)"
         case .incompatible(let reason): return "incompatible: \(reason)"
-        case .notStarted: return "not started"
+        case .notStarted: return "on demand"
         case .ready: return "ready"
         case .degraded(let reason): return "degraded: \(reason)"
         case .failed(let reason): return "error: \(reason)"
@@ -293,14 +293,14 @@ public final class PluginHost: @unchecked Sendable {
         }
     }
 
-    private struct Discovered {
+    private struct Discovered: Sendable {
         var id: String
         var directory: URL
         var isBundled: Bool
         var result: PluginManifestLoadResult
     }
 
-    private struct DiscoveryResult {
+    private struct DiscoveryResult: Sendable {
         var entries: [Discovered]
         var overriddenBundledIDs: [String]
     }
@@ -327,13 +327,19 @@ public final class PluginHost: @unchecked Sendable {
     private var legacySlots: [String: LegacySlot] = [:]
     private var hostDiagnostics: [Diagnostic] = []
     private var recordKeys = Set<String>()
+    private var recordKeyOrder: [String] = []
     private var shuttingDown = false
-    private var backgroundTasks: [Task<Void, Never>] = []
+    private var backgroundTasks: [UUID: Task<Void, Never>] = [:]
+    private var statusNotificationPending = false
 
     /// Posted when a plugin reports background state changed (`changed`
     /// notification), e.g. a files index refresh finished. The object is the
     /// plugin id so the panel can re-run a bound query.
     public static let providerUpdatedNotification = Notification.Name("palette.pluginProviderUpdated")
+
+    /// Posted on the main queue when plugin statuses change, coalesced into
+    /// one notification per burst of transitions.
+    public static let statusChangedNotification = Notification.Name("palette.pluginStatusChanged")
 
     public static let defaultHostVersion: String = {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "3.0.0"
@@ -453,13 +459,16 @@ public final class PluginHost: @unchecked Sendable {
 
     /// Async version of `isRunning(id:)`.
     public func isProcessRunning(id: String) async -> Bool {
-        lock.lock()
-        let runtime = slots[id]?.runtime
-        let shim = legacySlots[id]?.shim
-        lock.unlock()
+        let (runtime, shim) = withLock { (slots[id]?.runtime, legacySlots[id]?.shim) }
         if let runtime { return await runtime.isRunning() }
         if let shim { return await shim.isRunning() }
         return false
+    }
+
+    private func withLock<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
     }
 
     // MARK: - Legacy shim registry
@@ -494,15 +503,23 @@ public final class PluginHost: @unchecked Sendable {
     // MARK: - Lifecycle
 
     public func refreshManifests() async -> PluginRefreshResult {
-        let discovery = discover()
+        let bundled = bundledDirectory
+        let user = userDirectory
+        let discovery = await Task.detached(priority: .userInitiated) {
+            Self.discover(bundledDirectory: bundled, userDirectory: user)
+        }.value
         let discovered = discovery.entries
+        let outcome = withLock { () -> (
+            changed: Bool,
+            addedDiagnostics: [Diagnostic],
+            toShutdown: [PluginRuntime],
+            reloads: [(PluginRuntime, PluginManifest, PluginReloadReason)]
+        ) in
         var changed = false
         var addedDiagnostics: [Diagnostic] = []
         var toShutdown: [PluginRuntime] = []
         var reloads: [(PluginRuntime, PluginManifest, PluginReloadReason)] = []
-        var newRuntimes: [(Slot, PluginRuntime, UUID)] = []
 
-        lock.lock()
         let discoveredIDs = Set(discovered.map(\.id))
         for (id, slot) in slots where !discoveredIDs.contains(id) {
             if let runtime = slot.runtime { toShutdown.append(runtime) }
@@ -567,7 +584,6 @@ public final class PluginHost: @unchecked Sendable {
                         old.runtime = runtime
                         old.runtimeToken = token
                         old.status = .notStarted
-                        newRuntimes.append((old, runtime, token))
                     }
                     changed = true
                 } else {
@@ -601,7 +617,6 @@ public final class PluginHost: @unchecked Sendable {
                         old.runtime = runtime
                         old.runtimeToken = token
                         old.status = .notStarted
-                        newRuntimes.append((old, runtime, token))
                         changed = true
                     }
                 }
@@ -629,7 +644,6 @@ public final class PluginHost: @unchecked Sendable {
                         let (runtime, token) = makeRuntime(for: manifest)
                         slot.runtime = runtime
                         slot.runtimeToken = token
-                        newRuntimes.append((slot, runtime, token))
                     }
                     slots[entry.id] = slot
                 } else {
@@ -650,16 +664,22 @@ public final class PluginHost: @unchecked Sendable {
         for diagnostic in discoveryOverrideDiagnostics(discovery.overriddenBundledIDs) {
             if recordDiagnosticLocked(diagnostic) { addedDiagnostics.append(diagnostic) }
         }
-        lock.unlock()
+        scheduleStatusChangedNotificationLocked()
+        return (
+            changed: changed,
+            addedDiagnostics: addedDiagnostics,
+            toShutdown: toShutdown,
+            reloads: reloads
+        )
+        }
 
-        for runtime in toShutdown {
+        for runtime in outcome.toShutdown {
             await runtime.shutdown()
         }
-        for (runtime, manifest, reason) in reloads {
+        for (runtime, manifest, reason) in outcome.reloads {
             await runtime.updateManifest(manifest, reloadReason: reason)
         }
-        _ = newRuntimes
-        return PluginRefreshResult(providersChanged: changed, diagnostics: addedDiagnostics)
+        return PluginRefreshResult(providersChanged: outcome.changed, diagnostics: outcome.addedDiagnostics)
     }
 
     /// Calls a capability operation on a discovered plugin, e.g.
@@ -669,9 +689,7 @@ public final class PluginHost: @unchecked Sendable {
         method: String,
         params: JSONValue? = nil
     ) async throws -> JSONValue {
-        lock.lock()
-        let runtime = slots[pluginID]?.runtime
-        lock.unlock()
+        let runtime = withLock { slots[pluginID]?.runtime }
         guard let runtime else {
             throw ProviderError.failed("Plugin '\(pluginID)' is not available")
         }
@@ -688,6 +706,7 @@ public final class PluginHost: @unchecked Sendable {
         pluginSettings: [String: [String: JSONValue]]? = nil
     ) -> Bool {
         var changed = false
+        var statusChanged = false
         var toShutdown: [PluginRuntime] = []
         var toReload: [(PluginRuntime, [String: JSONValue])] = []
         lock.lock()
@@ -703,6 +722,7 @@ public final class PluginHost: @unchecked Sendable {
                 }
                 continue
             }
+            let oldStatus = slot.status
             let disabled = configuration.disabled.contains(slot.id)
             let pinProblem = pinProblemLocked(for: manifest)
             let wasUsable = slot.runtime != nil && !slot.disabled && slot.pinProblem == nil
@@ -734,78 +754,99 @@ public final class PluginHost: @unchecked Sendable {
             } else if let runtime = slot.runtime {
                 toReload.append((runtime, effectiveSettingsLocked(for: manifest)))
             }
+            if slot.status != oldStatus {
+                statusChanged = true
+            }
+        }
+        if changed || statusChanged {
+            scheduleStatusChangedNotificationLocked()
         }
         lock.unlock()
         for runtime in toShutdown {
-            trackBackground(Task { await runtime.shutdown() })
+            trackBackground { await runtime.shutdown() }
         }
         for (runtime, effective) in toReload {
-            trackBackground(Task {
+            trackBackground {
                 await runtime.updateSettings(effective)
                 await runtime.reload(reason: .settings)
-            })
+            }
         }
         return changed
     }
 
-    private func trackBackground(_ task: Task<Void, Never>) {
+    private func trackBackground(_ operation: @escaping @Sendable () async -> Void) {
         lock.lock()
-        backgroundTasks.append(task)
+        if shuttingDown {
+            lock.unlock()
+            return
+        }
+        let id = UUID()
+        backgroundTasks[id] = Task { [weak self] in
+            await operation()
+            self?.finishBackground(id)
+        }
         lock.unlock()
+    }
+
+    private func finishBackground(_ id: UUID) {
+        _ = withLock { backgroundTasks.removeValue(forKey: id) }
     }
 
     /// Awaits shutdown/reload work started by configuration updates. Tests use
     /// this to observe the result deterministically.
     public func waitForBackgroundTasks() async {
         while true {
-            lock.lock()
-            let tasks = backgroundTasks
-            backgroundTasks.removeAll()
-            lock.unlock()
+            let tasks = withLock { () -> [Task<Void, Never>] in
+                let current = Array(backgroundTasks.values)
+                backgroundTasks.removeAll()
+                return current
+            }
             if tasks.isEmpty { return }
             for task in tasks { await task.value }
         }
     }
 
     public func reloadPlugin(id: String, reason: PluginReloadReason) async {
-        lock.lock()
-        let runtime = slots[id]?.runtime
-        lock.unlock()
+        let runtime = withLock { slots[id]?.runtime }
         await runtime?.reload(reason: reason)
     }
 
     public func reloadAll(reason: PluginReloadReason) async {
-        lock.lock()
-        let runtimes = slots.values.compactMap(\.runtime)
-        lock.unlock()
+        let runtimes = withLock { slots.values.compactMap(\.runtime) }
         for runtime in runtimes {
             await runtime.reload(reason: reason)
         }
     }
 
     public func shutdownAll() async {
-        lock.lock()
-        shuttingDown = true
-        let runtimes = slots.values.compactMap(\.runtime)
-        let shims = legacySlots.values.map(\.shim)
-        lock.unlock()
+        let (runtimes, shims) = withLock {
+            shuttingDown = true
+            return (slots.values.compactMap(\.runtime), legacySlots.values.map(\.shim))
+        }
         for runtime in runtimes {
             await runtime.shutdown()
         }
         for shim in shims {
             await shim.shutdown()
         }
-        lock.lock()
-        for slot in slots.values where slot.manifest != nil && slot.pinProblem == nil && !slot.disabled {
-            slot.status = .notStarted
+        withLock {
+            var statusChanged = false
+            for slot in slots.values where slot.manifest != nil && slot.pinProblem == nil && !slot.disabled {
+                if slot.status != .notStarted {
+                    slot.status = .notStarted
+                    statusChanged = true
+                }
+            }
+            if statusChanged {
+                scheduleStatusChangedNotificationLocked()
+            }
         }
-        lock.unlock()
     }
 
     // MARK: - Internals
 
     private func loadInitialSlots() {
-        let discovery = discover()
+        let discovery = Self.discover(bundledDirectory: bundledDirectory, userDirectory: userDirectory)
         let discovered = discovery.entries
         let validation = discovered.flatMap { entry in
             entry.result.diagnostics.map(validationDiagnostic)
@@ -856,7 +897,7 @@ public final class PluginHost: @unchecked Sendable {
         lock.unlock()
     }
 
-    private func discover() -> DiscoveryResult {
+    private static func discover(bundledDirectory: URL?, userDirectory: URL) -> DiscoveryResult {
         var byID: [String: Discovered] = [:]
         var bundledIDs = Set<String>()
         for discovered in scan(directory: bundledDirectory, isBundled: true) {
@@ -876,7 +917,7 @@ public final class PluginHost: @unchecked Sendable {
         )
     }
 
-    private func scan(directory: URL?, isBundled: Bool) -> [Discovered] {
+    private static func scan(directory: URL?, isBundled: Bool) -> [Discovered] {
         guard let directory else { return [] }
         let manager = FileManager.default
         guard let entries = try? manager.contentsOfDirectory(
@@ -965,7 +1006,23 @@ public final class PluginHost: @unchecked Sendable {
         guard let slot = slots[id], slot.runtimeToken == token else { return }
         guard !slot.disabled, slot.pinProblem == nil else { return }
         if case .invalid = status { return }
+        guard slot.status != status else { return }
         slot.status = status
+        scheduleStatusChangedNotificationLocked()
+    }
+
+    /// Caller holds `lock`. Coalesces a burst of status transitions into one
+    /// main-queue notification so Settings refreshes once without rebuilding.
+    private func scheduleStatusChangedNotificationLocked() {
+        guard !statusNotificationPending else { return }
+        statusNotificationPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            self.statusNotificationPending = false
+            self.lock.unlock()
+            NotificationCenter.default.post(name: Self.statusChangedNotification, object: nil)
+        }
     }
 
     private func recordDiagnostic(_ diagnostic: Diagnostic) {
@@ -978,6 +1035,11 @@ public final class PluginHost: @unchecked Sendable {
     private func recordDiagnosticLocked(_ diagnostic: Diagnostic) -> Bool {
         let key = "\(diagnostic.level.rawValue)|\(diagnostic.source ?? "")|\(diagnostic.message)"
         guard recordKeys.insert(key).inserted else { return false }
+        recordKeyOrder.append(key)
+        if recordKeyOrder.count > 256 {
+            let evicted = recordKeyOrder.removeFirst()
+            recordKeys.remove(evicted)
+        }
         hostDiagnostics.append(diagnostic)
         if hostDiagnostics.count > 500 {
             hostDiagnostics.removeFirst(hostDiagnostics.count - 500)

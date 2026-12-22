@@ -15,15 +15,42 @@ public final class BookmarkProvider: PaletteProvider, @unchecked Sendable {
     )
 
     private let fileURL: URL
+    private let cacheLock = NSLock()
+    private var cached: (key: String, bookmarks: [Bookmark])?
 
     public init(fileURL: URL = PalettePaths.resolve().bookmarksFile) {
         self.fileURL = fileURL
     }
 
+    private func loadBookmarks() throws -> [Bookmark] {
+        let key = Self.fileKey(fileURL)
+        cacheLock.lock()
+        if let cached, cached.key == key {
+            let bookmarks = cached.bookmarks
+            cacheLock.unlock()
+            return bookmarks
+        }
+        cacheLock.unlock()
+        let loaded = try BookmarkStore.load(from: fileURL)
+        cacheLock.lock()
+        cached = (key, loaded)
+        cacheLock.unlock()
+        return loaded
+    }
+
+    private static func fileKey(_ url: URL) -> String {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else {
+            return "missing"
+        }
+        let mtime = (attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let size = (attributes[.size] as? NSNumber)?.intValue ?? 0
+        return "\(mtime)|\(size)"
+    }
+
     public func search(_ request: SearchRequest) async throws -> [PaletteItem] {
         let bookmarks: [Bookmark]
         do {
-            bookmarks = try BookmarkStore.load(from: fileURL)
+            bookmarks = try loadBookmarks()
         } catch {
             // Settings shows the parse error; searching only logs it so a
             // broken file does not fail every query.

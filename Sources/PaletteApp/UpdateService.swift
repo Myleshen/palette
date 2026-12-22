@@ -18,16 +18,36 @@ final class UpdateService: ObservableObject {
     struct Release: Equatable {
         let version: String
         let url: URL
+        let channel: UpdateChannel
+        let isChannelSwitch: Bool
     }
 
     @Published private(set) var status: Status = .idle
     @Published private(set) var available: Release?
     @Published private(set) var lastChecked: Date?
 
-    /// The Homebrew cask commands for the installed channel.
-    var updateCommand: String { UpdatePolicy.brewCommand(for: currentVersion) }
-    var copyUpdateCommand: String { UpdatePolicy.copyBrewCommand(for: currentVersion) }
-    var isPrereleaseChannel: Bool { UpdatePolicy.isPrerelease(currentVersion) }
+    /// The Homebrew command for the target release, or for the selected channel
+    /// when nothing is available yet.
+    var updateCommand: String {
+        if let available {
+            return UpdatePolicy.command(from: currentVersion, to: available.version, includeUpdate: true)
+        }
+        return UpdatePolicy.command(from: currentVersion, toChannel: selectedChannel, includeUpdate: true)
+    }
+
+    var copyUpdateCommand: String {
+        if let available {
+            return UpdatePolicy.command(from: currentVersion, to: available.version, includeUpdate: false)
+        }
+        return UpdatePolicy.command(from: currentVersion, toChannel: selectedChannel, includeUpdate: false)
+    }
+
+    let currentVersion: String
+    var installedChannel: UpdateChannel { UpdatePolicy.installedChannel(for: currentVersion) }
+    var selectedChannel: UpdateChannel {
+        UpdatePolicy.effectiveChannel(configured: configuredChannel, currentVersion: currentVersion)
+    }
+    var isPrereleaseChannel: Bool { selectedChannel == .beta }
 
     /// Fires whenever `available` changes so the status menu can be rebuilt.
     var onAvailabilityChange: (() -> Void)?
@@ -47,29 +67,62 @@ final class UpdateService: ObservableObject {
     }
 
     private let defaults: UserDefaults
-    private let currentVersion: String
+    private let fetch: @MainActor (UpdateChannel) async throws -> ReleaseInfo
+    private let notify: @MainActor (String, String, String) -> Void
+    private var configuredChannel: UpdateChannel?
     private var automaticEnabled = true
     private var failures = 0
     private var isChecking = false
+    private var generation = 0
+    private var checkTask: Task<Void, Never>?
 
-    init(defaults: UserDefaults = .standard, currentVersion: String? = nil) {
+    init(
+        defaults: UserDefaults = .standard,
+        currentVersion: String? = nil,
+        fetcher: (@MainActor (UpdateChannel) async throws -> ReleaseInfo)? = nil,
+        notifier: (@MainActor (String, String, String) -> Void)? = nil
+    ) {
         self.defaults = defaults
         self.currentVersion = currentVersion
             ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
             ?? "0.0.0"
+        self.fetch = fetcher ?? { try await Self.fetchLatest(channel: $0) }
+        self.notify = notifier ?? {
+            SystemNotification.postIfPermitted(title: $0, body: $1, identifier: $2)
+        }
     }
 
     /// Restores the cached answer immediately, then checks only when the daily
     /// window and the failure backoff both allow it.
-    func start(automatic: Bool) {
+    func start(automatic: Bool, configuredChannel: UpdateChannel? = nil) {
         automaticEnabled = automatic
+        self.configuredChannel = configuredChannel
         lastChecked = defaults.object(forKey: Key.lastCheck) as? Date
         failures = defaults.integer(forKey: Key.failures)
+        available = nil
+        status = .idle
         if let version = defaults.string(forKey: Key.latestVersion),
            let raw = defaults.string(forKey: Key.latestURL),
-           let url = URL(string: raw),
-           UpdatePolicy.isNewer(version, than: currentVersion) {
-            available = Release(version: version, url: url)
+           let url = URL(string: raw) {
+            let targetChannel = UpdatePolicy.installedChannel(for: version)
+            let fitsChannel = targetChannel == .stable || selectedChannel == .beta
+            if fitsChannel,
+               UpdatePolicy.shouldOffer(
+                   currentVersion: currentVersion,
+                   selectedChannel: selectedChannel,
+                   targetVersion: version
+               ) {
+                available = Release(
+                    version: version,
+                    url: url,
+                    channel: targetChannel,
+                    isChannelSwitch: UpdatePolicy.isChannelSwitch(
+                        currentVersion: currentVersion,
+                        targetVersion: version
+                    )
+                )
+                status = .available(version)
+            }
         }
         onAvailabilityChange?()
         checkAutomatically()
@@ -78,6 +131,27 @@ final class UpdateService: ObservableObject {
     func setAutomatic(_ enabled: Bool) {
         automaticEnabled = enabled
         if enabled { checkAutomatically() }
+    }
+
+    /// Switching channel invalidates any in-flight check and drops answers from
+    /// the old channel. It only re-checks when automatic checks are on: a
+    /// manual-only setup resets state and waits for the Check now button.
+    func setChannel(_ configured: UpdateChannel?) {
+        let previous = selectedChannel
+        configuredChannel = configured
+        guard selectedChannel != previous else { return }
+        generation += 1
+        checkTask?.cancel()
+        checkTask = nil
+        isChecking = false
+        available = nil
+        status = .idle
+        lastChecked = nil
+        defaults.removeObject(forKey: Key.latestVersion)
+        defaults.removeObject(forKey: Key.latestURL)
+        defaults.removeObject(forKey: Key.lastCheck)
+        onAvailabilityChange?()
+        if automaticEnabled { checkAutomatically() }
     }
 
     /// Silent by design: failures leave the last known answer on screen.
@@ -104,13 +178,21 @@ final class UpdateService: ObservableObject {
         }
         isChecking = true
         status = .checking
-        let includePrereleases = UpdatePolicy.isPrerelease(currentVersion)
-        Task { [weak self] in
-            guard let self else { return }
+        let channel = selectedChannel
+        let requestGeneration = generation
+        let fetch = self.fetch
+        checkTask?.cancel()
+        checkTask = Task { [weak self] in
             do {
-                let release = try await Self.fetchLatest(includePrereleases: includePrereleases)
+                let release = try await fetch(channel)
+                guard let self, !Task.isCancelled,
+                      self.generation == requestGeneration,
+                      self.selectedChannel == channel else { return }
                 self.finish(release: release, checkedAt: now)
             } catch {
+                guard let self, !Task.isCancelled,
+                      self.generation == requestGeneration,
+                      self.selectedChannel == channel else { return }
                 self.fail(error, automatic: automatic, now: now)
             }
         }
@@ -118,16 +200,27 @@ final class UpdateService: ObservableObject {
 
     private func finish(release: ReleaseInfo, checkedAt: Date) {
         isChecking = false
+        checkTask = nil
         lastChecked = checkedAt
         defaults.set(checkedAt, forKey: Key.lastCheck)
         failures = 0
         defaults.set(0, forKey: Key.failures)
         defaults.removeObject(forKey: Key.retryAfter)
 
-        guard let current = SemanticVersion(currentVersion) else { return }
-        if release.version > current {
-            let version = release.version.description
-            available = Release(version: version, url: release.url)
+        let version = release.version.description
+        if UpdatePolicy.shouldOffer(
+            currentVersion: currentVersion,
+            selectedChannel: selectedChannel,
+            targetVersion: version
+        ) {
+            let targetChannel = UpdatePolicy.installedChannel(for: version)
+            let isSwitch = UpdatePolicy.isChannelSwitch(currentVersion: currentVersion, targetVersion: version)
+            available = Release(
+                version: version,
+                url: release.url,
+                channel: targetChannel,
+                isChannelSwitch: isSwitch
+            )
             defaults.set(version, forKey: Key.latestVersion)
             defaults.set(release.url.absoluteString, forKey: Key.latestURL)
             status = .available(version)
@@ -136,11 +229,19 @@ final class UpdateService: ObservableObject {
                 lastNotified: defaults.string(forKey: Key.notifiedVersion)
             ) {
                 defaults.set(version, forKey: Key.notifiedVersion)
-                SystemNotification.postIfPermitted(
-                    title: "Palette \(version) is available",
-                    body: "Update with Homebrew from the Palette menu.",
-                    identifier: "palette.update.\(version)"
-                )
+                if isSwitch {
+                    notify(
+                        "Palette \(version) (\(targetChannel.title)) is available",
+                        "Switch to the \(targetChannel.title) channel from the Palette menu. Relaunch Palette when Homebrew finishes.",
+                        "palette.update.\(version)"
+                    )
+                } else {
+                    notify(
+                        "Palette \(version) is available",
+                        "Update with Homebrew from the Palette menu.",
+                        "palette.update.\(version)"
+                    )
+                }
             }
         } else {
             available = nil
@@ -153,6 +254,7 @@ final class UpdateService: ObservableObject {
 
     private func fail(_ error: Error, automatic: Bool, now: Date) {
         isChecking = false
+        checkTask = nil
         failures += 1
         defaults.set(failures, forKey: Key.failures)
         defaults.set(
@@ -160,12 +262,22 @@ final class UpdateService: ObservableObject {
             forKey: Key.retryAfter
         )
         let message = Self.describe(error)
-        status = automatic ? .idle : .failed(message)
+        if automatic {
+            // A background failure stays silent and keeps an offered release
+            // on screen instead of replacing it with a transient error.
+            if let available {
+                status = .available(available.version)
+            } else {
+                status = .idle
+            }
+        } else {
+            status = .failed(message)
+        }
         Log.shared.warn("Update check failed: \(message)", source: "updates")
     }
 
-    private static func fetchLatest(includePrereleases: Bool) async throws -> ReleaseInfo {
-        let endpoint = includePrereleases ? UpdatePolicy.releasesListAPI : UpdatePolicy.releasesAPI
+    private nonisolated static func fetchLatest(channel: UpdateChannel) async throws -> ReleaseInfo {
+        let endpoint = channel == .beta ? UpdatePolicy.releasesListAPI : UpdatePolicy.releasesAPI
         var request = URLRequest(url: endpoint)
         request.timeoutInterval = 10
         request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -174,10 +286,14 @@ final class UpdateService: ObservableObject {
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw UpdateError.malformed }
         guard http.statusCode == 200 else { throw UpdateError.http(http.statusCode) }
-        let release = includePrereleases
+        let release = channel == .beta
             ? UpdatePolicy.parseReleases(data, includePrereleases: true)
             : UpdatePolicy.parseRelease(data)
         guard let release else { throw UpdateError.malformed }
+        if channel == .stable,
+           UpdatePolicy.installedChannel(for: release.version.description) != .stable {
+            throw UpdateError.malformed
+        }
         return release
     }
 

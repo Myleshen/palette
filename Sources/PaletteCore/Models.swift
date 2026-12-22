@@ -602,6 +602,7 @@ public enum PromptKind: String, Sendable, Equatable {
     case text
     case secureText = "secure_text"
     case confirm
+    case choice
 }
 
 /// Per-field rules the prompt applies while the user types, so a provider does
@@ -696,6 +697,12 @@ public protocol HostBridge: AnyObject, Sendable {
         placeholder: String?,
         validation: PromptValidation
     ) async -> String?
+    func prompt(
+        kind: PromptKind,
+        title: String,
+        placeholder: String?,
+        options: [String]
+    ) async -> String?
     func notify(_ message: String) async
     func copyToClipboard(_ text: String, concealed: Bool, clearAfterMs: Int?) async
     /// Like `notify`, but stays on screen until the next status replaces it.
@@ -742,6 +749,17 @@ public extension HostBridge {
         title: String,
         placeholder: String?,
         validation: PromptValidation
+    ) async -> String? {
+        await prompt(kind: kind, title: title, placeholder: placeholder)
+    }
+
+    /// Hosts without a picker fall back to the plain prompt; providers still
+    /// validate that the answer is one of the options.
+    func prompt(
+        kind: PromptKind,
+        title: String,
+        placeholder: String?,
+        options: [String]
     ) async -> String? {
         await prompt(kind: kind, title: title, placeholder: placeholder)
     }

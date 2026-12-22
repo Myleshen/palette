@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import CoreText
 import Foundation
 import PaletteCore
 import PalettePlatform
@@ -46,6 +47,8 @@ public final class ThemeManager: ObservableObject {
         let result = ThemeLoader.load(name: name, themesDirectory: paths.themesDir, fallback: fallback)
         self.theme = result.theme
         self.diagnostics = result.diagnostics
+        // Register the font-change observer on the main thread before first use.
+        _ = ThemeFontCatalog.shared
     }
 
     /// The file id of the theme on screen, not its display name: `.auto` and a
@@ -154,7 +157,11 @@ public final class ThemeManager: ObservableObject {
                 ThemeLoadResult(theme: derivedTheme, diagnostics: []),
                 typography: typography,
                 placeholder: searchPlaceholder,
-                completion: completion
+                completion: completion,
+                uiFontInstalled: typography.uiFamily.isEmpty
+                    || ThemeFontCatalog.shared.cachedContains(typography.uiFamily),
+                monoFontInstalled: typography.monoFamily.isEmpty
+                    || ThemeFontCatalog.shared.cachedContains(typography.monoFamily)
             )
             return
         }
@@ -178,14 +185,29 @@ public final class ThemeManager: ObservableObject {
         applyTask?.cancel()
         slowApplyTask?.cancel()
         applyTask = Task { [weak self] in
-            let result = await Task.detached(priority: .userInitiated) {
-                ThemeLoader.load(name: name, themesDirectory: directory, fallback: fallback)
+            let loaded = await Task.detached(priority: .userInitiated) {
+                () -> (ThemeLoadResult, Bool, Bool) in
+                let result = ThemeLoader.load(name: name, themesDirectory: directory, fallback: fallback)
+                let uiInstalled = typography.uiFamily.isEmpty
+                    ? true
+                    : ThemeFontCatalog.shared.contains(typography.uiFamily)
+                let monoInstalled = typography.monoFamily.isEmpty
+                    ? true
+                    : ThemeFontCatalog.shared.contains(typography.monoFamily)
+                return (result, uiInstalled, monoInstalled)
             }.value
             guard !Task.isCancelled, let self, token == self.generation else { return }
             self.slowApplyTask?.cancel()
             self.slowApplyTask = nil
             self.applyingTheme = nil
-            self.finish(result, typography: typography, placeholder: placeholder, completion: completion)
+            self.finish(
+                loaded.0,
+                typography: typography,
+                placeholder: placeholder,
+                completion: completion,
+                uiFontInstalled: loaded.1,
+                monoFontInstalled: loaded.2
+            )
         }
         slowApplyTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 100_000_000)
@@ -199,19 +221,21 @@ public final class ThemeManager: ObservableObject {
         _ result: ThemeLoadResult,
         typography: TypographyConfig,
         placeholder: String,
-        completion: ((Theme) -> Void)?
+        completion: ((Theme) -> Void)?,
+        uiFontInstalled: Bool = true,
+        monoFontInstalled: Bool = true
     ) {
         var resolved = result.theme
         var diagnostics = result.diagnostics
         if !typography.uiFamily.isEmpty {
             resolved.typography.family = typography.uiFamily
-            if !Self.fontExists(typography.uiFamily) {
+            if !uiFontInstalled {
                 diagnostics.append(Diagnostic(.warning, "Font '\(typography.uiFamily)' is not installed; using the system font.", source: "theme"))
             }
         }
         if !typography.monoFamily.isEmpty {
             resolved.typography.mono = typography.monoFamily
-            if !Self.fontExists(typography.monoFamily) {
+            if !monoFontInstalled {
                 diagnostics.append(Diagnostic(.warning, "Mono font '\(typography.monoFamily)' is not installed; using the system font.", source: "theme"))
             }
         }
@@ -242,16 +266,93 @@ public final class ThemeManager: ObservableObject {
         completion?(theme)
     }
 
-    private static func fontExists(_ family: String) -> Bool {
-        let name = family.trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty, name != "System", name != "SF Pro Text" else { return true }
-        return NSFont(name: name, size: 14) != nil
-            || NSFontManager.shared.availableFontFamilies.contains(name)
-    }
-
     /// `apply()` pins `NSApp.appearance` to the theme, so the system pref has to
     /// be read directly or auto mode would freeze on the last applied theme.
     private static var systemAppearanceIsDark: Bool {
         UserDefaults.standard.string(forKey: "AppleInterfaceStyle")?.lowercased() == "dark"
+    }
+}
+
+/// Off-main installed-font check shared by every theme apply. CoreText's family
+/// list is read once, cached, and invalidated by the system font-change
+/// notification; an ordinary apply only checks the cached answer.
+final class ThemeFontCatalog: NSObject, @unchecked Sendable {
+    static let shared = ThemeFontCatalog()
+
+    private let lock = NSLock()
+    private var families: Set<String>?
+    private var checks: [String: Bool] = [:]
+    private var generation = 0
+
+    override init() {
+        super.init()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(fontsChanged),
+            name: Notification.Name(kCTFontManagerRegisteredFontsChangedNotification as String),
+            object: nil
+        )
+    }
+
+    @objc private func fontsChanged() {
+        lock.lock()
+        generation += 1
+        families = nil
+        checks.removeAll()
+        lock.unlock()
+    }
+
+    /// Use from background tasks only: the first call enumerates font families.
+    func contains(_ raw: String) -> Bool {
+        let name = raw.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, name != "System", name != "SF Pro Text" else { return true }
+        lock.lock()
+        if let cached = checks[name] {
+            lock.unlock()
+            return cached
+        }
+        let token = generation
+        lock.unlock()
+
+        let loaded = loadFamilies(token: token)
+        let font = CTFontCreateWithName(name as CFString, 14, nil)
+        let family = CTFontCopyFamilyName(font) as String
+        let postscript = CTFontCopyPostScriptName(font) as String
+        let installed = loaded.contains(name)
+            || family.caseInsensitiveCompare(name) == .orderedSame
+            || postscript.caseInsensitiveCompare(name) == .orderedSame
+
+        lock.lock()
+        if token == generation { checks[name] = installed }
+        lock.unlock()
+        return installed
+    }
+
+    /// Sync cache-only lookup for the derived-palette path. Unknown names are
+    /// treated as installed instead of enumerating fonts on the main actor.
+    func cachedContains(_ raw: String) -> Bool {
+        let name = raw.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, name != "System", name != "SF Pro Text" else { return true }
+        lock.lock()
+        defer { lock.unlock() }
+        return checks[name] ?? true
+    }
+
+    private func loadFamilies(token: Int) -> Set<String> {
+        lock.lock()
+        if let families {
+            lock.unlock()
+            return families
+        }
+        lock.unlock()
+        let names = (CTFontManagerCopyAvailableFontFamilyNames() as? [String]) ?? []
+        let loaded = Set(names)
+        lock.lock()
+        if token == generation, families == nil {
+            families = loaded
+        }
+        let result = families ?? loaded
+        lock.unlock()
+        return result
     }
 }
