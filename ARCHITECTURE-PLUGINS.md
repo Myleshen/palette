@@ -1,12 +1,12 @@
 # Provider and plugin platform — design RFC
 
-- Status: shipped (v3.0.0; milestones 1–6 implemented)
+- Status: beta (v3.0.0-beta.1; milestones 1–6 implemented)
 - Date: 2026-11-29 (design), implemented 2026-12-21
 - Decisions: [0011](openspec/decisions/0011-plugin-transport-jsonrpc.md), [0012](openspec/decisions/0012-capabilities-over-tools.md)
 - Change: [provider-plugin-api](openspec/changes/provider-plugin-api/proposal.md)
 - Current tree: [ARCHITECTURE.md](ARCHITECTURE.md), provider protocol today: [PROVIDERS.md](PROVIDERS.md)
 
-This document is the design of the shipped v3.0.0 plugin platform. It
+This document is the design of the v3.0.0 plugin platform. It
 supersedes the provider half of `ARCHITECTURE.md`; the rest of that file
 (stack, storage, clipboard, packaging) still applies.
 
@@ -547,7 +547,8 @@ plugin that calls `palette action` for rows another plugin produced.
 
 ## 9. Migration plan (landed in 3.0.0)
 
-All six milestones shipped together in v3.0.0 with the existing UX kept intact.
+All six milestones ship together in the 3.0.0 release (currently 3.0.0-beta.1 on
+the beta channel) with the existing UX kept intact.
 
 | # | Milestone | Status and acceptance gate |
 |---|---|---|

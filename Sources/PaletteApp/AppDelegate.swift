@@ -5412,14 +5412,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func copyUpdateCommandFromMenu() {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString("brew upgrade --cask palette", forType: .string)
+        NSPasteboard.general.setString(updates.copyUpdateCommand, forType: .string)
         searchController.setStatus("Update command copied", duration: 2)
     }
 
     /// Homebrew does the install; the embedded terminal is where it runs.
     private func updatePalette() {
         guard let release = updates.available else { return }
-        searchController.openTerminalPanel(command: UpdatePolicy.brewCommand)
+        searchController.openTerminalPanel(command: updates.updateCommand)
         searchController.setStatus("Updating Palette to \(release.version)…", duration: 10)
     }
 

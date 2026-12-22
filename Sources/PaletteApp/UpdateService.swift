@@ -24,6 +24,11 @@ final class UpdateService: ObservableObject {
     @Published private(set) var available: Release?
     @Published private(set) var lastChecked: Date?
 
+    /// The Homebrew cask commands for the installed channel.
+    var updateCommand: String { UpdatePolicy.brewCommand(for: currentVersion) }
+    var copyUpdateCommand: String { UpdatePolicy.copyBrewCommand(for: currentVersion) }
+    var isPrereleaseChannel: Bool { UpdatePolicy.isPrerelease(currentVersion) }
+
     /// Fires whenever `available` changes so the status menu can be rebuilt.
     var onAvailabilityChange: (() -> Void)?
 
@@ -99,10 +104,11 @@ final class UpdateService: ObservableObject {
         }
         isChecking = true
         status = .checking
+        let includePrereleases = UpdatePolicy.isPrerelease(currentVersion)
         Task { [weak self] in
             guard let self else { return }
             do {
-                let release = try await Self.fetchLatest()
+                let release = try await Self.fetchLatest(includePrereleases: includePrereleases)
                 self.finish(release: release, checkedAt: now)
             } catch {
                 self.fail(error, automatic: automatic, now: now)
@@ -158,8 +164,9 @@ final class UpdateService: ObservableObject {
         Log.shared.warn("Update check failed: \(message)", source: "updates")
     }
 
-    private static func fetchLatest() async throws -> ReleaseInfo {
-        var request = URLRequest(url: UpdatePolicy.releasesAPI)
+    private static func fetchLatest(includePrereleases: Bool) async throws -> ReleaseInfo {
+        let endpoint = includePrereleases ? UpdatePolicy.releasesListAPI : UpdatePolicy.releasesAPI
+        var request = URLRequest(url: endpoint)
         request.timeoutInterval = 10
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -167,7 +174,10 @@ final class UpdateService: ObservableObject {
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw UpdateError.malformed }
         guard http.statusCode == 200 else { throw UpdateError.http(http.statusCode) }
-        guard let release = UpdatePolicy.parseRelease(data) else { throw UpdateError.malformed }
+        let release = includePrereleases
+            ? UpdatePolicy.parseReleases(data, includePrereleases: true)
+            : UpdatePolicy.parseRelease(data)
+        guard let release else { throw UpdateError.malformed }
         return release
     }
 

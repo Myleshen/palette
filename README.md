@@ -12,9 +12,12 @@ Dock icon, no script layer holding the core together.
 
 ## Status
 
-v3.0.0. Built for macOS 14+ (developed on macOS 27), Apple silicon. Not sandboxed
-and not distributed through the App Store, by design: a launcher needs to see
-your files and drive other apps.
+v3.0.0-beta.1 on the beta channel. `main` carries 3.x: prerelease tags publish
+to the `palette@beta` Homebrew cask and stable tags to `palette`. `release-2.x`
+is the maintenance branch for 2.x patches and minor releases, which update the
+stable cask. Built for macOS 14+ (developed on macOS 27), Apple silicon. Not
+sandboxed and not distributed through the App Store, by design: a launcher
+needs to see your files and drive other apps.
 
 ## Specs
 
@@ -47,7 +50,7 @@ Where each headline feature landed. Every fix, and everything before 1.8, is in
 
 | Feature | Version |
 |---|---|
-| Provider/plugin platform — JSON-RPC 2.0 plugins, capabilities, bundled Swift plugins, Settings → Plugins, `palette` CLI/socket/MCP | 3.0.0 |
+| Provider/plugin platform — JSON-RPC 2.0 plugins, capabilities, bundled Swift plugins, Settings → Plugins, `palette` CLI/socket/MCP | 3.0.0-beta.1 |
 | Scheduled scripts (`/cron`), Linkwarden (`/lw`, `/lwc`, `/lwt`), GitHub branches (`/ghb`), auto wallpaper, one Appearance setting, port preview/search | 2.25.0 |
 | Glass recording UI, stale-while-revalidate caches, 1000-entry provider scale tests | 2.24.0 |
 | Recording area selector and boundary, local live verification harness | 2.23.0 |
@@ -126,31 +129,58 @@ validation. Only run builds you made or downloaded from the release page.
 
 ### Homebrew
 
-Palette ships through a public tap. Homebrew treats third-party taps as
-untrusted, so the first install may ask you to approve it:
+Palette ships through a public tap with two casks: `palette` (stable) and
+`palette@beta` (prereleases from `main`). Both install the same `Palette.app`
+and share its data, so install one or the other; the casks conflict. Homebrew
+treats third-party taps as untrusted, so the first install may ask you to
+approve it:
 
 ```sh
 brew trust --tap Myleshen/tap
+brew install --cask Myleshen/tap/palette        # stable
+brew install --cask Myleshen/tap/palette@beta   # beta
+```
+
+To switch from stable to beta (or back), uninstall the current cask first:
+
+```sh
+brew uninstall --cask palette
+brew install --cask Myleshen/tap/palette@beta
+
+brew uninstall --cask palette@beta
 brew install --cask Myleshen/tap/palette
 ```
 
-The cask downloads the latest GitHub release, installs `Palette.app` into
-`/Applications`, and clears the quarantine flag because the app is ad-hoc signed
-rather than notarized. No Apple Developer subscription or App Store listing is
-involved. Manual zip downloads may need System Settings > Privacy & Security >
-Open Anyway.
+The cask downloads the latest GitHub release for its channel, installs
+`Palette.app` into `/Applications`, and clears the quarantine flag because the
+app is ad-hoc signed rather than notarized. No Apple Developer subscription or
+App Store listing is involved. Manual zip downloads may need System Settings >
+Privacy & Security > Open Anyway.
 
-Palette asks GitHub once a day whether a newer release exists. When there is
-one, the menu bar offers **Palette <version> available — Update…**, which runs
-`brew update && brew upgrade --cask palette` in the embedded terminal; Palette
-never installs anything itself. Turn the check off in Settings → General →
-**Updates** (or `[updates] automatic = false`).
+Upgrade the installed channel with:
+
+```sh
+brew upgrade --cask palette        # stable
+brew upgrade --cask palette@beta   # beta
+```
+
+Palette asks GitHub once a day whether a newer release exists. Stable builds
+check the latest stable release; beta builds check the releases list for the
+highest version, including newer prereleases and a newer stable release. When
+there is one, the menu bar offers **Palette <version> available — Update…**,
+which runs `brew update && brew upgrade --cask palette` (or `palette@beta` on a
+beta build) in the embedded terminal; Palette never installs anything itself.
+Turn the check off in Settings → General → **Updates** (or `[updates]
+automatic = false`).
 
 To publish a new version: bump `CFBundleShortVersionString` and
 `CFBundleVersion` in `Resources/Info.plist`, add a `CHANGELOG.md` entry, merge
 the PR, then push a `v<version>` tag. Tagging is the release: CI runs the tests,
 builds the zip, publishes it with the CHANGELOG entry as the notes, and updates
-the cask in `Myleshen/homebrew-tap`. See `CONTRIBUTING.md` and
+the cask in `Myleshen/homebrew-tap`. A version with a hyphen (for example
+`3.0.0-beta.1`) publishes a GitHub prerelease and updates `palette@beta`; a
+stable version updates `palette`. Tags must be on `main` (3.x) or
+`release-2.x` (2.x patches and minor releases). See `CONTRIBUTING.md` and
 `packaging/homebrew/README.md`.
 
 ### Release integrity
@@ -172,7 +202,7 @@ outside the bundle, like most Mac apps, so ask Homebrew to zap it too when you
 want a clean slate:
 
 ```sh
-brew uninstall --cask --zap palette
+brew uninstall --cask --zap palette   # or palette@beta
 ```
 
 That removes `~/.config/palette` (settings, providers, themes),

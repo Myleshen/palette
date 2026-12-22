@@ -1,6 +1,13 @@
 # Changelog
 
-## 3.0.0 — 2026-12-21
+## 3.0.0-beta.1 — 2026-12-22
+
+> **Beta release.** 3.0.0 is on the beta channel: install it with
+> `brew install --cask Myleshen/tap/palette@beta` (or switch from `palette` by
+> uninstalling the stable cask first). Beta builds check for newer prereleases
+> and stable releases and upgrade with `brew upgrade --cask palette@beta`.
+> `main` carries 3.x; 2.x patches and minor releases come from the
+> `release-2.x` maintenance branch and update the stable `palette` cask.
 
 ### Added
 
