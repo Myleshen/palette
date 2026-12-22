@@ -28,7 +28,9 @@ does not prove the provider works; the manual checks for that are in
 | `Resources/` | Info.plist, app icon, bundled themes, providers, examples |
 | `Scripts/` | Icon generation |
 
-Deeper notes: `ARCHITECTURE.md`, `PROVIDERS.md`, `THEMING.md`, `TESTING.md`.
+Deeper notes: `ARCHITECTURE.md`, `PROVIDERS.md`, `THEMING.md`, `TESTING.md`,
+`ARCHITECTURE-PLUGINS.md`, and the bundled agent skills under `Resources/Skills/`
+(`palette` and `palette-plugin`).
 
 ## Rules of the road
 
@@ -54,9 +56,13 @@ Deeper notes: `ARCHITECTURE.md`, `PROVIDERS.md`, `THEMING.md`, `TESTING.md`.
 
 ## Pull requests
 
-CI builds every PR: `swift test`, then `make app`, then an arch check. Fix the
-red check rather than admin-merging; the `build` check is what stands between a
-merge and a release.
+CI runs `Scripts/release-check.sh` on every PR (incomplete OpenSpec changes
+fail the check, and the pinned OpenSpec CLI tarball is integrity-checked).
+Code PRs also run the `build` job: a macOS smoke subset of `swift test`
+(parsing, search, updates, settings, menu, plugin and clipboard suites), not the
+full suite or e2e. Docs/OpenSpec-only PRs skip `build`; full `swift test` and
+`make e2e` run on release tags. Fix the red check rather than admin-merging; the
+`build` check is what stands between a merge and a release.
 
 ## Releasing
 
@@ -69,25 +75,34 @@ merge and a release.
 4. Tag and push from `main` or `release-2.x`:
 
    ```sh
-   git tag v3.0.0-beta.1
-   git push origin v3.0.0-beta.1
+   git tag v3.0.0
+   git push origin v3.0.0
    ```
 
-Tagging is the release. `.github/workflows/release.yml` refuses a tag that
-disagrees with `Resources/Info.plist` or whose commit is not an ancestor of
-`origin/main` or `origin/release-2.x`, runs the tests, builds the app, and
-publishes `Palette-<version>.zip` with the CHANGELOG entry as notes.
+Tagging is the release. `.github/workflows/release.yml` refuses a tag that is
+not a semantic version matching `Resources/Info.plist` and a `CHANGELOG.md`
+heading, or whose commit is not an ancestor of `origin/main` or
+`origin/release-2.x`. It runs the tests, builds the app, and publishes
+`Palette-<version>.zip` with the CHANGELOG entry as notes. A smoke job then
+verifies the checksum, code signature, app version and build provenance.
 
-A version containing a hyphen is a prerelease: it publishes as a GitHub
-prerelease and seeds/updates `Casks/palette@beta.rb` in
+Build metadata (`+build`) does not make a version a prerelease; a SemVer
+prerelease (`-beta.1`) does. A prerelease publishes as a GitHub prerelease and
+seeds/updates `Casks/palette@beta.rb` in
 [Myleshen/homebrew-tap](https://github.com/Myleshen/homebrew-tap), committed as
 `palette@beta: <version>`. A stable version publishes a normal release and
-updates `Casks/palette.rb`, committed as `palette: <version>`. Users get the
+updates `Casks/palette.rb`, committed as `palette: <version>`. Both casks
+declare the conflict in both directions and carry one uninstall block. On a
+stable release from `main`, an older `palette@beta` cask is moved to the stable
+version and checksum; a newer prerelease and a newer stable cask are never
+downgraded, and an older track (for example a `2.x` tag) is marked
+`--latest=false` so GitHub's latest release does not regress. Users get the
 matching cask with `brew upgrade --cask palette` or
 `brew upgrade --cask palette@beta`.
 
 If the run fails before publishing, delete the tag, fix, and tag again — no
-release number is burned, because nothing was published. The cask step needs the
-`TAP_DEPLOY_KEY` secret: the private half of an SSH deploy key with write access
-to the tap. Without it the release still publishes and the run warns that the
-cask was left behind.
+release number is burned, because nothing was published. The release job
+requires the `TAP_DEPLOY_KEY` secret (the private half of an SSH deploy key with
+write access to the tap) and fails before building when it is missing; the key
+is written `0600` to a temporary file removed on exit, and SSH verifies GitHub's
+published host keys strictly.

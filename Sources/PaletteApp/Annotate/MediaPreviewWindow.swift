@@ -50,11 +50,22 @@ final class MediaPreviewWindowController: NSWindowController, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         super.init(window: window)
         window.delegate = self
+        model.copyPathOperation = { url in
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            guard pasteboard.setString(url.path, forType: .string) else {
+                Log.shared.warn("Media preview: could not copy the path to the clipboard", source: "capture")
+                return false
+            }
+            ClipboardMonitor.notePaletteWrite(pasteboard.changeCount)
+            return true
+        }
         model.copyToPasteboard = { url in
             let pasteboard = NSPasteboard.general
             pasteboard.clearContents()
-            pasteboard.setString(url.path, forType: .string)
-            ClipboardMonitor.notePaletteWrite(pasteboard.changeCount)
+            if pasteboard.setString(url.path, forType: .string) {
+                ClipboardMonitor.notePaletteWrite(pasteboard.changeCount)
+            }
         }
         model.onURLChanged = { [weak self] url in
             guard let self else { return }

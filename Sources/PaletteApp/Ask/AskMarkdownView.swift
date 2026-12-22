@@ -72,8 +72,9 @@ struct AskMarkdownView: View {
         if AskMarkdown.isSafeImageURL(url) {
             AskImageView(alt: alt, url: url, theme: theme)
         } else {
-            // The parser already turns unsafe images into text; keep the guard
-            // here so a future block source cannot fetch a non-https URL.
+            // Syntax-only and non-blocking; the image loader does the async DNS
+            // preflight. The parser already turns unsafe images into text, and
+            // this guard keeps a future block source from fetching a non-https URL.
             Text("\(alt.isEmpty ? "Image" : alt) — \(url.absoluteString)")
                 .font(theme.font(size: bodySize))
                 .foregroundStyle(theme.color(theme.palette.fgMuted))

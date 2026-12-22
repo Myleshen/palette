@@ -12,6 +12,7 @@ public struct PromptState: Identifiable, Equatable {
     public var title: String
     public var placeholder: String?
     public var validation: PromptValidation = .none
+    public var options: [String] = []
 }
 
 @MainActor
@@ -1346,7 +1347,7 @@ public final class SearchController: ObservableObject, HostBridge {
 
             case .copyImage:
                 if let id = action.value.text, let image = try await store.clipboardImage(id: id) {
-                    pasteboard.write(image: image, concealed: action.concealed, clearAfterMs: action.clearAfterMs)
+                    await pasteboard.writeAsync(image: image, concealed: action.concealed, clearAfterMs: action.clearAfterMs)
                     panel?.hide()
                     return PaletteActionResult(ok: true)
                 } else {
@@ -1394,6 +1395,7 @@ public final class SearchController: ObservableObject, HostBridge {
                 await performPaste(into: previous) { route in
                     await pasteboard.paste(
                         files: paths,
+                        concealed: action.concealed,
                         clearAfterMs: clearAfterMs,
                         into: previous,
                         route: route
@@ -1673,7 +1675,7 @@ public final class SearchController: ObservableObject, HostBridge {
     // MARK: - Host bridge
 
     public func prompt(kind: PromptKind, title: String, placeholder: String?) async -> String? {
-        await prompt(kind: kind, title: title, placeholder: placeholder, validation: .none)
+        await presentPrompt(kind: kind, title: title, placeholder: placeholder, validation: .none)
     }
 
     public func prompt(
@@ -1682,14 +1684,53 @@ public final class SearchController: ObservableObject, HostBridge {
         placeholder: String?,
         validation: PromptValidation
     ) async -> String? {
+        await presentPrompt(kind: kind, title: title, placeholder: placeholder, validation: validation)
+    }
+
+    public func prompt(
+        kind: PromptKind,
+        title: String,
+        placeholder: String?,
+        options: [String]
+    ) async -> String? {
+        await presentPrompt(
+            kind: kind,
+            title: title,
+            placeholder: placeholder,
+            validation: .none,
+            options: options
+        )
+    }
+
+    private func presentPrompt(
+        kind: PromptKind,
+        title: String,
+        placeholder: String?,
+        validation: PromptValidation,
+        options: [String] = []
+    ) async -> String? {
         if promptContinuation != nil {
             promptContinuation?.resume(returning: nil)
             promptContinuation = nil
         }
         return await withCheckedContinuation { continuation in
             promptContinuation = continuation
-            promptValue = ""
-            prompt = PromptState(kind: kind, title: title, placeholder: placeholder, validation: validation)
+            if kind == .choice {
+                if let placeholder, options.contains(placeholder) {
+                    promptValue = placeholder
+                } else {
+                    promptValue = options.first ?? ""
+                }
+            } else {
+                promptValue = ""
+            }
+            prompt = PromptState(
+                kind: kind,
+                title: title,
+                placeholder: placeholder,
+                validation: validation,
+                options: options
+            )
             panel?.suppressAutoHide = true
             focusToken += 1
         }
@@ -1706,7 +1747,9 @@ public final class SearchController: ObservableObject, HostBridge {
 
     public var canSubmitPrompt: Bool {
         guard let prompt else { return false }
-        return prompt.kind == .confirm || promptValidationMessage == nil
+        if prompt.kind == .confirm { return true }
+        if prompt.kind == .choice { return !promptValue.isEmpty }
+        return promptValidationMessage == nil
     }
 
     public func submitPrompt() {
@@ -1820,7 +1863,7 @@ public final class SearchController: ObservableObject, HostBridge {
     public func writeClipboardImage(_ base64: String, concealed: Bool, clearAfterMs: Int?) async -> Bool {
         guard let data = Data(base64Encoded: base64) else { return false }
         let clear = clearAfterMs ?? (concealed ? configuration.clipboard.clearAfterMs : nil)
-        pasteboard.write(image: data, concealed: concealed, clearAfterMs: clear)
+        await pasteboard.writeAsync(image: data, concealed: concealed, clearAfterMs: clear)
         return true
     }
 

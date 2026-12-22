@@ -30,28 +30,140 @@ final class CronConfigTests: XCTestCase {
 
         /bin/zsh
         /usr/bin/fish
+        /usr/local/bin/missing
         """
+        let installed: Set<String> = ["/bin/zsh", "/bin/bash", "/usr/bin/fish"]
         let shells = CronShellDiscovery.discover(
-            environment: ["SHELL": "/usr/bin/fish"],
-            etcShells: content
+            environment: ["SHELL": "/opt/homebrew/bin/fish"],
+            etcShells: content,
+            executable: { installed.contains($0) }
         )
         XCTAssertEqual(shells, ["/bin/zsh", "/bin/bash", "/usr/bin/fish"])
 
         let extra = CronShellDiscovery.discover(
             environment: ["SHELL": "/opt/homebrew/bin/fish"],
-            etcShells: content
+            etcShells: content,
+            executable: { installed.union(["/opt/homebrew/bin/fish"]).contains($0) }
         )
-        XCTAssertEqual(extra.last, "/opt/homebrew/bin/fish")
+        XCTAssertEqual(extra, ["/bin/zsh", "/bin/bash", "/usr/bin/fish", "/opt/homebrew/bin/fish"])
         XCTAssertEqual(extra.filter { $0 == "/opt/homebrew/bin/fish" }.count, 1)
+    }
 
+    func testShellDiscoveryScansPathAndFiltersNonExecutable() {
+        let installed: Set<String> = [
+            "/bin/zsh",
+            "/opt/tools/zsh",
+            "/opt/tools/fish",
+            "/usr/bin/bash",
+        ]
+        let scanned = CronShellDiscovery.discover(
+            environment: ["SHELL": "/bin/zsh", "PATH": "/bin:/opt/tools:/usr/bin"],
+            etcShells: "",
+            executable: { installed.contains($0) }
+        )
+        XCTAssertEqual(scanned, ["/bin/zsh", "/opt/tools/zsh", "/opt/tools/fish", "/usr/bin/bash"])
+
+        // PATH absent means no filesystem probing beyond /etc/shells and $SHELL.
+        let noPath = CronShellDiscovery.discover(
+            environment: [:],
+            etcShells: "/bin/sh\n",
+            executable: { $0.hasPrefix("/") }
+        )
+        XCTAssertEqual(noPath, ["/bin/sh"])
+
+        let noneExecutable = CronShellDiscovery.discover(
+            environment: ["SHELL": "/bin/zsh", "PATH": "/usr/bin:/bin"],
+            etcShells: "/bin/zsh\n/bin/zsh\n",
+            executable: { _ in false }
+        )
+        XCTAssertTrue(noneExecutable.isEmpty)
+    }
+
+    func testDefaultShellRequiresExecutableCandidate() {
+        let installed: Set<String> = ["/bin/zsh", "/bin/sh", "/bin/bash", "/opt/homebrew/bin/fish"]
+        let executable: (String) -> Bool = { installed.contains($0) }
         XCTAssertEqual(
-            CronShellDiscovery.defaultShell(environment: ["SHELL": "/bin/zsh"], etcShells: ""),
+            CronShellDiscovery.defaultShell(
+                environment: ["SHELL": "/bin/zsh"],
+                etcShells: "",
+                executable: executable
+            ),
             "/bin/zsh"
         )
         XCTAssertEqual(
-            CronShellDiscovery.defaultShell(environment: [:], etcShells: "/bin/sh\n/bin/zsh\n"),
+            CronShellDiscovery.defaultShell(
+                environment: ["SHELL": "/opt/homebrew/bin/fish"],
+                etcShells: "/bin/sh\n",
+                executable: executable
+            ),
+            "/opt/homebrew/bin/fish"
+        )
+        XCTAssertEqual(
+            CronShellDiscovery.defaultShell(
+                environment: [:],
+                etcShells: "/bin/sh\n/bin/zsh\n",
+                executable: executable
+            ),
             "/bin/sh"
         )
+        XCTAssertEqual(
+            CronShellDiscovery.defaultShell(
+                environment: ["SHELL": "/opt/nope/fish"],
+                etcShells: "/opt/nope/zsh\n/bin/bash\n",
+                executable: executable
+            ),
+            "/bin/bash"
+        )
+        XCTAssertEqual(
+            CronShellDiscovery.defaultShell(
+                environment: ["SHELL": "/nope/fish"],
+                etcShells: "/nope/zsh\n",
+                executable: { _ in false }
+            ),
+            "/bin/zsh"
+        )
+    }
+
+    func testShellCacheReusesResultAndRefreshesOffMainThread() async {
+        final class Probe: @unchecked Sendable {
+            private let lock = NSLock()
+            private var count = 0
+            private var mainThreadFlags: [Bool] = []
+
+            func record() -> Int {
+                lock.withLock {
+                    count += 1
+                    mainThreadFlags.append(Thread.isMainThread)
+                    return count
+                }
+            }
+
+            var loads: Int { lock.withLock { count } }
+            var mainThreadFlagsSnapshot: [Bool] { lock.withLock { mainThreadFlags } }
+        }
+
+        let probe = Probe()
+        let first = CronShellSnapshot(shells: ["/bin/sh"], defaultShell: "/bin/sh")
+        let refreshed = CronShellSnapshot(shells: ["/bin/sh", "/bin/zsh"], defaultShell: "/bin/zsh")
+        let cache = CronShellCache(load: {
+            probe.record() == 1 ? first : refreshed
+        })
+
+        let cached = await cache.snapshot()
+        let hit = await cache.snapshot()
+        XCTAssertEqual(cached, first)
+        XCTAssertEqual(hit, first)
+        XCTAssertEqual(probe.loads, 1)
+
+        let forced = await cache.snapshot(refresh: true)
+        XCTAssertEqual(forced, refreshed)
+        XCTAssertEqual(probe.loads, 2)
+
+        await cache.invalidate()
+        let reloaded = await cache.snapshot()
+        XCTAssertEqual(reloaded, refreshed)
+        XCTAssertEqual(probe.loads, 3)
+        XCTAssertEqual(probe.mainThreadFlagsSnapshot, [false, false, false])
     }
 
     func testLoadParsesValidScriptsAndDefaults() throws {
@@ -152,7 +264,7 @@ final class CronConfigTests: XCTestCase {
         XCTAssertEqual(result.config.scripts.count, 4)
         XCTAssertTrue(result.diagnostics.contains { $0.message.contains("Bad schedule") && $0.message.contains("schedule is invalid") })
         XCTAssertTrue(result.diagnostics.contains { $0.message.contains("Bad shell") && $0.message.contains("absolute path") })
-        XCTAssertTrue(result.diagnostics.contains { $0.message.contains("No command") && $0.message.contains("command is required") })
+        XCTAssertTrue(result.diagnostics.contains { $0.message.contains("No command") && $0.message.contains("script path is required") })
         XCTAssertTrue(CronScriptValidator.isValid(result.config.scripts[0]))
         XCTAssertFalse(CronScriptValidator.isValid(result.config.scripts[1]))
         XCTAssertFalse(CronScriptValidator.isValid(result.config.scripts[2]))
@@ -209,7 +321,7 @@ final class CronConfigTests: XCTestCase {
         let issues = CronScriptValidator.issues(for: script)
         XCTAssertTrue(issues.contains { $0.contains("id cannot contain whitespace") })
         XCTAssertTrue(issues.contains { $0.contains("name is required") })
-        XCTAssertTrue(issues.contains { $0.contains("command is required") })
+        XCTAssertTrue(issues.contains { $0.contains("script path is required") })
         XCTAssertTrue(issues.contains { $0.contains("schedule is invalid") })
         XCTAssertTrue(issues.contains { $0.contains("absolute path") })
         XCTAssertTrue(issues.contains { $0.contains("keep must be at least 1") })
@@ -223,6 +335,8 @@ final class CronConfigTests: XCTestCase {
         script.command = "echo ok"
         script.schedule = "0 9 * * *"
         script.keep = 5
+        XCTAssertTrue(CronScriptValidator.issues(for: script).isEmpty)
+        script.command = "/bin/echo hi"
         XCTAssertTrue(CronScriptValidator.issues(for: script).isEmpty)
     }
 
@@ -267,8 +381,10 @@ final class CronConfigTests: XCTestCase {
         XCTAssertEqual(CronScript.uniqueID(for: "  ✨  ", existing: []), "script")
         XCTAssertEqual(CronScript.uniqueID(for: "Script", existing: ["script"]), "script-2")
         let fresh = CronScript.makeNew(existingIDs: [], shell: "/bin/sh")
-        XCTAssertTrue(CronScriptValidator.isValid(fresh))
+        XCTAssertEqual(fresh.command, "")
         XCTAssertTrue(fresh.enabled)
         XCTAssertEqual(fresh.keep, 5)
+        XCTAssertFalse(CronScriptValidator.isValid(fresh))
+        XCTAssertEqual(CronScriptValidator.issues(for: fresh), ["script path is required"])
     }
 }

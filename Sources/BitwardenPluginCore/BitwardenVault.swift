@@ -60,7 +60,9 @@ public actor BitwardenVault {
     public func clear() {
         Log.shared.info("Bitwarden session cleared: logout", source: "bitwarden")
         session = nil
+        lastStatus = nil
         lastStatusDate = nil
+        email = nil
         listCache = nil
         itemCache.removeAll()
         listTask = nil

@@ -281,7 +281,39 @@ public final class AnnotationEditor: ObservableObject {
 
     // MARK: - Output
 
+    private struct RenderSnapshot: @unchecked Sendable {
+        let image: NSImage
+        let shapes: [AnnotationShape]
+    }
+
+    private struct SendableImage: @unchecked Sendable {
+        let image: NSImage
+    }
+
+    private struct CopyPayload: @unchecked Sendable {
+        let image: NSImage
+        let png: Data?
+    }
+
+    private func renderSnapshot() -> RenderSnapshot {
+        RenderSnapshot(image: image, shapes: shapes)
+    }
+
     public func rendered() -> NSImage {
+        Self.render(renderSnapshot())
+    }
+
+    /// Renders off the main actor so a 5K screenshot's bitmap pass never
+    /// stalls the UI. Callers update published state back on the main actor.
+    public func renderedAsync() async -> NSImage {
+        let snapshot = renderSnapshot()
+        return await Task.detached(priority: .userInitiated) {
+            SendableImage(image: Self.render(snapshot))
+        }.value.image
+    }
+
+    private nonisolated static func render(_ snapshot: RenderSnapshot) -> NSImage {
+        let image = snapshot.image
         let points = image.size
         let pixels = image.pixelSize
         let rep = NSBitmapImageRep(
@@ -304,7 +336,7 @@ public final class AnnotationEditor: ObservableObject {
         // Draw in pixels, not points: on a 2x display a 100 pt image has a
         // 200 px rep, and using points left three quarters of it transparent.
         image.draw(in: CGRect(origin: .zero, size: pixels))
-        for shape in shapes {
+        for shape in snapshot.shapes {
             draw(shape, in: pixels)
         }
         NSGraphicsContext.restoreGraphicsState()
@@ -313,7 +345,7 @@ public final class AnnotationEditor: ObservableObject {
         return output
     }
 
-    private func draw(_ shape: AnnotationShape, in size: CGSize) {
+    private nonisolated static func draw(_ shape: AnnotationShape, in size: CGSize) {
         switch shape {
         case let .arrow(from, to, color, width):
             // Fractions are top-left; this context is bottom-left.
@@ -372,14 +404,35 @@ public final class AnnotationEditor: ObservableObject {
     }
 
     public func save(to url: URL) throws -> URL {
-        guard let data = encodedData(for: url) else { throw AnnotationError.encodeFailed }
+        guard let data = Self.encodedData(renderSnapshot(), for: url) else {
+            throw AnnotationError.encodeFailed
+        }
+        try Self.write(data: data, to: url)
+        return url
+    }
+
+    /// Encodes and writes off the main actor, matching `save(to:)`.
+    public func saveAsync(to url: URL) async throws -> URL {
+        let snapshot = renderSnapshot()
+        let encoded: Data? = await Task.detached(priority: .userInitiated) {
+            Self.encodedData(snapshot, for: url)
+        }.value
+        guard let data = encoded else {
+            throw AnnotationError.encodeFailed
+        }
+        try await Task.detached(priority: .userInitiated) {
+            try Self.write(data: data, to: url)
+        }.value
+        return url
+    }
+
+    private nonisolated static func write(data: Data, to url: URL) throws {
         let temp = url.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).tmp")
         // replaceItemAt consumes the temp on success; a failed write/replace
         // must not leave a hidden .tmp behind.
         defer { try? FileManager.default.removeItem(at: temp) }
         try data.write(to: temp)
         _ = try FileManager.default.replaceItemAt(url, withItemAt: temp)
-        return url
     }
 
     @discardableResult
@@ -388,25 +441,63 @@ public final class AnnotationEditor: ObservableObject {
         return try save(to: sourceURL)
     }
 
-    private func encodedData(for url: URL) -> Data? {
-        if ["jpg", "jpeg"].contains(url.pathExtension.lowercased()) {
-            return rendered().jpegData(compression: 0.92)
-        }
-        return rendered().pngData()
+    /// Async save to the editor's own file.
+    @discardableResult
+    public func saveAsync() async throws -> URL {
+        guard let sourceURL else { throw AnnotationError.noDestination }
+        return try await saveAsync(to: sourceURL)
     }
 
-    public func renderedPNG() -> Data? { rendered().pngData() }
+    private nonisolated static func encodedData(_ snapshot: RenderSnapshot, for url: URL) -> Data? {
+        let image = render(snapshot)
+        if ["jpg", "jpeg"].contains(url.pathExtension.lowercased()) {
+            return image.jpegData(compression: 0.92)
+        }
+        return image.pngData()
+    }
+
+    public func renderedPNG() -> Data? {
+        let image = rendered()
+        return image.pngData()
+    }
+
+    public func renderedPNGAsync() async -> Data? {
+        let snapshot = renderSnapshot()
+        return await Task.detached(priority: .userInitiated) {
+            Self.render(snapshot).pngData()
+        }.value
+    }
+
+    private nonisolated static func makeCopyPayload(_ snapshot: RenderSnapshot) -> CopyPayload {
+        let image = render(snapshot)
+        return CopyPayload(image: image, png: image.pngData())
+    }
+
+    @discardableResult
+    private static func writeCopyPayload(_ payload: CopyPayload) -> Data? {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        guard pasteboard.writeObjects([payload.image]) else { return nil }
+        ClipboardMonitor.notePaletteWrite(pasteboard.changeCount)
+        return payload.png
+    }
 
     /// Writes the rendered image and returns its PNG bytes, so the app can
     /// also record Palette's own copy in clipboard history.
     @discardableResult
     public func copy() -> Data? {
-        let image = rendered()
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.writeObjects([image])
-        ClipboardMonitor.notePaletteWrite(pasteboard.changeCount)
-        return image.pngData()
+        Self.writeCopyPayload(Self.makeCopyPayload(renderSnapshot()))
+    }
+
+    /// Prepares the clipboard bytes off the main actor and writes them on it.
+    /// Returns nil when the pasteboard rejects the write.
+    @discardableResult
+    public func copyAsync() async -> Data? {
+        let snapshot = renderSnapshot()
+        let payload = await Task.detached(priority: .userInitiated) {
+            Self.makeCopyPayload(snapshot)
+        }.value
+        return Self.writeCopyPayload(payload)
     }
 
     public enum AnnotationError: LocalizedError {

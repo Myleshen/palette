@@ -192,7 +192,7 @@ public final class ThemingEngine: ObservableObject {
         }
     }
 
-    public static func managedFileNames(targets: [String] = ThemingTarget.allCases.map(\.rawValue)) -> [String] {
+    nonisolated public static func managedFileNames(targets: [String] = ThemingTarget.allCases.map(\.rawValue)) -> [String] {
         let selected = Set(targets)
         var names = ThemingTarget.allCases
             .filter { selected.contains($0.rawValue) && $0 != .starship }
@@ -221,7 +221,7 @@ public final class ThemingEngine: ObservableObject {
         return "Desktop picture \(path) is missing — choose a new one."
     }
 
-    private var managedFileNames: [String] {
+    nonisolated private var managedFileNames: [String] {
         Self.managedFileNames() + [ThemingRenderer.paletteJSONName] + ThemingRenderer.standardExportNames
     }
 
@@ -242,6 +242,18 @@ public final class ThemingEngine: ObservableObject {
         return result
     }
 
+    private var activeBusyCount = 0
+
+    private func beginBusy() {
+        activeBusyCount += 1
+        busy = true
+    }
+
+    private func endBusy() {
+        activeBusyCount = max(0, activeBusyCount - 1)
+        busy = activeBusyCount > 0
+    }
+
     // MARK: - Apply
 
     public func apply(_ config: ThemingConfig, fallbackThemeName: String = "default-dark") async -> ApplyResult {
@@ -258,8 +270,8 @@ public final class ThemingEngine: ObservableObject {
 
     public func applyTheme(named name: String, config: ThemingConfig) async -> ApplyResult {
         guard config.enabled else { return disabledResult() }
-        busy = true
-        defer { busy = false }
+        beginBusy()
+        defer { endBusy() }
         var value = config.normalized()
         value.source = .theme
         // Never trust the caller's spelling: display names resolve to the file
@@ -304,8 +316,8 @@ public final class ThemingEngine: ObservableObject {
         _ config: ThemingConfig,
         variant: WallpaperVariant = .faithful
     ) async -> ApplyResult {
-        busy = true
-        defer { busy = false }
+        beginBusy()
+        defer { endBusy() }
         var value = config.normalized()
         value.source = .wallpaper
         let transparency = Self.transparency(for: value, home: includes.home)
@@ -408,8 +420,8 @@ public final class ThemingEngine: ObservableObject {
     // MARK: - Revert
 
     public func revert() async -> ApplyResult {
-        busy = true
-        defer { busy = false }
+        beginBusy()
+        defer { endBusy() }
         guard hasPrevious else {
             let message = "Nothing to revert to yet."
             status = message
@@ -533,10 +545,13 @@ public final class ThemingEngine: ObservableObject {
             notes += outcome.notices
             // One line, not a second card: the Recommendations card has the
             // file and the fix, the status only has to point at it.
-            let conflicts = ThemingAdvice.scan(
-                home: includes.home,
-                enabledTargets: Set(config.targets.compactMap(ThemingTarget.init(rawValue:)))
-            ).filter { $0.severity == .blocking }.count
+            let home = includes.home
+            let enabledTargets = Set(config.targets.compactMap(ThemingTarget.init(rawValue:)))
+            let conflicts = await Task.detached(priority: .utility) {
+                ThemingAdvice.scan(home: home, enabledTargets: enabledTargets)
+                    .filter { $0.severity == .blocking }
+                    .count
+            }.value
             if conflicts > 0 {
                 summary += " · \(conflicts) config conflict\(conflicts == 1 ? "" : "s")"
                     + " — see Theming → Recommendations"
@@ -587,7 +602,7 @@ public final class ThemingEngine: ObservableObject {
         }
     }
 
-    private struct WriteOutcome {
+    private struct WriteOutcome: Sendable {
         var written: [String]
         var skipped: [String]
         var failed: [String]
@@ -601,16 +616,17 @@ public final class ThemingEngine: ObservableObject {
 
     /// Rendered bytes plus per-target template failures. A failed target keeps
     /// its previous file and does not replace the Revert snapshot.
-    private struct RenderedSet {
+    private struct RenderedSet: Sendable {
         var files: [String: String]
         var errors: [String: String]
     }
 
-    private func write(
+    nonisolated private func write(
         palette: PalettePalette,
         metadata: PaletteMetadata,
         targets: [String]
     ) async throws -> WriteOutcome {
+        let fileManager = FileManager.default
         try fileManager.createDirectory(at: themeDir, withIntermediateDirectories: true)
         // First apply seeds the templates. Existing files are never touched.
         do {
@@ -839,7 +855,7 @@ public final class ThemingEngine: ObservableObject {
     /// bat only sees a linked theme after its cache is rebuilt. The run is
     /// awaited (off the main thread inside ProcessRunner) so a failure can be
     /// reported; it returns nil on a clean build.
-    private func rebuildBatCache() async -> String? {
+    nonisolated private func rebuildBatCache() async -> String? {
         // Sandboxed test homes must not rewrite the real user's bat cache.
         guard reloadsEnabled else { return nil }
         do {
@@ -854,7 +870,7 @@ public final class ThemingEngine: ObservableObject {
 
     /// Writes the colour-remapped Starship config and the fish snippet that
     /// exports STARSHIP_CONFIG. The user's own starship.toml is only read.
-    private func writeStarshipTheme(palette: PalettePalette, metadata: PaletteMetadata) throws -> String? {
+    nonisolated private func writeStarshipTheme(palette: PalettePalette, metadata: PaletteMetadata) throws -> String? {
         let userPath = includes.plan(for: .starship)?.path
         let userConfig = userPath.flatMap { try? String(contentsOfFile: $0, encoding: .utf8) }
         let rendered = StarshipTheme.render(userConfig: userConfig, palette: palette, header: metadata.header)
@@ -871,7 +887,7 @@ public final class ThemingEngine: ObservableObject {
 
     /// The exact bytes the next Apply will leave in every managed file, so a
     /// no-op apply can be detected before the snapshot is replaced.
-    private func renderedGeneratedFiles(
+    nonisolated private func renderedGeneratedFiles(
         palette: PalettePalette,
         metadata: PaletteMetadata,
         targets: [String]
@@ -917,7 +933,8 @@ public final class ThemingEngine: ObservableObject {
         return RenderedSet(files: files, errors: errors)
     }
 
-    private func generatedSetMatchesDisk(_ rendered: [String: String]) -> Bool {
+    nonisolated private func generatedSetMatchesDisk(_ rendered: [String: String]) -> Bool {
+        let fileManager = FileManager.default
         for name in managedFileNames {
             let path = themeDir.appendingPathComponent(name).path
             if let text = rendered[name] {
@@ -934,7 +951,7 @@ public final class ThemingEngine: ObservableObject {
 
     /// A generated header carries the apply's timestamp, so two applies of the
     /// same palette differ only there. Strip it before comparing.
-    private func withoutStamp(_ text: String) -> String {
+    nonisolated private func withoutStamp(_ text: String) -> String {
         text.replacingOccurrences(
             of: #"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"#,
             with: "",
@@ -944,7 +961,8 @@ public final class ThemingEngine: ObservableObject {
 
     /// The previous generated set is a plain directory copy. App configs are
     /// never in it because Palette never writes them.
-    private func snapshotCurrentSet() {
+    nonisolated private func snapshotCurrentSet() {
+        let fileManager = FileManager.default
         let current = managedFileNames.filter {
             fileManager.fileExists(atPath: themeDir.appendingPathComponent($0).path)
         }
@@ -1140,8 +1158,8 @@ public final class ThemingEngine: ObservableObject {
     public func restartAppsNow() async -> String? {
         guard let prompt = restartPrompt else { return nil }
         restartPrompt = nil
-        busy = true
-        defer { busy = false }
+        beginBusy()
+        defer { endBusy() }
         let report = await appRestart.restart(prompt.apps)
         if let report { status = report }
         return report

@@ -20,6 +20,8 @@ public final class ClipboardProvider: PaletteProvider, @unchecked Sendable {
     private let bridge: HostBridge
     /// Folded history, rebuilt when the store's clipboard revision moves.
     private let index = ClipboardSearchIndex()
+    private let prefetchLock = NSLock()
+    private var prefetching: Set<String> = []
 
     /// Custom action ids `activate` routes. The item builders below may only
     /// emit these plus `hostHandledCustomActions`; the routing test pins that.
@@ -51,7 +53,7 @@ public final class ClipboardProvider: PaletteProvider, @unchecked Sendable {
             let rows = try await store.clipboardEntries(ids: ids)
             let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let shown = ids.compactMap { byID[$0] }
-            await Self.prefetchLinks(for: shown)
+            scheduleLinkPrefetch(for: shown)
             return shown.map { Self.item(for: $0, provider: descriptor) }
         }
 
@@ -68,14 +70,11 @@ public final class ClipboardProvider: PaletteProvider, @unchecked Sendable {
         }
 
         let top = Array(matches.prefix(limit))
-        let rows = try await store.clipboardEntries(ids: top.map(\.id), includeThumbnails: false)
+        let rows = try await store.clipboardEntries(ids: top.map(\.id), includeThumbnails: true)
         let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var items: [PaletteItem] = []
         for match in top {
-            guard var entry = byID[match.id] else { continue }
-            if entry.kind != .text && entry.thumbnailPNG == nil {
-                entry.thumbnailPNG = try? await store.clipboardThumbnail(id: entry.id)
-            }
+            guard let entry = byID[match.id] else { continue }
             var item = Self.item(for: entry, provider: descriptor)
             item.score = match.score
             items.append(item)
@@ -133,25 +132,25 @@ public final class ClipboardProvider: PaletteProvider, @unchecked Sendable {
     }
 
     /// Link detection for the images a search is about to show, so the row can
-    /// offer Open Link without OCR running at click time. Cached per entry, so
-    /// this is a one-off cost for a given image.
-    private static func prefetchLinks(for entries: [ClipboardEntry]) async {
+    /// offer Open Link without OCR running at click time. Runs off the query
+    /// path and is deduplicated per entry.
+    private func scheduleLinkPrefetch(for entries: [ClipboardEntry]) {
         let pending = entries.filter { entry in
             entry.kind == .image
                 && entry.thumbnailPNG != nil
                 && ImageTextRecognition.cached(cacheKey: entry.id) == nil
-        }
-        // A first clipboard paint must stay fast; the remaining rows get their
-        // links on the next search.
-        let limited = pending.prefix(4)
-        guard !limited.isEmpty else { return }
-        await withTaskGroup(of: Void.self) { group in
-            for entry in limited {
-                guard let thumbnail = entry.thumbnailPNG else { continue }
-                let id = entry.id
-                group.addTask {
-                    _ = try? await ImageTextRecognition.recognize(pngData: thumbnail, cacheKey: id)
-                }
+        }.prefix(4)
+        for entry in pending {
+            guard let thumbnail = entry.thumbnailPNG else { continue }
+            let id = entry.id
+            prefetchLock.lock()
+            let inserted = prefetching.insert(id).inserted
+            prefetchLock.unlock()
+            guard inserted else { continue }
+            Task.detached(priority: .utility) { [weak self] in
+                _ = try? await ImageTextRecognition.recognize(pngData: thumbnail, cacheKey: id)
+                guard let self else { return }
+                self.prefetchLock.withLock { _ = self.prefetching.remove(id) }
             }
         }
     }
@@ -204,9 +203,10 @@ public final class ClipboardProvider: PaletteProvider, @unchecked Sendable {
         actions.append(pinAction(entry))
         actions.append(PaletteAction(id: "delete", title: "Delete Entry", kind: .custom, value: .text("delete")))
         let thumbnail = entry.thumbnailPNG
-        let icon: IconSpec? = thumbnail.map { .base64($0.base64EncodedString()) } ?? .symbol("photo")
-        let preview: ItemPreview? = thumbnail.map {
-            .image(base64: $0.base64EncodedString(), width: entry.imageWidth, height: entry.imageHeight)
+        let encoded = thumbnail?.base64EncodedString()
+        let icon: IconSpec? = encoded.map { .base64($0) } ?? .symbol("photo")
+        let preview: ItemPreview? = encoded.map {
+            .image(base64: $0, width: entry.imageWidth, height: entry.imageHeight)
         }
         return PaletteItem(
             id: entry.id,
@@ -259,7 +259,8 @@ public final class ClipboardProvider: PaletteProvider, @unchecked Sendable {
         actions.append(pinAction(entry))
         actions.append(PaletteAction(id: "delete", title: "Delete Entry", kind: .custom, value: .text("delete")))
 
-        let icon: IconSpec? = entry.thumbnailPNG.map { .base64($0.base64EncodedString()) } ?? .symbol("doc")
+        let encoded = entry.thumbnailPNG?.base64EncodedString()
+        let icon: IconSpec? = encoded.map { .base64($0) } ?? .symbol("doc")
         return PaletteItem(
             id: entry.id,
             title: title,

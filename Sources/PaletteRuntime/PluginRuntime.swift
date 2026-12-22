@@ -341,9 +341,9 @@ actor PluginRuntime {
         process.currentDirectoryURL = manifest.directoryURL
 
         var environment = ProcessRunner.sanitizedEnvironment(ProcessInfo.processInfo.environment)
+        environment.removeValue(forKey: "PALETTE_SOCKET")
         environment["PALETTE_PLUGIN_ID"] = manifest.id
         environment["PALETTE_CONFIG_DIR"] = paths.configDir.path
-        environment["PALETTE_SOCKET"] = paths.socketFile.path
         for (name, target) in manifest.env where granted.contains(target) {
             let key = String(target.dropFirst(PluginPermissions.secretPrefix.count))
             if let value = try? await store.secret(pluginID: manifest.id, key: key) {
@@ -531,6 +531,23 @@ actor PluginRuntime {
             }
         }
         return granted
+    }
+
+    private static let shellCustomActionIDs: Set<String> = [
+        "term-open", "cmd-run-panel", "connect-panel", "term-here", "run",
+    ]
+
+    /// Executing actions are only honored when the plugin declared and was
+    /// granted the terminal permission on this version.
+    private static func allowsPluginAction(_ action: PaletteAction, terminalGranted: Bool) -> Bool {
+        switch action.kind {
+        case .run, .openPathWith:
+            return terminalGranted
+        case .custom:
+            return terminalGranted || !shellCustomActionIDs.contains(action.id)
+        default:
+            return true
+        }
     }
 
     private func requirePermission(_ permission: String) async throws {
@@ -1022,10 +1039,12 @@ actor PluginRuntime {
             return
         }
         let result = response.result?.objectValue
+        let executingAllowed = manifest.permissions.contains("terminal") && grantedPermissions.contains("terminal")
         let rows = PluginRowCodec.items(
             from: result?["items"],
             providerID: manifest.id,
-            providerName: manifest.name
+            providerName: manifest.name,
+            allowsAction: { Self.allowsPluginAction($0, terminalGranted: executingAllowed) }
         )
         let partial = result?["partial"]?.boolValue ?? false
         if !rows.isEmpty {
@@ -1051,10 +1070,12 @@ actor PluginRuntime {
             finishSearchError(key: key, error: error)
             return
         }
+        let executingAllowed = manifest.permissions.contains("terminal") && grantedPermissions.contains("terminal")
         let rows = PluginRowCodec.items(
             from: object["items"],
             providerID: manifest.id,
-            providerName: manifest.name
+            providerName: manifest.name,
+            allowsAction: { Self.allowsPluginAction($0, terminalGranted: executingAllowed) }
         )
         let partial = object["partial"]?.boolValue ?? false
         if !rows.isEmpty {
@@ -1186,7 +1207,8 @@ actor PluginRuntime {
         case "prompt":
             let params = try requireParams(request.params)
             guard let rawKind = params["kind"]?.stringValue,
-                  let kind = PromptKind(rawValue: rawKind) else {
+                  let kind = PromptKind(rawValue: rawKind),
+                  kind != .choice else {
                 throw invalidParams("prompt.kind must be text, secure_text or confirm")
             }
             guard let title = params["title"]?.stringValue else {

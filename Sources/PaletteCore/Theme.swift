@@ -325,13 +325,40 @@ public enum ThemeLoader {
         return themes.first { $0.shortDisplayName == value }?.name
     }
 
+    /// A safe `.toml` URL for one theme id. Rejects separators, dot segments
+    /// and control characters before touching disk, then verifies the resolved
+    /// standardized path still lives directly inside `directory`.
+    private static func themeFileURL(named name: String, in directory: URL) -> URL? {
+        guard !name.isEmpty,
+              name != ".",
+              name != "..",
+              !name.contains("/"),
+              !name.contains("\\"),
+              !name.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else {
+            return nil
+        }
+        let root = directory.standardizedFileURL
+        let file = root.appendingPathComponent(name).appendingPathExtension("toml").standardizedFileURL
+        let rootPath = root.path.hasSuffix("/") ? String(root.path.dropLast()) : root.path
+        guard !rootPath.isEmpty,
+              file.path.hasPrefix(rootPath + "/"),
+              file.deletingLastPathComponent().standardizedFileURL.path == rootPath else { return nil }
+        // A symlink inside the theme directory must not point outside it.
+        let resolvedRoot = root.resolvingSymlinksInPath().path
+        let resolvedRootPath = resolvedRoot.hasSuffix("/") ? String(resolvedRoot.dropLast()) : resolvedRoot
+        let resolvedFile = file.resolvingSymlinksInPath().path
+        guard resolvedFile.hasPrefix(resolvedRootPath + "/") else { return nil }
+        return file
+    }
+
     private static func exists(named name: String, themesDirectory: URL, bundledThemesDirectory: URL?) -> Bool {
         if builtinNames.contains(name) { return true }
-        let user = themesDirectory.appendingPathComponent(name).appendingPathExtension("toml")
-        if FileManager.default.fileExists(atPath: user.path) { return true }
-        guard let bundledThemesDirectory else { return false }
-        let bundled = bundledThemesDirectory.appendingPathComponent(name).appendingPathExtension("toml")
-        return FileManager.default.fileExists(atPath: bundled.path)
+        let manager = FileManager.default
+        if let user = themeFileURL(named: name, in: themesDirectory),
+           manager.fileExists(atPath: user.path) { return true }
+        guard let bundledThemesDirectory,
+              let bundled = themeFileURL(named: name, in: bundledThemesDirectory) else { return false }
+        return manager.fileExists(atPath: bundled.path)
     }
 
     // MARK: - Full-parse cache
@@ -354,6 +381,16 @@ public enum ThemeLoader {
     private static var parseCount = 0
     private static var catalogCount = 0
 
+    private struct CatalogCacheKey: Hashable {
+        var themesDirectory: String
+        var bundledThemesDirectory: String?
+        var stamp: String
+    }
+
+    private static var catalogCache: [CatalogCacheKey: [ThemeInfo]] = [:]
+    private static var catalogOrder: [CatalogCacheKey] = []
+    private static let catalogCacheLimit = 8
+
     private static func cacheKey(
         name: String,
         themesDirectory: URL,
@@ -370,20 +407,71 @@ public enum ThemeLoader {
     }
 
     private static func fileStamp(name: String, themesDirectory: URL, bundledThemesDirectory: URL?) -> String {
-        let directoryDate = modificationDate(themesDirectory)?.timeIntervalSince1970 ?? 0
-        let user = themesDirectory.appendingPathComponent(name).appendingPathExtension("toml")
-        if let date = modificationDate(user) {
-            return "user-\(date.timeIntervalSince1970)-\(directoryDate)"
-        }
-        if let bundledThemesDirectory {
-            let directoryDate = modificationDate(bundledThemesDirectory)?.timeIntervalSince1970 ?? 0
-            let bundled = bundledThemesDirectory.appendingPathComponent(name).appendingPathExtension("toml")
-            if let date = modificationDate(bundled) {
-                return "bundled-\(date.timeIntervalSince1970)-\(directoryDate)"
+        var parts: [String] = []
+        var visited = Set<String>()
+        var current: String? = name
+        while let themeName = current {
+            guard visited.insert(themeName).inserted else {
+                parts.append("cycle=\(themeName)")
+                break
+            }
+            let source = sourceStamp(
+                for: themeName,
+                themesDirectory: themesDirectory,
+                bundledThemesDirectory: bundledThemesDirectory
+            )
+            parts.append("\(themeName)=\(source.stamp)")
+            if let parent = source.parent, !parent.isEmpty, parent != themeName {
+                current = parent
+            } else {
+                current = nil
             }
         }
+        let directoryDate = modificationDate(themesDirectory)?.timeIntervalSince1970 ?? 0
+        let bundledDirectoryDate = bundledThemesDirectory.flatMap {
+            modificationDate($0)?.timeIntervalSince1970
+        } ?? 0
+        parts.append("dirs=\(directoryDate):\(bundledDirectoryDate)")
+        return parts.joined(separator: "|")
+    }
+
+    /// The resolved file's stamp and the parent it extends, following the same
+    /// precedence as `resolve`: compiled-in first, then user file, then bundled.
+    private static func sourceStamp(
+        for name: String,
+        themesDirectory: URL,
+        bundledThemesDirectory: URL?
+    ) -> (stamp: String, parent: String?) {
+        if name == "default-dark" || name == "default-light" {
+            return ("builtin", nil)
+        }
+        if let source = builtinSource(name) {
+            return ("builtin", parentName(inSource: source))
+        }
+        if let user = themeFileURL(named: name, in: themesDirectory),
+           let date = modificationDate(user) {
+            let text = try? String(contentsOf: user, encoding: .utf8)
+            return ("user-\(date.timeIntervalSince1970)-\(fileSize(user))", text.flatMap { parentName(inSource: $0) })
+        }
+        if let bundledThemesDirectory,
+           let bundled = themeFileURL(named: name, in: bundledThemesDirectory),
+           let date = modificationDate(bundled) {
+            let text = try? String(contentsOf: bundled, encoding: .utf8)
+            return ("bundled-\(date.timeIntervalSince1970)-\(fileSize(bundled))", text.flatMap { parentName(inSource: $0) })
+        }
         // Built-in sources are compiled into the app and cannot change.
-        return "builtin"
+        return ("missing", nil)
+    }
+
+    private static func parentName(inSource text: String) -> String? {
+        guard let table = try? TOMLTable(string: text),
+              let parent = table.str("extends"),
+              !parent.isEmpty else { return nil }
+        return parent
+    }
+
+    private static func fileSize(_ url: URL) -> Int {
+        ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber)?.intValue ?? 0
     }
 
     private static func modificationDate(_ url: URL) -> Date? {
@@ -421,6 +509,8 @@ public enum ThemeLoader {
         cacheLock.lock()
         loadCache.removeAll()
         loadOrder.removeAll()
+        catalogCache.removeAll()
+        catalogOrder.removeAll()
         parseCount = 0
         catalogCount = 0
         cacheLock.unlock()
@@ -451,13 +541,55 @@ public enum ThemeLoader {
         String(format: "%.2f", value)
     }
 
+    /// Cheap change key for the catalogue: directory mtimes plus each user
+    /// `.toml` file's mtime/size. A header edit changes the file stamp; adding
+    /// or removing a theme changes the directory stamp.
+    private static func catalogStamp(
+        themesDirectory: URL,
+        bundledThemesDirectory: URL?
+    ) -> String {
+        let manager = FileManager.default
+        let user = themesDirectory.standardizedFileURL
+        let directoryDate = modificationDate(user)?.timeIntervalSince1970 ?? 0
+        let names = ((try? manager.contentsOfDirectory(atPath: user.path)) ?? [])
+            .filter { $0.hasSuffix(".toml") }
+            .sorted()
+        let files = names.map { name -> String in
+            let url = user.appendingPathComponent(name)
+            let date = modificationDate(url)?.timeIntervalSince1970 ?? 0
+            return "\(name):\(date):\(fileSize(url))"
+        }.joined(separator: ",")
+        let bundledDate = bundledThemesDirectory
+            .flatMap { modificationDate($0.standardizedFileURL)?.timeIntervalSince1970 } ?? 0
+        return "d=\(directoryDate)|f=\(files)|b=\(bundledDate)"
+    }
+
     public static func catalog(
         themesDirectory: URL,
         bundledThemesDirectory: URL? = ThemeLoader.bundledThemesDirectory
     ) -> [ThemeInfo] {
+        let userDirectory = themesDirectory.standardizedFileURL
+        let bundledDirectory = bundledThemesDirectory?.standardizedFileURL
+        let key = CatalogCacheKey(
+            themesDirectory: userDirectory.path,
+            bundledThemesDirectory: bundledDirectory?.path,
+            stamp: catalogStamp(
+                themesDirectory: userDirectory,
+                bundledThemesDirectory: bundledThemesDirectory
+            )
+        )
         cacheLock.lock()
+        if let cached = catalogCache[key] {
+            if let position = catalogOrder.firstIndex(of: key) {
+                catalogOrder.remove(at: position)
+                catalogOrder.append(key)
+            }
+            cacheLock.unlock()
+            return cached
+        }
         catalogCount += 1
         cacheLock.unlock()
+
         var infos: [ThemeInfo] = []
         var index: [String: Int] = [:]
         // A user file with a bundled theme's name replaces its catalogue entry,
@@ -473,24 +605,40 @@ public enum ThemeLoader {
 
         for name in builtinNames {
             var diagnostics: [Diagnostic] = []
-            let theme = resolve(name: name, themesDirectory: themesDirectory, bundledThemesDirectory: bundledThemesDirectory, fallback: .defaultDark, visited: [], diagnostics: &diagnostics)
+            let theme = resolve(name: name, themesDirectory: userDirectory, bundledThemesDirectory: bundledDirectory, fallback: .defaultDark, visited: [], diagnostics: &diagnostics)
             add(ThemeInfo(name: name, displayName: theme.name, appearance: theme.appearance, isBuiltin: true))
         }
 
-        if let bundledThemesDirectory {
-            for info in bundledCatalog(bundledThemesDirectory) {
+        if let bundledDirectory {
+            for info in bundledCatalog(bundledDirectory) {
                 add(info)
             }
         }
 
-        if let files = try? FileManager.default.contentsOfDirectory(at: themesDirectory, includingPropertiesForKeys: nil) {
+        if let files = try? FileManager.default.contentsOfDirectory(at: userDirectory, includingPropertiesForKeys: nil) {
             for file in files where file.pathExtension == "toml" {
                 let name = file.deletingPathExtension().lastPathComponent
                 guard !builtinNames.contains(name) else { continue }
                 add(themeInfo(at: file, name: name, isBuiltin: false))
             }
         }
-        return infos.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+        let sorted = infos.sorted {
+            $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
+        }
+
+        cacheLock.lock()
+        if catalogCache[key] != nil {
+            catalogCache[key] = sorted
+        } else {
+            if catalogOrder.count >= catalogCacheLimit, let oldest = catalogOrder.first {
+                catalogOrder.removeFirst()
+                catalogCache.removeValue(forKey: oldest)
+            }
+            catalogOrder.append(key)
+            catalogCache[key] = sorted
+        }
+        cacheLock.unlock()
+        return sorted
     }
 
     /// Bundled resources never change while the app runs, so parsing their
@@ -550,15 +698,17 @@ public enum ThemeLoader {
             return parseSource(source, name: name, base: name.contains("latte") ? .defaultLight : .defaultDark, themesDirectory: themesDirectory, bundledThemesDirectory: bundledThemesDirectory, visited: visited, diagnostics: &diagnostics, fallback: fallback)
         }
 
-        let file = themesDirectory.appendingPathComponent(name).appendingPathExtension("toml")
+        guard let file = themeFileURL(named: name, in: themesDirectory) else {
+            diagnostics.append(Diagnostic(.error, "Theme '\(name)' has an invalid name; using fallback.", source: "theme"))
+            return fallback
+        }
         if let text = try? String(contentsOf: file, encoding: .utf8) {
             return parseSource(text, name: name, base: fallback, themesDirectory: themesDirectory, bundledThemesDirectory: bundledThemesDirectory, visited: visited, diagnostics: &diagnostics, fallback: fallback)
         }
-        if let bundledThemesDirectory {
-            let bundled = bundledThemesDirectory.appendingPathComponent(name).appendingPathExtension("toml")
-            if let text = try? String(contentsOf: bundled, encoding: .utf8) {
-                return parseSource(text, name: name, base: .defaultDark, themesDirectory: themesDirectory, bundledThemesDirectory: bundledThemesDirectory, useAppearanceBase: true, visited: visited, diagnostics: &diagnostics, fallback: fallback)
-            }
+        if let bundledThemesDirectory,
+           let bundled = themeFileURL(named: name, in: bundledThemesDirectory),
+           let text = try? String(contentsOf: bundled, encoding: .utf8) {
+            return parseSource(text, name: name, base: .defaultDark, themesDirectory: themesDirectory, bundledThemesDirectory: bundledThemesDirectory, useAppearanceBase: true, visited: visited, diagnostics: &diagnostics, fallback: fallback)
         }
         diagnostics.append(Diagnostic(.warning, "Theme '\(name)' not found; using fallback.", source: "theme"))
         return fallback

@@ -44,6 +44,21 @@ final class HostBridgeProxy: HostBridge, @unchecked Sendable {
         )
     }
 
+    func prompt(
+        kind: PromptKind,
+        title: String,
+        placeholder: String?,
+        options: [String]
+    ) async -> String? {
+        guard let target = current() else { return nil }
+        return await target.prompt(
+            kind: kind,
+            title: title,
+            placeholder: placeholder,
+            options: options
+        )
+    }
+
     func notify(_ message: String) async {
         guard let target = current() else { return }
         await target.notify(message)
@@ -247,7 +262,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The last parse error surfaced by a reload, so a watcher burst says it once.
     private var lastReportedConfigError: String?
     private var themeObserver: NSObjectProtocol?
-    private var watcherTimer: Timer?
+    private var fileWatchers: [FSEventsWatcher] = []
+    private var watcherSetupTask: Task<Void, Never>?
+    private var autoWallpaperGeneration = 0
+    private var updateInFlight = false
     private var maintenanceTimer: Timer?
     private var configChangeTask: DispatchWorkItem?
     private var maintenanceRunning = false
@@ -468,7 +486,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             configURL: paths.cronFile,
             store: store,
             executor: ShellCronExecutor(),
-            notifier: SystemCronNotifier()
+            notifier: SystemCronNotifier(),
+            home: paths.home
         )
 
         themeManager = ThemeManager(paths: paths, selection: configuration.theme, store: store)
@@ -695,7 +714,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         configureClipboard()
         buildStatusItem()
         updates.onAvailabilityChange = { [weak self] in self?.statusPanel?.refreshSoon() }
-        updates.start(automatic: !isScriptMode && configuration.updates.automatic)
+        updates.start(
+            automatic: !isScriptMode && configuration.updates.automatic,
+            configuredChannel: configuration.updates.channel
+        )
         if case .adopted = recordingAdoption {
             statusPanel?.refreshSoon()
             searchController?.setStatus("Recording in progress", duration: nil)
@@ -911,7 +933,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                 } else {
                                     self.recordScriptFailure("plugin_permissions expects allow or reset")
                                 }
-                                self.refreshSettingsWindow()
+                                NotificationCenter.default.post(
+                                    name: .palettePluginPermissionsChanged,
+                                    object: nil
+                                )
                             } catch {
                                 self.recordScriptFailure("plugin_permissions: \(error.localizedDescription)")
                             }
@@ -2091,7 +2116,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // lets it finalise the file before the app disappears.
         captureService.stopRecordingOnQuit()
         pinnedScreenshots.closeAll()
-        watcherTimer?.invalidate()
+        watcherSetupTask?.cancel()
+        watcherSetupTask = nil
+        stopWatchers()
+        autoWallpaperTimer?.invalidate()
+        autoWallpaperTimer = nil
+        themingTimer?.invalidate()
+        themingTimer = nil
+        maintenanceTimer?.invalidate()
+        maintenanceTimer = nil
+        configChangeTask?.cancel()
+        pluginChangeTask?.cancel()
+        hotKeyInstallTask?.cancel()
+        launchMaintenanceTask?.cancel()
+        recordingDevicesTask?.cancel()
+        menuBarFlashTask?.cancel()
+        thumbnailTask?.cancel()
+        if let respreadWorkItem { respreadWorkItem.cancel() }
+        KittyFontCache.shared.stop()
         cronScheduler?.stop()
         clipboardMonitor?.stop()
         stopSocketServer()
@@ -2126,6 +2168,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func handleSystemWake() {
         Task { @MainActor [weak self] in
             await self?.cronScheduler?.tick()
+            self?.autoWallpaperTick()
         }
     }
 
@@ -2472,7 +2515,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             store: store,
             bridge: hostProxy,
             scheduler: cronScheduler,
-            configURL: paths.cronFile
+            configURL: paths.cronFile,
+            home: paths.home,
+            shellCache: CronShellCache.shared
         ))
         providers.append(BookmarkProvider())
         providers.append(AtlasProvider(bridge: hostProxy))
@@ -2788,7 +2833,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func launchBindingTarget(_ target: String) {
         if let url = URL(string: target), let scheme = url.scheme, !scheme.isEmpty {
-            NSWorkspace.shared.open(url)
+            if !launcher.openURL(target) {
+                reportBindingFailure("Binding URL could not be opened: \(target)")
+            }
             return
         }
         if target.contains("/") {
@@ -3297,7 +3344,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let raw = recognition.firstLink,
                       ImageTextRecognition.isOpenable(raw),
                       let link = URL(string: raw) else { return "No link found" }
-                NSWorkspace.shared.open(link)
+                guard launcher.openURL(link.absoluteString) else {
+                    return "Could not open \(link.host ?? raw)"
+                }
                 return "Opening \(link.host ?? raw)"
             }
             let text = recognition.text
@@ -3401,8 +3450,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 captureFeedback("No link found")
                 return
             }
-            NSWorkspace.shared.open(url)
-            captureFeedback("Opened \(url.host ?? raw)")
+            if launcher.openURL(url.absoluteString) {
+                captureFeedback("Opened \(url.host ?? raw)")
+            } else {
+                captureFeedback("Could not open \(url.host ?? raw)")
+            }
         }
     }
 
@@ -4371,7 +4423,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 : keepAwakeStatus.remainingLabel,
             keepAwakeClamshell: keepAwakeStatus.clamshell,
             keepAwakeClamshellRequiresPower: keepAwakeStatus.clamshellRequiresPower,
-            updateVersion: updates.available?.version
+            updateVersion: updates.available?.version,
+            updateIsChannelSwitch: updates.available?.isChannelSwitch ?? false,
+            updateTargetChannel: updates.available?.channel
         )
     }
 
@@ -4443,7 +4497,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             throw error
         }
-        lastConfigModification = modificationDate(paths.configFile)
+        lastConfigModification = Self.modificationDate(paths.configFile)
     }
 
     private func scheduleDatabaseMaintenance() {
@@ -4870,14 +4924,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pendingManualResets += 1
         Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.pendingManualResets -= 1 }
-            guard let store = self.store else { return }
+            guard let store = self.store else {
+                self.pendingManualResets -= 1
+                return
+            }
             do {
                 try await store.saveWallpaperRotation(state)
             } catch {
                 let message = "Could not save the auto wallpaper rotation: \(error.localizedDescription)"
                 Log.shared.warn(message, source: "theming")
                 self.searchController?.setStatus(message, duration: 6)
+            }
+            self.pendingManualResets -= 1
+            if self.pendingManualResets == 0 {
+                self.configureAutoWallpaper()
             }
         }
     }
@@ -4975,30 +5035,81 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Auto wallpaper
 
-    /// A one-second check only while auto wallpaper is on. The state's
-    /// next_due timestamp lives in SQLite, so a restart resumes the interval.
+    /// Schedules one timer for the persisted `next_due` instead of waking every
+    /// second. A config change or a manual pick restarts this schedule.
     private func configureAutoWallpaper() {
         autoWallpaperTimer?.invalidate()
         autoWallpaperTimer = nil
+        autoWallpaperGeneration += 1
+        let generation = autoWallpaperGeneration
         guard configuration.theming.autoWallpaper else { return }
-        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.autoWallpaperTick()
+        Task { @MainActor [weak self] in
+            await self?.scheduleNextAutoWallpaper(generation: generation)
+        }
+    }
+
+    private func scheduleNextAutoWallpaper(generation: Int, now: Date = Date()) async {
+        guard generation == autoWallpaperGeneration,
+              configuration.theming.autoWallpaper else { return }
+        autoWallpaperTimer?.invalidate()
+        autoWallpaperTimer = nil
+        let config = configuration.theming
+        var delay: TimeInterval = 0
+        if pendingManualResets > 0 {
+            delay = 0.5
+        } else if let store = self.store,
+                  let directoryURL = WallpaperLibrary.directory(path: config.wallpaperDirectory)?
+                      .standardizedFileURL {
+            do {
+                if let stored = try await store.wallpaperRotation(directory: directoryURL.path),
+                   stored.mode == config.autoWallpaperOrder {
+                    delay = max(0, stored.nextDue.timeIntervalSince(now))
+                }
+            } catch {
+                // Retry soon rather than waiting a whole interval on a failed read.
+                delay = 30
             }
+        }
+        guard generation == autoWallpaperGeneration,
+              configuration.theming.autoWallpaper else { return }
+        let timer = Timer(timeInterval: max(0.05, delay), repeats: false) { [weak self] _ in
+            Task { @MainActor in self?.autoWallpaperTick() }
         }
         RunLoop.main.add(timer, forMode: .common)
         autoWallpaperTimer = timer
-        autoWallpaperTick()
     }
 
     private func autoWallpaperTick() {
-        guard configuration.theming.autoWallpaper, !autoWallpaperTickInFlight else { return }
+        guard configuration.theming.autoWallpaper else { return }
+        if autoWallpaperTickInFlight {
+            // A config reload may schedule a fresh one-shot timer while the
+            // previous run is still finishing; check again shortly.
+            let generation = autoWallpaperGeneration
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(250))
+                guard let self, generation == self.autoWallpaperGeneration else { return }
+                self.autoWallpaperTick()
+            }
+            return
+        }
         autoWallpaperTickInFlight = true
+        let generation = autoWallpaperGeneration
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.autoWallpaperTickInFlight = false }
             await self.runAutoWallpaperTick(now: Date())
+            if generation == self.autoWallpaperGeneration {
+                await self.scheduleNextAutoWallpaper(generation: generation)
+            }
         }
+    }
+
+    private func wallpaperFileNames(in directoryURL: URL) async -> [String] {
+        await Task.detached(priority: .utility) {
+            WallpaperLibrary.files(in: directoryURL)
+                .filter { !$0.isVideo }
+                .map(\.name)
+        }.value
     }
 
     private func runAutoWallpaperTick(now: Date) async {
@@ -5006,21 +5117,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let config = configuration.theming
         guard config.autoWallpaper,
               let directoryURL = WallpaperLibrary.directory(path: config.wallpaperDirectory)?
-                  .standardizedFileURL else { return }
+                  .standardizedFileURL,
+              let store = self.store else { return }
         let directory = directoryURL.path
-        let folder = WallpaperLibrary.files(in: directoryURL)
-            .filter { !$0.isVideo }
-            .map(\.name)
         let mode = config.autoWallpaperOrder
         let interval = config.autoWallpaperInterval
         do {
             let stored = try await store.wallpaperRotation(directory: directory)
             guard pendingManualResets == 0 else { return }
             let state: AutoWallpaperState
+            var folder: [String] = []
             if let stored {
-                guard stored.mode == mode else {
+                if stored.mode != mode {
                     // Changing the order resets the cycle rather than applying
                     // a new order to a half-finished one.
+                    folder = await wallpaperFileNames(in: directoryURL)
                     let fresh = AutoWallpaperPlanner.freshState(
                         directory: directory,
                         folder: folder,
@@ -5033,12 +5144,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     try await store.saveWallpaperRotation(fresh)
                     return
                 }
+                let desktopURL = themingEngine.wallpaperURLs.first
+                let desktopPath = desktopURL?.standardizedFileURL.path
+                let directoryPath = directoryURL.standardizedFileURL.path
+                let externalLikely: Bool = {
+                    guard let desktop = desktopURL?.standardizedFileURL else { return false }
+                    if desktop.deletingLastPathComponent().standardizedFileURL.path == directoryPath {
+                        return desktop.lastPathComponent != stored.currentFile
+                    }
+                    let intendedPath = intendedWallpaper?.standardizedFileURL.path
+                    return stored.currentFile != nil || intendedPath != desktopPath
+                }()
+                let due = AutoWallpaperPlanner.isDue(stored, now: now)
+                // The folder is not listed on the common not-due tick.
+                guard due || externalLikely else { return }
+                folder = await wallpaperFileNames(in: directoryURL)
                 let reconciled = AutoWallpaperPlanner.reconciled(state: stored, folder: folder)
                 if reconciled != stored {
                     try await store.saveWallpaperRotation(reconciled)
                 }
                 state = reconciled
             } else {
+                folder = await wallpaperFileNames(in: directoryURL)
                 let fresh = AutoWallpaperPlanner.freshState(
                     directory: directory,
                     folder: folder,
@@ -5170,52 +5297,111 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func configureWatchers() {
-        lastConfigModification = modificationDate(paths.configFile)
-        lastCronModification = modificationDate(paths.cronFile)
-        lastThemesSignature = themesSignature()
-        lastProvidersSignature = providersSignature()
-        lastPluginsSignature = pluginsSignature()
-        watcherTimer?.invalidate()
-        let timer = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.checkForFileChanges()
-            }
+        stopWatchers()
+        watcherSetupTask?.cancel()
+        let configURL = paths.configFile
+        let cronURL = paths.cronFile
+        let themesURL = paths.themesDir
+        let providersURL = paths.providersDir
+        let pluginsURL = paths.pluginsDir
+        watcherSetupTask = Task { @MainActor [weak self] in
+            let baseline = await Task.detached(priority: .utility) {
+                (
+                    Self.modificationDate(configURL),
+                    Self.modificationDate(cronURL),
+                    Self.themesSignature(at: themesURL),
+                    Self.providersSignature(at: providersURL),
+                    Self.pluginsSignature(at: pluginsURL)
+                )
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            self.lastConfigModification = baseline.0
+            self.lastCronModification = baseline.1
+            self.lastThemesSignature = baseline.2
+            self.lastProvidersSignature = baseline.3
+            self.lastPluginsSignature = baseline.4
+            self.startWatchers()
         }
-        RunLoop.main.add(timer, forMode: .common)
-        watcherTimer = timer
     }
 
-    private func checkForFileChanges() {
-        guard !reloadInFlight else { return }
-        let configDate = modificationDate(paths.configFile)
-        if configDate != lastConfigModification {
-            lastConfigModification = configDate
-            scheduleConfigReload()
-            return
+    private func startWatchers() {
+        stopWatchers()
+        fileWatchers = [
+            FSEventsWatcher(paths: [paths.configDir.path], latency: 0.3) { [weak self] in
+                Task { @MainActor [weak self] in self?.handleConfigWatch() }
+            },
+            FSEventsWatcher(paths: [paths.themesDir.path], latency: 0.3) { [weak self] in
+                Task { @MainActor [weak self] in self?.handleThemesWatch() }
+            },
+            FSEventsWatcher(paths: [paths.providersDir.path], latency: 0.3) { [weak self] in
+                Task { @MainActor [weak self] in self?.handleProvidersWatch() }
+            },
+            FSEventsWatcher(paths: [paths.pluginsDir.path], latency: 0.3) { [weak self] in
+                Task { @MainActor [weak self] in self?.handlePluginsWatch() }
+            },
+        ]
+    }
+
+    private func stopWatchers() {
+        for watcher in fileWatchers {
+            watcher.stop()
         }
-        let cronDate = modificationDate(paths.cronFile)
-        if cronDate != lastCronModification {
-            lastCronModification = cronDate
-            Task { @MainActor [weak self] in
-                await self?.cronScheduler?.reload()
+        fileWatchers.removeAll()
+    }
+
+    private func handleConfigWatch() {
+        let configURL = paths.configFile
+        let cronURL = paths.cronFile
+        Task { @MainActor [weak self] in
+            let stamps = await Task.detached(priority: .utility) {
+                (Self.modificationDate(configURL), Self.modificationDate(cronURL))
+            }.value
+            guard let self else { return }
+            if stamps.0 != self.lastConfigModification {
+                self.lastConfigModification = stamps.0
+                self.scheduleConfigReload()
+                return
+            }
+            if stamps.1 != self.lastCronModification {
+                self.lastCronModification = stamps.1
+                Task { @MainActor [weak self] in await self?.cronScheduler?.reload() }
             }
         }
-        let signature = themesSignature()
-        if signature != lastThemesSignature {
-            lastThemesSignature = signature
-            scheduleConfigReload()
-            return
+    }
+
+    private func handleThemesWatch() {
+        let directory = paths.themesDir
+        Task { @MainActor [weak self] in
+            let signature = await Task.detached(priority: .utility) {
+                Self.themesSignature(at: directory)
+            }.value
+            guard let self, signature != self.lastThemesSignature else { return }
+            self.lastThemesSignature = signature
+            self.scheduleConfigReload()
         }
-        let providers = providersSignature()
-        if providers != lastProvidersSignature {
-            lastProvidersSignature = providers
-            scheduleConfigReload()
-            return
+    }
+
+    private func handleProvidersWatch() {
+        let directory = paths.providersDir
+        Task { @MainActor [weak self] in
+            let signature = await Task.detached(priority: .utility) {
+                Self.providersSignature(at: directory)
+            }.value
+            guard let self, signature != self.lastProvidersSignature else { return }
+            self.lastProvidersSignature = signature
+            self.scheduleConfigReload()
         }
-        let plugins = pluginsSignature()
-        if plugins != lastPluginsSignature {
-            lastPluginsSignature = plugins
-            schedulePluginRefresh()
+    }
+
+    private func handlePluginsWatch() {
+        let directory = paths.pluginsDir
+        Task { @MainActor [weak self] in
+            let signature = await Task.detached(priority: .utility) {
+                Self.pluginsSignature(at: directory)
+            }.value
+            guard let self, signature != self.lastPluginsSignature else { return }
+            self.lastPluginsSignature = signature
+            self.schedulePluginRefresh()
         }
     }
 
@@ -5223,6 +5409,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// plugin directories. Unchanged plugins keep their running process.
     private func schedulePluginRefresh() {
         pluginChangeTask?.cancel()
+        let directory = paths.pluginsDir
         let work = DispatchWorkItem { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
@@ -5230,11 +5417,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let result = await pluginHost.refreshManifests()
                 self.pluginDiagnostics = pluginHost.diagnostics
                 self.allPluginInfos = pluginHost.pluginInfos()
-                self.lastPluginsSignature = self.pluginsSignature()
+                self.lastPluginsSignature = await Task.detached(priority: .utility) {
+                    Self.pluginsSignature(at: directory)
+                }.value
                 if result.providersChanged {
                     self.reload(quiet: true)
-                } else {
-                    self.refreshSettingsWindow()
                 }
             }
         }
@@ -5242,11 +5429,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
     }
 
-    private func pluginsSignature() -> Date? {
+    private nonisolated static func pluginsSignature(at directory: URL) -> Date? {
         var dates: [Date] = []
-        if let date = modificationDate(paths.pluginsDir) { dates.append(date) }
+        if let date = modificationDate(directory) { dates.append(date) }
         guard let enumerator = FileManager.default.enumerator(
-            at: paths.pluginsDir,
+            at: directory,
             includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey],
             options: [.skipsHiddenFiles]
         ) else { return dates.max() }
@@ -5268,13 +5455,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
     }
 
-    private func modificationDate(_ url: URL) -> Date? {
+    private nonisolated static func modificationDate(_ url: URL) -> Date? {
         (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
     }
 
-    private func themesSignature() -> Date? {
+    private nonisolated static func themesSignature(at directory: URL) -> Date? {
         guard let files = try? FileManager.default.contentsOfDirectory(
-            at: paths.themesDir,
+            at: directory,
             includingPropertiesForKeys: [.contentModificationDateKey]
         ) else { return nil }
         return files.compactMap { file in
@@ -5282,11 +5469,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }.max()
     }
 
-    private func providersSignature() -> Date? {
+    private nonisolated static func providersSignature(at directory: URL) -> Date? {
         var dates: [Date] = []
-        if let date = modificationDate(paths.providersDir) { dates.append(date) }
+        if let date = modificationDate(directory) { dates.append(date) }
         guard let enumerator = FileManager.default.enumerator(
-            at: paths.providersDir,
+            at: directory,
             includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey],
             options: [.skipsHiddenFiles]
         ) else { return dates.max() }
@@ -5314,6 +5501,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let result = ConfigLoader.load(paths: paths)
         configuration = result.config
+        updates.setAutomatic(isScriptMode ? false : configuration.updates.automatic)
+        updates.setChannel(configuration.updates.channel)
         startupDiagnostics = result.diagnostics
         startupDiagnostics.append(contentsOf: CronConfigLoader.load(from: paths.cronFile).diagnostics)
         configErrorMessage = result.parseError
@@ -5407,25 +5596,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openReadmeFromMenu() {
         guard let url = URL(string: "https://github.com/Myleshen/palette/blob/main/README.md") else { return }
-        NSWorkspace.shared.open(url)
+        if !launcher.openURL(url.absoluteString) {
+            searchController.setStatus("Could not open the README.", duration: 5)
+        }
     }
 
     @objc private func copyUpdateCommandFromMenu() {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(updates.copyUpdateCommand, forType: .string)
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        guard pasteboard.setString(updates.copyUpdateCommand, forType: .string) else {
+            searchController.setStatus("Could not copy the update command.", duration: 4)
+            return
+        }
+        ClipboardMonitor.notePaletteWrite(pasteboard.changeCount)
         searchController.setStatus("Update command copied", duration: 2)
     }
 
-    /// Homebrew does the install; the embedded terminal is where it runs.
+    /// Homebrew does the install in a detached background script, outside the
+    /// app and its embedded terminal: the cask removes Palette (and would kill
+    /// any PTY child) before the replacement install finishes.
     private func updatePalette() {
         guard let release = updates.available else { return }
-        searchController.openTerminalPanel(command: updates.updateCommand)
-        searchController.setStatus("Updating Palette to \(release.version)…", duration: 10)
+        guard !updateInFlight else {
+            searchController.setStatus("An update is already running in the background…", duration: 5)
+            return
+        }
+        let previousPin = configuration.updates.channel
+        if UpdateChannelPin.apply(
+            configured: &configuration.updates.channel,
+            isChannelSwitch: release.isChannelSwitch,
+            target: release.channel
+        ) {
+            do {
+                try writeConfig(configuration)
+            } catch {
+                configuration.updates.channel = previousPin
+                let message = "Could not save the release channel: \(error.localizedDescription)"
+                Log.shared.warn(message, source: "updates")
+                searchController.setStatus(message, duration: 8)
+                return
+            }
+        }
+        do {
+            let log = try UpdateRunner.launch(
+                command: updates.updateCommand,
+                stateDir: paths.stateDir
+            )
+            updateInFlight = true
+            let action = release.isChannelSwitch
+                ? "Switching to \(release.channel.title) \(release.version)"
+                : "Updating Palette to \(release.version)"
+            searchController.setStatus(
+                "\(action) in the background… Log: \(UpdateRunner.displayPath(log))",
+                duration: 10
+            )
+        } catch {
+            let message = "Could not start the update: \(error.localizedDescription)"
+            Log.shared.error(message, source: "updates")
+            searchController.setStatus(message, duration: 8)
+        }
     }
 
     private func openReleaseNotes() {
         guard let release = updates.available else { return }
-        NSWorkspace.shared.open(release.url)
+        if !launcher.openURL(release.url.absoluteString) {
+            searchController.setStatus(
+                "Could not open the release notes for \(release.version).",
+                duration: 5
+            )
+        }
     }
 
     @objc private func openAskSettingsFromWindow() {
@@ -5562,7 +5801,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.applySettings(updated)
             },
             onOpen: { [weak self] url in
-                self?.launcher.openPath(url.path)
+                guard let self else { return }
+                if url.isFileURL {
+                    self.launcher.openPath(url.path)
+                } else {
+                    _ = self.launcher.openURL(url.absoluteString)
+                }
             },
             onThemeCards: { [weak self] in
                 self?.showThemeGallery()
@@ -5584,12 +5828,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onCronChanged: { [weak self] in
                 guard let self else { return }
-                self.lastCronModification = self.modificationDate(self.paths.cronFile)
+                self.lastCronModification = Self.modificationDate(self.paths.cronFile)
                 Task { @MainActor in await self.cronScheduler?.reload() }
             },
             onLoadCronRun: { [weak self] scriptID in
                 guard let store = self?.store else { return nil }
                 return try? await store.latestCronRun(scriptID: scriptID)
+            },
+            onUpdatePalette: { [weak self] in
+                self?.updatePalette()
+            },
+            onRefreshPlugins: { [weak self] in
+                guard let self, let pluginHost = self.pluginHost else {
+                    let infos = self?.allPluginInfos ?? []
+                    let diagnostics = (self?.pluginDiagnostics ?? []).map { "\($0.level.rawValue): \($0.message)" }
+                    return (infos, diagnostics)
+                }
+                let infos = pluginHost.pluginInfos()
+                let diagnostics = pluginHost.diagnostics
+                self.allPluginInfos = infos
+                self.pluginDiagnostics = diagnostics
+                return (infos, diagnostics.map { "\($0.level.rawValue): \($0.message)" })
+            },
+            onFetchPluginDecisions: { [weak self] pluginID, version in
+                guard let self, let store = self.pluginStore else { return [:] }
+                return (try? await store.decisions(pluginID: pluginID, version: version)) ?? [:]
             },
             onPluginPermissions: { [weak self] pluginID, version, permissions, allow in
                 guard let store = self?.pluginStore else { return "The plugin database is not open." }
@@ -5646,6 +5909,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return refusal
         }
         let updatesAutomaticChanged = configuration.updates.automatic != updated.updates.automatic
+        let updatesChannelChanged = configuration.updates.channel != updated.updates.channel
         do {
             try writeConfig(updated)
         } catch {
@@ -5653,7 +5917,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         reload(quiet: true, refreshSettings: false)
         if updatesAutomaticChanged {
-            updates.setAutomatic(updated.updates.automatic)
+            updates.setAutomatic(isScriptMode ? false : updated.updates.automatic)
+        }
+        if updatesChannelChanged {
+            updates.setChannel(updated.updates.channel)
         }
         updateSettingsWindowChrome()
         return nil

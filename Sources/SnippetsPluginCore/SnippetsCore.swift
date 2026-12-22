@@ -35,9 +35,46 @@ public struct SnippetsCore: Sendable {
     public static let hostHandledCustomActions: Set<String> = ["snippet-scratch"]
 
     public let fileURL: URL
+    private let cache = Cache()
+
+    private final class Cache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var key: String?
+        private var snippets: [SnippetsCore.Snippet]?
+
+        func value(for key: String) -> [SnippetsCore.Snippet]? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard self.key == key else { return nil }
+            return snippets
+        }
+
+        func store(_ snippets: [SnippetsCore.Snippet], for key: String) {
+            lock.lock()
+            self.key = key
+            self.snippets = snippets
+            lock.unlock()
+        }
+
+        func clear() {
+            lock.lock()
+            key = nil
+            snippets = nil
+            lock.unlock()
+        }
+    }
 
     public init(fileURL: URL) {
         self.fileURL = fileURL
+    }
+
+    private static func fileKey(_ url: URL) -> String {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else {
+            return "missing"
+        }
+        let mtime = (attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let size = (attributes[.size] as? NSNumber)?.intValue ?? 0
+        return "\(mtime)|\(size)"
     }
 
     // MARK: - Search and rows
@@ -258,7 +295,12 @@ public struct SnippetsCore: Sendable {
     }
 
     public func loadOrThrow() throws -> [Snippet] {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return [] }
+        let key = Self.fileKey(fileURL)
+        if let cached = cache.value(for: key) { return cached }
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            cache.store([], for: key)
+            return []
+        }
         let text: String
         do {
             text = try String(contentsOf: fileURL, encoding: .utf8)
@@ -271,7 +313,9 @@ public struct SnippetsCore: Sendable {
         } catch {
             throw JSONRPCError(code: .internalError, message: "snippets.toml is not valid TOML: \(error.localizedDescription)")
         }
-        return Self.snippets(from: table)
+        let snippets = Self.snippets(from: table)
+        cache.store(snippets, for: key)
+        return snippets
     }
 
     private static func snippets(from table: TOMLTable) -> [Snippet] {
@@ -317,6 +361,7 @@ public struct SnippetsCore: Sendable {
         } catch {
             throw JSONRPCError(code: .internalError, message: "Could not write \(fileURL.path): \(error.localizedDescription)")
         }
+        cache.clear()
     }
 
     private static func normalizeID(_ id: String) -> String {

@@ -147,6 +147,7 @@ final class AskWindowState: ObservableObject {
     func newChat() {
         cancel()
         turns.removeAll()
+        AskImageCache.shared.clear()
         chatID = nil
         Task { await service.setLastChat(id: nil) }
         loadingChat = false
@@ -171,6 +172,7 @@ final class AskWindowState: ObservableObject {
 
     func openChat(_ chat: AskChat) {
         cancel()
+        AskImageCache.shared.clear()
         chatID = chat.id
         Task { await service.setLastChat(id: chat.id) }
         let targetID = chat.id
@@ -247,6 +249,7 @@ final class AskWindowState: ObservableObject {
             try? await service.deleteChat(id: chat.id)
             if chatID == chat.id {
                 cancel()
+                AskImageCache.shared.clear()
                 chatID = nil
                 turns.removeAll()
                 loadingChat = false
@@ -894,7 +897,9 @@ struct AskWindowView: View {
                 .foregroundStyle(theme.color(theme.palette.fgMuted))
             ForEach(Array(sources.enumerated()), id: \.offset) { index, source in
                 Button {
-                    NSWorkspace.shared.open(source.url)
+                    Task { @MainActor in
+                        _ = LauncherService().openURL(source.url.absoluteString)
+                    }
                 } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
                         Text("[\(index + 1)]")

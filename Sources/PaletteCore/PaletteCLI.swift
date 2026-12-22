@@ -18,10 +18,26 @@ public enum PaletteCLICommand: Equatable, Sendable {
     case pluginsEnable(id: String)
     case pluginsDisable(id: String)
     case pluginsInstall(spec: String, ref: String?, force: Bool)
+    case skillsList
+    case skillsPath
+    case skillsInstall(names: [String], directory: String?, force: Bool)
     case search(query: String, json: Bool, limit: Int?, trigger: String?)
     case action(item: String, action: String?)
     case watch(query: String)
     case mcp
+}
+
+/// One bundled agent skill found under `Resources/Skills/<directory>/SKILL.md`.
+public struct PaletteCLISkill: Equatable, Sendable {
+    public var name: String
+    public var description: String
+    public var directory: URL
+
+    public init(name: String, description: String, directory: URL) {
+        self.name = name
+        self.description = description
+        self.directory = directory
+    }
 }
 
 public enum PaletteCLIPathResolution: Equatable, Sendable {
@@ -43,6 +59,16 @@ private final class LockedBox<Value>: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return value
+    }
+}
+
+/// Carries a caller-supplied callback into a `Task` without requiring the
+/// public CLI entry point to change its closure signature.
+private final class SendableCallback<Value>: @unchecked Sendable {
+    let call: Value
+
+    init(_ call: Value) {
+        self.call = call
     }
 }
 
@@ -83,6 +109,9 @@ public enum PaletteCLI {
       palette plugins enable <id>
       palette plugins disable <id>
       palette plugins install git+<url> [--ref <branch|tag>] [--force]
+      palette skills list
+      palette skills path
+      palette skills install <name>... [--dir <target-dir>] [--force]
       palette mcp
 
     Commands:
@@ -90,6 +119,7 @@ public enum PaletteCLI {
       action     Run an action on an item id or a JSON row object
       watch      Stream search updates as JSON lines until the final update or Ctrl-C
       plugins    List, enable, disable, validate or install plugins from git
+      skills     List, locate or install bundled Palette skills (no running app needed)
       mcp        Run the MCP server on stdio against the running Palette app
     """
 
@@ -108,6 +138,7 @@ public enum PaletteCLI {
         case "action": return try parseAction(rest)
         case "watch": return try parseWatch(rest)
         case "plugins": return try parsePlugins(rest)
+        case "skills": return try parseSkills(rest)
         case "mcp": return try parseMCP(rest)
         default: throw PaletteCLIUsageError("Unknown command: \(first)")
         }
@@ -398,6 +429,376 @@ public enum PaletteCLI {
         return .mcp
     }
 
+    private static func parseSkills(_ arguments: [String]) throws -> PaletteCLICommand {
+        guard let subcommand = arguments.first else {
+            throw PaletteCLIUsageError("Missing skills subcommand")
+        }
+        if subcommand == "--help" || subcommand == "-h" {
+            return .help
+        }
+        let rest = Array(arguments.dropFirst())
+        if rest.contains(where: { $0 == "--help" || $0 == "-h" }) {
+            return .help
+        }
+        switch subcommand {
+        case "list":
+            guard rest.isEmpty else {
+                throw PaletteCLIUsageError("Too many arguments")
+            }
+            return .skillsList
+        case "path":
+            guard rest.isEmpty else {
+                throw PaletteCLIUsageError("Too many arguments")
+            }
+            return .skillsPath
+        case "install":
+            var names: [String] = []
+            var directory: String?
+            var force = false
+            var literal = false
+            var index = 0
+            while index < rest.count {
+                let argument = rest[index]
+                if literal {
+                    names.append(try validateSkillName(argument))
+                    index += 1
+                    continue
+                }
+                if argument == "--" {
+                    literal = true
+                    index += 1
+                    continue
+                }
+                if argument == "--force" {
+                    force = true
+                    index += 1
+                    continue
+                }
+                if argument == "--dir" || argument.hasPrefix("--dir=") {
+                    let value: String
+                    if argument == "--dir" {
+                        index += 1
+                        guard index < rest.count else {
+                            throw PaletteCLIUsageError("Missing value for --dir")
+                        }
+                        value = rest[index]
+                    } else {
+                        value = String(argument.dropFirst("--dir=".count))
+                    }
+                    guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        throw PaletteCLIUsageError("Missing value for --dir")
+                    }
+                    directory = value
+                    index += 1
+                    continue
+                }
+                if argument.hasPrefix("-") && argument != "-" {
+                    throw PaletteCLIUsageError("Unknown option: \(argument)")
+                }
+                names.append(try validateSkillName(argument))
+                index += 1
+            }
+            guard !names.isEmpty else {
+                throw PaletteCLIUsageError("Missing skill name")
+            }
+            return .skillsInstall(names: names, directory: directory, force: force)
+        default:
+            throw PaletteCLIUsageError("Unknown command: skills \(subcommand)")
+        }
+    }
+
+    /// A skill name is one safe path component (`palette`, `palette-plugin`).
+    private static func validateSkillName(_ raw: String) throws -> String {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        func isAllowed(_ scalar: Unicode.Scalar) -> Bool {
+            let v = scalar.value
+            return (v >= 48 && v <= 57)
+                || (v >= 65 && v <= 90)
+                || (v >= 97 && v <= 122)
+                || scalar == "-" || scalar == "_" || scalar == "."
+        }
+        guard !value.isEmpty,
+              value == raw,
+              let first = value.unicodeScalars.first,
+              ((first.value >= 48 && first.value <= 57)
+                || (first.value >= 65 && first.value <= 90)
+                || (first.value >= 97 && first.value <= 122)),
+              value.unicodeScalars.allSatisfy(isAllowed) else {
+            throw PaletteCLIUsageError("Invalid skill name: \(raw)")
+        }
+        return value
+    }
+
+    // MARK: Bundled skills (local, no app required)
+
+    /// Finds the bundled `Resources/Skills` directory for the app helper,
+    /// bundle, current working directory, or repository resources.
+    public static func resolveSkillsDirectory(
+        executablePath: String? = CommandLine.arguments.first,
+        bundleResourceURL: URL? = Bundle.main.resourceURL,
+        currentDirectory: URL = URL(
+            fileURLWithPath: FileManager.default.currentDirectoryPath,
+            isDirectory: true
+        ),
+        paths: PalettePaths? = nil
+    ) -> URL? {
+        let manager = FileManager.default
+        var candidates: [URL] = []
+        if let executablePath, !executablePath.isEmpty {
+            let executable: URL
+            if executablePath.hasPrefix("/") {
+                executable = URL(fileURLWithPath: executablePath)
+            } else {
+                executable = URL(fileURLWithPath: executablePath, relativeTo: currentDirectory)
+            }
+            let helperDirectory = executable.standardizedFileURL
+                .resolvingSymlinksInPath()
+                .deletingLastPathComponent()
+            candidates.append(helperDirectory.appendingPathComponent("../Resources/Skills", isDirectory: true))
+        }
+        if let bundleResourceURL {
+            candidates.append(bundleResourceURL.appendingPathComponent("Skills", isDirectory: true))
+        }
+        candidates.append(currentDirectory.appendingPathComponent("Resources/Skills", isDirectory: true))
+        let resolvedPaths = paths ?? PalettePaths.resolve()
+        if let resources = resolvedPaths.bundledResources() {
+            candidates.append(resources.appendingPathComponent("Skills", isDirectory: true))
+        }
+        for candidate in candidates {
+            let standardized = candidate.standardizedFileURL
+            var isDirectory: ObjCBool = false
+            if manager.fileExists(atPath: standardized.path, isDirectory: &isDirectory),
+               isDirectory.boolValue {
+                return standardized
+            }
+        }
+        return nil
+    }
+
+    /// Bundled skills are directories with a `SKILL.md`; name and description
+    /// come from its YAML front matter when present.
+    public static func bundledSkills(in directory: URL) -> [PaletteCLISkill] {
+        let manager = FileManager.default
+        let entries = (try? manager.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        )) ?? []
+        var skills: [PaletteCLISkill] = []
+        for entry in entries {
+            var isDirectory: ObjCBool = false
+            guard manager.fileExists(atPath: entry.path, isDirectory: &isDirectory),
+                  isDirectory.boolValue else { continue }
+            let manifest = entry.appendingPathComponent("SKILL.md")
+            guard manager.fileExists(atPath: manifest.path) else { continue }
+            let text = (try? String(contentsOf: manifest, encoding: .utf8)) ?? ""
+            let metadata = parseSkillFrontMatter(text)
+            let directoryName = entry.lastPathComponent
+            let parsedName = metadata.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let name = parsedName.isEmpty ? directoryName : parsedName
+            let description = collapseSkillWhitespace(metadata.description ?? "")
+            skills.append(PaletteCLISkill(
+                name: name,
+                description: description,
+                directory: entry.standardizedFileURL
+            ))
+        }
+        return skills.sorted {
+            let order = $0.name.localizedCaseInsensitiveCompare($1.name)
+            return order == .orderedSame ? $0.name < $1.name : order == .orderedAscending
+        }
+    }
+
+    static func parseSkillFrontMatter(_ text: String) -> (name: String?, description: String?) {
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let lines = normalized.components(separatedBy: "\n")
+        guard let first = lines.first?
+            .replacingOccurrences(of: "\u{FEFF}", with: "")
+            .trimmingCharacters(in: .whitespaces),
+              first == "---" else { return (nil, nil) }
+        var name: String?
+        var description: String?
+        var index = 1
+        while index < lines.count {
+            let rawLine = lines[index]
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed == "---" || trimmed == "..." { break }
+            if rawLine.hasPrefix(" ") || rawLine.hasPrefix("\t") {
+                index += 1
+                continue
+            }
+            guard let colon = trimmed.firstIndex(of: ":") else {
+                index += 1
+                continue
+            }
+            let key = trimmed[..<colon].trimmingCharacters(in: .whitespaces)
+            guard key == "name" || key == "description" else {
+                index += 1
+                continue
+            }
+            var value = trimmed[trimmed.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            let startsBlock = value.isEmpty || value.hasPrefix("|") || value.hasPrefix(">")
+            index += 1
+            if startsBlock {
+                var collected: [String] = []
+                while index < lines.count {
+                    let next = lines[index]
+                    guard next.hasPrefix(" ") || next.hasPrefix("\t") else { break }
+                    let piece = next.trimmingCharacters(in: .whitespaces)
+                    if !piece.isEmpty { collected.append(piece) }
+                    index += 1
+                }
+                value = collected.joined(separator: " ")
+            } else {
+                value = unquoteSkillScalar(value)
+            }
+            if key == "name" {
+                if name == nil || name?.isEmpty == true { name = value }
+            } else if description == nil {
+                description = value
+            }
+        }
+        return (name, description)
+    }
+
+    private static func unquoteSkillScalar(_ raw: String) -> String {
+        guard raw.count >= 2 else { return raw }
+        if (raw.hasPrefix("\"") && raw.hasSuffix("\"")) || (raw.hasPrefix("'") && raw.hasSuffix("'")) {
+            return String(raw.dropFirst().dropLast())
+        }
+        return raw
+    }
+
+    private static func collapseSkillWhitespace(_ raw: String) -> String {
+        raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    private static func existingSkillsDirectory(_ override: URL?) -> URL? {
+        guard let candidate = override ?? resolveSkillsDirectory() else { return nil }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else { return nil }
+        return candidate.standardizedFileURL
+    }
+
+    private static func remoteSkillsError(_ stderr: (String) -> Void) -> Int32 {
+        stderr("Could not find bundled Skills directory (expected Resources/Skills).")
+        return 1
+    }
+
+    private static func runSkillsList(
+        skillsDirectory: URL?,
+        stdout: (String) -> Void,
+        stderr: (String) -> Void
+    ) -> Int32 {
+        guard let root = existingSkillsDirectory(skillsDirectory) else {
+            return remoteSkillsError(stderr)
+        }
+        for skill in bundledSkills(in: root) {
+            stdout(skill.description.isEmpty ? skill.name : "\(skill.name) - \(skill.description)")
+        }
+        return 0
+    }
+
+    private static func runSkillsPath(
+        skillsDirectory: URL?,
+        stdout: (String) -> Void,
+        stderr: (String) -> Void
+    ) -> Int32 {
+        guard let root = existingSkillsDirectory(skillsDirectory) else {
+            return remoteSkillsError(stderr)
+        }
+        stdout(root.path)
+        return 0
+    }
+
+    private static func runSkillsInstall(
+        names: [String],
+        targetDirectory: String?,
+        force: Bool,
+        skillsDirectory: URL?,
+        stdout: (String) -> Void,
+        stderr: (String) -> Void
+    ) -> Int32 {
+        guard let bundleRoot = existingSkillsDirectory(skillsDirectory) else {
+            return remoteSkillsError(stderr)
+        }
+        let skills = bundledSkills(in: bundleRoot)
+        var available: [String: PaletteCLISkill] = [:]
+        for skill in skills {
+            available[skill.directory.lastPathComponent] = skill
+            available[skill.name] = skill
+        }
+        var uniqueNames: [String] = []
+        var seen = Set<String>()
+        for name in names {
+            guard available[name] != nil else {
+                let list = available.keys.sorted().joined(separator: ", ")
+                stderr("Unknown skill '\(name)' (bundled skills: \(list))")
+                return 1
+            }
+            if seen.insert(name).inserted { uniqueNames.append(name) }
+        }
+
+        let manager = FileManager.default
+        let rawTarget: String
+        if let targetDirectory, !targetDirectory.isEmpty {
+            rawTarget = targetDirectory
+        } else if let environment = ProcessInfo.processInfo.environment["PALETTE_AGENT_SKILLS_DIR"],
+                  !environment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            rawTarget = environment
+        } else {
+            rawTarget = "~/.agents/skills"
+        }
+        let expanded = PathExpansion.expand(rawTarget)
+        let absolutePath: String
+        if expanded.hasPrefix("/") {
+            absolutePath = expanded
+        } else {
+            absolutePath = FileManager.default.currentDirectoryPath + "/" + expanded
+        }
+        let targetRoot = URL(fileURLWithPath: absolutePath, isDirectory: true).standardizedFileURL
+        let destinations = uniqueNames.map {
+            (name: $0, source: available[$0]!.directory, destination: targetRoot.appendingPathComponent($0, isDirectory: true))
+        }
+        for item in destinations where !force && manager.fileExists(atPath: item.destination.path) {
+            stderr("Skill '\(item.name)' is already installed at \(item.destination.path); use --force to replace it.")
+            return 1
+        }
+        do {
+            try manager.createDirectory(at: targetRoot, withIntermediateDirectories: true)
+        } catch {
+            stderr("Could not create skills directory \(targetRoot.path): \(error.localizedDescription)")
+            return 1
+        }
+        for item in destinations {
+            let staging = targetRoot.appendingPathComponent(
+                ".palette-skill-\(item.name)-\(UUID().uuidString)",
+                isDirectory: true
+            )
+            do {
+                try manager.copyItem(at: item.source, to: staging)
+                if manager.fileExists(atPath: item.destination.path) {
+                    try manager.removeItem(at: item.destination)
+                }
+                do {
+                    try manager.moveItem(at: staging, to: item.destination)
+                } catch {
+                    try? manager.removeItem(at: staging)
+                    throw error
+                }
+                stdout("Installed skill \(item.name) at \(item.destination.path)")
+            } catch {
+                try? manager.removeItem(at: staging)
+                stderr("Could not install skill '\(item.name)': \(error.localizedDescription)")
+                return 1
+            }
+        }
+        return 0
+    }
+
     // MARK: Plugin paths (local validation)
 
     public static func resolvePluginDirectories(
@@ -463,7 +864,8 @@ public enum PaletteCLI {
         paths: PalettePaths? = nil,
         handleSignals: Bool = false,
         stdout: @escaping (String) -> Void,
-        stderr: @escaping (String) -> Void
+        stderr: @escaping (String) -> Void,
+        skillsDirectory: URL? = nil
     ) -> Int32 {
         let resolvedPaths = paths ?? PalettePaths.resolve()
         let command: PaletteCLICommand
@@ -499,6 +901,19 @@ public enum PaletteCLI {
                 stdout("Installed \(installed.id) \(installed.version) at \(installed.directory.path)")
                 return 0
             }
+        case .skillsList:
+            return runSkillsList(skillsDirectory: skillsDirectory, stdout: stdout, stderr: stderr)
+        case .skillsPath:
+            return runSkillsPath(skillsDirectory: skillsDirectory, stdout: stdout, stderr: stderr)
+        case .skillsInstall(let names, let directory, let force):
+            return runSkillsInstall(
+                names: names,
+                targetDirectory: directory,
+                force: force,
+                skillsDirectory: skillsDirectory,
+                stdout: stdout,
+                stderr: stderr
+            )
         default:
             break
         }
@@ -542,7 +957,8 @@ public enum PaletteCLI {
         }
 
         switch command {
-        case .help, .pluginsValidate, .pluginsInstall:
+        case .help, .pluginsValidate, .pluginsInstall,
+             .skillsList, .skillsPath, .skillsInstall:
             return 0
 
         case .search(let query, let json, let limit, let trigger):
@@ -553,7 +969,8 @@ public enum PaletteCLI {
             if let trigger {
                 params["bound"] = .string(trigger)
             }
-            switch runAsync({ try await client.request(method: PaletteSocketProtocol.searchMethod, params: .object(params)) }) {
+            let payload = params
+            switch runAsync({ try await client.request(method: PaletteSocketProtocol.searchMethod, params: .object(payload)) }) {
             case .failure(let error):
                 stderr(errorLine(error))
                 return 1
@@ -575,7 +992,8 @@ public enum PaletteCLI {
             if let action {
                 params["action"] = .string(action)
             }
-            switch runAsync({ try await client.request(method: PaletteSocketProtocol.actionMethod, params: .object(params)) }) {
+            let payload = params
+            switch runAsync({ try await client.request(method: PaletteSocketProtocol.actionMethod, params: .object(payload)) }) {
             case .failure(let error):
                 stderr(errorLine(error))
                 return 1
@@ -675,17 +1093,19 @@ public enum PaletteCLI {
         let semaphore = DispatchSemaphore(value: 0)
         let result = LockedBox<Int32>()
         let control = WatchControl()
+        let output = SendableCallback(stdout)
+        let errors = SendableCallback(stderr)
 
         _ = Task {
             var code: Int32 = 0
             do {
                 let handle = try await client.watch(query: query) { update in
-                    stdout(update.jsonValue.compactJSONString)
+                    output.call(update.jsonValue.compactJSONString)
                 }
                 control.setHandle(handle)
                 try await handle.wait()
             } catch {
-                stderr(errorLine(error))
+                errors.call(errorLine(error))
                 code = 1
             }
             result.set(code)

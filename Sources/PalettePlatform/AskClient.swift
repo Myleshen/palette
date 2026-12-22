@@ -106,29 +106,87 @@ public struct LiveAskCompleter: AskCompleting {
 /// arbitrary fragments, so a chunk split mid-line is safe; malformed lines and
 /// non-answer fields (`reasoning_content`, comments, usage) are ignored.
 public struct AskStreamParser {
+    /// Caps on hostile or broken streams: one SSE line, the unprocessed line
+    /// buffer and the accumulated answer text.
+    public static let maxLineBytes = 256_000
+    public static let maxBufferBytes = 2_000_000
+    public static let maxTextBytes = 2_000_000
+
     /// The answer text accumulated so far, exactly as the model sent it.
     public private(set) var text = ""
     /// Set by the `[DONE]` terminator.
     public private(set) var finished = false
+    /// Set when a cap dropped or truncated input; the answer is marked truncated.
+    public private(set) var overflowed = false
     public private(set) var promptTokens = 0
     public private(set) var completionTokens = 0
 
     private var finishReason: String?
     private var buffer = ""
+    private var textBytes = 0
 
     public init() {}
 
     /// Feed a fragment of the response body; returns the answer pieces it completed.
     public mutating func feed(_ fragment: String) -> [String] {
-        buffer += fragment
+        guard !finished else { return [] }
+        var inputTruncated = false
+        if !fragment.isEmpty {
+            let remaining = Self.maxBufferBytes - buffer.utf8.count
+            if fragment.utf8.count > remaining {
+                inputTruncated = true
+                if remaining > 0 {
+                    buffer += Self.utf8Prefix(fragment, maxBytes: remaining)
+                }
+            } else {
+                buffer += fragment
+            }
+        }
         var deltas: [String] = []
-        while let newline = buffer.firstIndex(of: "\n") {
-            let line = String(buffer[..<newline])
+        var lineStart = buffer.startIndex
+        while let newline = buffer[lineStart...].firstIndex(of: "\n") {
+            let line = String(buffer[lineStart..<newline])
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            buffer = String(buffer[buffer.index(after: newline)...])
-            if let delta = consume(line) { deltas.append(delta) }
+            lineStart = buffer.index(after: newline)
+            if line.utf8.count > Self.maxLineBytes {
+                overflowed = true
+            } else if let delta = consume(line) {
+                deltas.append(delta)
+            }
+            if finished || overflowed {
+                buffer = ""
+                overflowed = overflowed || inputTruncated
+                return deltas
+            }
+        }
+        if lineStart > buffer.startIndex {
+            buffer = String(buffer[lineStart...])
+        }
+        if inputTruncated {
+            // The tail of a truncated fragment is incomplete; drop it.
+            buffer = ""
+            overflowed = true
+        } else if buffer.utf8.count > Self.maxLineBytes {
+            // An unterminated line over the limit is dropped, not buffered.
+            buffer = ""
+            overflowed = true
         }
         return deltas
+    }
+
+    private static func utf8Prefix(_ string: String, maxBytes: Int) -> String {
+        guard maxBytes > 0 else { return "" }
+        guard string.utf8.count > maxBytes else { return string }
+        var result = ""
+        result.reserveCapacity(maxBytes)
+        var used = 0
+        for scalar in string.unicodeScalars {
+            let count = scalar.utf8.count
+            if used + count > maxBytes { break }
+            result.unicodeScalars.append(scalar)
+            used += count
+        }
+        return result
     }
 
     /// The finished reply. An empty stream is `.empty`, which allows fallback.
@@ -140,9 +198,13 @@ public struct AskStreamParser {
         // is what a dropped connection looks like. Some proxies also strip
         // [DONE], so mark the answer instead of throwing it away.
         let truncated = finishReason == "length"
+            || overflowed
             || (!finished && finishReason == nil)
+        let suffix = overflowed
+            ? "\n\n…(truncated — response too long)"
+            : "\n\n…(truncated — raise max_tokens)"
         return AskCompletion(
-            answer: truncated ? reply + "\n\n…(truncated — raise max_tokens)" : reply,
+            answer: truncated ? reply + suffix : reply,
             promptTokens: promptTokens,
             completionTokens: completionTokens,
             durationMs: durationMs
@@ -169,7 +231,20 @@ public struct AskStreamParser {
         guard let delta = choice["delta"] as? [String: Any],
               let piece = delta["content"] as? String,
               !piece.isEmpty else { return nil }
+        let remaining = Self.maxTextBytes - textBytes
+        guard remaining > 0 else {
+            overflowed = true
+            return nil
+        }
+        if piece.utf8.count > remaining {
+            overflowed = true
+            let kept = Self.utf8Prefix(piece, maxBytes: remaining)
+            text += kept
+            textBytes += kept.utf8.count
+            return kept.isEmpty ? nil : kept
+        }
         text += piece
+        textBytes += piece.utf8.count
         return piece
     }
 }
@@ -207,9 +282,23 @@ public enum AskClient {
         session: URLSession? = nil,
         onDelta: (@Sendable (String) -> Void)? = nil
     ) async throws -> AskCompletion {
+        let isCustomSession = session != nil
         let session = session ?? defaultSession
         let base = baseURL ?? endpoint.baseURL
         let url = base.appendingPathComponent("chat/completions")
+        // Syntax first, then async DNS off the main thread. A custom session is
+        // the test seam; production still rejects private literal hosts and
+        // loopback and resolves the hostname before connecting.
+        guard SafeURL.isSyntacticallySafeRemoteHTTPS(url) else {
+            throw AskClientError.malformed("The AI endpoint is not a public https address.")
+        }
+        if !isCustomSession {
+            let allowed = await SafeURL.isSafeRemoteHTTPSAsync(url)
+            if Task.isCancelled { throw CancellationError() }
+            guard allowed else {
+                throw AskClientError.http(0, "Could not resolve the AI endpoint.")
+            }
+        }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = timeout
@@ -295,7 +384,7 @@ public enum AskClient {
                     continue
                 }
                 for delta in parser.feed(line + "\n") { onDelta?(delta) }
-                if parser.finished { break }
+                if parser.finished || parser.overflowed { break }
             }
         } catch let error as AskClientError {
             throw error

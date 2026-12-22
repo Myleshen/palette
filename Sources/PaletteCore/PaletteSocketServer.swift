@@ -34,23 +34,25 @@ public final class PaletteSocketServer: @unchecked Sendable {
     private let lock = NSLock()
     private var listenerFD: Int32 = -1
     private var running = false
-    private var acceptLoopActive = false
     private var stopRequested = false
-    private var stopInProgress = false
     private var connections: [Int: ClientConnection] = [:]
     private var nextConnectionID = 0
+    private var acceptSource: DispatchSourceRead?
+    private var acceptCloseSignal: DispatchSemaphore?
 
     private let acceptQueue = DispatchQueue(label: "palette.socket.accept")
-    private let acceptSemaphore = DispatchSemaphore(value: 0)
+    private let acceptQueueKey = DispatchSpecificKey<Void>()
 
     public init(path: URL, backend: PaletteSocketBackend) {
         self.path = path.path
         self.backend = backend
+        acceptQueue.setSpecific(key: acceptQueueKey, value: ())
     }
 
     public init(path: String, backend: PaletteSocketBackend) {
         self.path = path
         self.backend = backend
+        acceptQueue.setSpecific(key: acceptQueueKey, value: ())
     }
 
     public convenience init(backend: PaletteSocketBackend, paths: PalettePaths = .resolve()) {
@@ -65,7 +67,7 @@ public final class PaletteSocketServer: @unchecked Sendable {
     /// clients. Throws `alreadyRunning` when a live server owns the path.
     public func start() throws {
         lock.lock()
-        if running || acceptLoopActive {
+        if running || acceptSource != nil {
             lock.unlock()
             throw PaletteSocketServerError.alreadyRunning(path)
         }
@@ -99,6 +101,10 @@ public final class PaletteSocketServer: @unchecked Sendable {
             guard listen(fd, 64) == 0 else {
                 throw PaletteSocketServerError.system("listen", errno)
             }
+            let flags = fcntl(fd, F_GETFL, 0)
+            if flags >= 0 {
+                _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+            }
         } catch {
             Darwin.close(fd)
             if bound {
@@ -107,70 +113,60 @@ public final class PaletteSocketServer: @unchecked Sendable {
             throw error
         }
 
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: acceptQueue)
+        let closeSignal = DispatchSemaphore(value: 0)
+        source.setEventHandler { [weak self] in
+            self?.drainAccept(fd)
+        }
+        source.setCancelHandler {
+            Darwin.close(fd)
+            closeSignal.signal()
+        }
+
         lock.lock()
         listenerFD = fd
         running = true
-        acceptLoopActive = true
         stopRequested = false
+        acceptSource = source
+        acceptCloseSignal = closeSignal
+        source.resume()
         lock.unlock()
-
-        acceptQueue.async { [weak self] in
-            self?.acceptLoop(fd)
-        }
     }
 
     /// Closes the listener and all clients, then unlinks this server's socket
     /// file. Safe to call more than once.
     public func stop() {
         lock.lock()
-        if !acceptLoopActive {
-            stopRequested = true
-            lock.unlock()
-            return
-        }
-        if stopInProgress {
-            lock.unlock()
-            return
-        }
-        stopInProgress = true
         stopRequested = true
+        guard let source = acceptSource else {
+            lock.unlock()
+            return
+        }
+        let closeSignal = acceptCloseSignal
+        acceptSource = nil
+        acceptCloseSignal = nil
         let active = Array(connections.values)
         lock.unlock()
 
         for connection in active {
             connection.shutdown()
         }
-
-        // Poll-based accept loop notices stopRequested within 50 ms.
-        acceptSemaphore.wait()
-
-        let deadline = Date().addingTimeInterval(2)
-        while Date() < deadline {
-            lock.lock()
-            let count = connections.count
-            lock.unlock()
-            if count == 0 { break }
-            usleep(5_000)
+        source.cancel()
+        if let closeSignal,
+           DispatchQueue.getSpecific(key: acceptQueueKey) == nil {
+            _ = closeSignal.wait(timeout: .now() + .seconds(1))
         }
+        unlink(path)
 
         lock.lock()
         let remaining = Array(connections.values)
+        connections.removeAll()
+        listenerFD = -1
+        running = false
         lock.unlock()
         for connection in remaining {
             connection.shutdown()
         }
-        let drainDeadline = Date().addingTimeInterval(0.2)
-        while Date() < drainDeadline {
-            lock.lock()
-            let empty = connections.isEmpty
-            lock.unlock()
-            if empty { break }
-            usleep(5_000)
-        }
-
-        lock.lock()
-        stopInProgress = false
-        lock.unlock()
     }
 
     // MARK: Setup helpers
@@ -240,58 +236,44 @@ public final class PaletteSocketServer: @unchecked Sendable {
         }
     }
 
-    // MARK: Accept loop
+    // MARK: Accept
 
-    private func acceptLoop(_ listenFD: Int32) {
+    private func drainAccept(_ listenFD: Int32) {
         while true {
             lock.lock()
             let shouldStop = stopRequested
             lock.unlock()
-            if shouldStop { break }
+            if shouldStop { return }
 
-            var descriptor = pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0)
-            let ready = poll(&descriptor, 1, 50)
-            if ready < 0 {
-                if errno == EINTR { continue }
-                lock.lock()
-                let stop = stopRequested
-                lock.unlock()
-                if stop { break }
+            let clientFD = accept(listenFD, nil, nil)
+            if clientFD >= 0 {
+                // The listener is nonblocking; clear the inherited flag so the
+                // per-client reader and writer stay blocking.
+                let flags = fcntl(clientFD, F_GETFL, 0)
+                if flags >= 0 {
+                    _ = fcntl(clientFD, F_SETFL, flags & ~O_NONBLOCK)
+                }
+                guard isSameUserPeer(clientFD) else {
+                    Darwin.close(clientFD)
+                    continue
+                }
+                configureSocket(clientFD)
+                register(clientFD: clientFD)
                 continue
             }
-            if ready == 0 { continue }
-
-            if (descriptor.revents & Int16(POLLIN)) != 0 {
-                let clientFD = accept(listenFD, nil, nil)
-                if clientFD >= 0 {
-                    configureSocket(clientFD)
-                    register(clientFD: clientFD)
-                } else if errno != EINTR {
-                    lock.lock()
-                    let stop = stopRequested
-                    lock.unlock()
-                    if stop { break }
-                }
-            }
-
-            lock.lock()
-            let stopNow = stopRequested
-            lock.unlock()
-            if stopNow { break }
+            if errno == EINTR { continue }
+            if errno == EAGAIN || errno == EWOULDBLOCK { return }
+            if errno == ECONNABORTED { continue }
+            return
         }
+    }
 
-        lock.lock()
-        let fd = listenerFD
-        listenerFD = -1
-        running = false
-        acceptLoopActive = false
-        lock.unlock()
-
-        if fd >= 0 {
-            Darwin.close(fd)
-        }
-        unlink(path)
-        acceptSemaphore.signal()
+    /// Only same-user peers may talk to the Palette socket.
+    private func isSameUserPeer(_ fd: Int32) -> Bool {
+        var uid: uid_t = 0
+        var gid: gid_t = 0
+        guard getpeereid(fd, &uid, &gid) == 0 else { return false }
+        return uid == geteuid()
     }
 
     private func register(clientFD: Int32) {
@@ -556,6 +538,12 @@ private final class ClientConnection: @unchecked Sendable {
         send(JSONRPCCodec.encodeError(id: id, error: error))
     }
 
+    private func markHandshaked() {
+        lock.lock()
+        handshaked = true
+        lock.unlock()
+    }
+
     private func isHandshaked() -> Bool {
         lock.lock()
         defer { lock.unlock() }
@@ -617,9 +605,7 @@ private final class ClientConnection: @unchecked Sendable {
                 }
             }
             let result = try await backend.initialize(client: client)
-            lock.lock()
-            handshaked = true
-            lock.unlock()
+            markHandshaked()
             respond(request.id, result: result.jsonValue)
         } catch {
             respondError(request.id, rpcError(error))

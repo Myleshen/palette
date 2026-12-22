@@ -440,24 +440,32 @@ public struct CaptureCore: Sendable {
         /// `[start, end)`, or nil.
         func findAtom(_ type: String, in range: Range<UInt64>) -> (payload: Range<UInt64>, atomEnd: UInt64)? {
             var offset = range.lowerBound
-            while offset + 8 <= range.upperBound {
+            while offset <= range.upperBound, range.upperBound - offset >= 8 {
                 guard let header = read(offset, 8).nilIfEmpty, header.count == 8 else { return nil }
                 var atomSize = UInt64(be32(header.prefix(4)))
                 let atomType = String(decoding: header.suffix(4), as: UTF8.self)
                 var headerSize: UInt64 = 8
                 if atomSize == 1 {
-                    guard let extended = read(offset + 8, 8).nilIfEmpty, extended.count == 8 else { return nil }
+                    let (extendedOffset, offsetOverflow) = offset.addingReportingOverflow(8)
+                    guard !offsetOverflow,
+                          let extended = read(extendedOffset, 8).nilIfEmpty,
+                          extended.count == 8 else { return nil }
                     atomSize = be64(extended)
                     headerSize = 16
                 } else if atomSize == 0 {
                     atomSize = range.upperBound - offset
                 }
                 guard atomSize >= headerSize else { return nil }
-                let atomEnd = min(range.upperBound, offset + atomSize)
+                let (rawEnd, endOverflow) = offset.addingReportingOverflow(atomSize)
+                guard !endOverflow else { return nil }
+                let atomEnd = min(range.upperBound, rawEnd)
+                let (payloadStart, payloadOverflow) = offset.addingReportingOverflow(headerSize)
+                guard !payloadOverflow, payloadStart <= atomEnd else { return nil }
                 if atomType == type {
-                    return ((offset + headerSize)..<atomEnd, atomEnd)
+                    return (payloadStart..<atomEnd, atomEnd)
                 }
-                offset += atomSize
+                guard rawEnd <= range.upperBound else { return nil }
+                offset = rawEnd
             }
             return nil
         }

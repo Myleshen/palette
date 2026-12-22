@@ -80,6 +80,10 @@ public struct StatusPanelSnapshot: Equatable, Sendable {
     public var keepAwakeClamshell: Bool
     public var keepAwakeClamshellRequiresPower: Bool
     public var updateVersion: String?
+    /// True when the offered release lives on the other channel.
+    public var updateIsChannelSwitch: Bool
+    /// The channel the offered switch target lives on.
+    public var updateTargetChannel: UpdateChannel?
 
     public init(
         isRecording: Bool = false,
@@ -92,7 +96,9 @@ public struct StatusPanelSnapshot: Equatable, Sendable {
         keepAwakeRemaining: String? = nil,
         keepAwakeClamshell: Bool = false,
         keepAwakeClamshellRequiresPower: Bool = false,
-        updateVersion: String? = nil
+        updateVersion: String? = nil,
+        updateIsChannelSwitch: Bool = false,
+        updateTargetChannel: UpdateChannel? = nil
     ) {
         self.isRecording = isRecording
         self.recordingElapsed = recordingElapsed
@@ -105,6 +111,8 @@ public struct StatusPanelSnapshot: Equatable, Sendable {
         self.keepAwakeClamshell = keepAwakeClamshell
         self.keepAwakeClamshellRequiresPower = keepAwakeClamshellRequiresPower
         self.updateVersion = updateVersion
+        self.updateIsChannelSwitch = updateIsChannelSwitch
+        self.updateTargetChannel = updateTargetChannel
     }
 }
 
@@ -148,10 +156,17 @@ public enum StatusPanelMenu {
             StatusPanelRow(command: .reloadConfig, title: "Reload Configuration", keyHint: "⌘R"),
         ]
         if let version = snapshot.updateVersion {
+            let title: String
+            if snapshot.updateIsChannelSwitch {
+                let channel = snapshot.updateTargetChannel?.title ?? "other channel"
+                title = "Palette \(version) available — Switch to \(channel)…"
+            } else {
+                title = "Palette \(version) available — Update…"
+            }
             palette.append(
                 StatusPanelRow(
                     command: .updatePalette,
-                    title: "Palette \(version) available — Update…"
+                    title: title
                 )
             )
             palette.append(StatusPanelRow(command: .releaseNotes, title: "Release notes"))

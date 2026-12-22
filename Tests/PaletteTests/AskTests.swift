@@ -758,16 +758,18 @@ final class AskTests: XCTestCase {
         XCTAssertEqual(SafeURL.canonicalHost("Example.COM."), "example.com")
     }
 
-    func testAskWebRedirectsAreCancelledBeforeFollowing() {
+    func testAskWebRedirectsAreCancelledBeforeFollowing() async {
         for raw in [
             "https://127.0.0.1/x",
             "https://169.254.1.1/x",
             "https://192.168.1.5/x",
             "https://[::1]/x",
         ] {
-            XCTAssertFalse(AskWebSearch.allowsRedirect(to: URL(string: raw)!), raw)
+            let allowed = await AskWebSearch.allowsRedirect(to: URL(string: raw)!)
+            XCTAssertFalse(allowed, raw)
         }
-        XCTAssertTrue(AskWebSearch.allowsRedirect(to: URL(string: "https://example.com/x")!))
+        let publicAllowed = await AskWebSearch.allowsRedirect(to: URL(string: "https://1.1.1.1/x")!)
+        XCTAssertTrue(publicAllowed)
 
         let redirectGuard = AskWebSearch.RedirectGuard()
         let session = URLSession.shared
@@ -789,18 +791,16 @@ final class AskTests: XCTestCase {
         XCTAssertEqual(decisions.count, 1)
         XCTAssertNil(decisions[0], "an unsafe redirect must cancel the request")
 
-        let safeRequest = URLRequest(url: URL(string: "https://example.com/next")!)
-        redirectGuard.urlSession(
-            session,
-            task: task,
-            willPerformHTTPRedirection: response,
-            newRequest: safeRequest
-        ) { decisions.append($0) }
-        XCTAssertEqual(decisions.count, 2)
-        XCTAssertEqual(decisions[1]?.url, safeRequest.url)
+        let safeRequest = URLRequest(url: URL(string: "https://1.1.1.1/next")!)
+        let allowed = await askTestRedirectDecision(redirectGuard, request: safeRequest)
+        XCTAssertEqual(allowed?.url, safeRequest.url)
+
+        let hostnameRequest = URLRequest(url: URL(string: "https://example.com/next")!)
+        let hostnameAllowed = await askTestRedirectDecision(redirectGuard, request: hostnameRequest)
+        XCTAssertEqual(hostnameAllowed?.url, hostnameRequest.url)
     }
 
-    func testRedirectGuardCancelsEveryEncodedPrivateForm() {
+    func testRedirectGuardCancelsEveryEncodedPrivateForm() async {
         let redirectGuard = SafeURL.RedirectGuard()
         let session = URLSession.shared
         let task = session.dataTask(with: URL(string: "https://example.com/")!)
@@ -839,14 +839,11 @@ final class AskTests: XCTestCase {
             XCTAssertNil(decisions[0], "a redirect to \(raw) must be cancelled")
         }
 
-        var allowed: [URLRequest?] = []
-        redirectGuard.urlSession(
-            session,
-            task: task,
-            willPerformHTTPRedirection: response,
-            newRequest: URLRequest(url: URL(string: "https://example.com/next")!)
-        ) { allowed.append($0) }
-        XCTAssertEqual(allowed.first??.url, URL(string: "https://example.com/next"))
+        let allowed = await askTestRedirectDecision(
+            redirectGuard,
+            request: URLRequest(url: URL(string: "https://example.com/next")!)
+        )
+        XCTAssertEqual(allowed?.url, URL(string: "https://example.com/next"))
     }
 
     func testFaviconURLKeepsCraftedHostInsideTheDomainParameter() throws {
@@ -1257,6 +1254,30 @@ final class AskTests: XCTestCase {
 
 private func user(_ text: String) -> AskMessage {
     AskMessage(role: .user, content: text)
+}
+
+private func askTestRedirectDecision(
+    _ guardObject: SafeURL.RedirectGuard,
+    request: URLRequest
+) async -> URLRequest? {
+    let session = URLSession.shared
+    let task = session.dataTask(with: URL(string: "https://example.com/")!)
+    let response = HTTPURLResponse(
+        url: URL(string: "https://example.com/")!,
+        statusCode: 302,
+        httpVersion: nil,
+        headerFields: nil
+    )!
+    return await withCheckedContinuation { continuation in
+        guardObject.urlSession(
+            session,
+            task: task,
+            willPerformHTTPRedirection: response,
+            newRequest: request
+        ) { decision in
+            continuation.resume(returning: decision)
+        }
+    }
 }
 
 private struct StubModelCompleter: AskCompleting {

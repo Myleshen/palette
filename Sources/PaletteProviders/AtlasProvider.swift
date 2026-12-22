@@ -53,9 +53,12 @@ public final class AtlasProvider: PaletteProvider, @unchecked Sendable {
 
     private actor Cache {
         private var snapshot: (key: String, value: Snapshot)?
-        /// Preview HTML path per `path|mtime`, built only for the rows a search
+        /// Preview HTML path per file key, built only for the rows a search
         /// actually returns.
         private var previews: [String: String?] = [:]
+        /// Markdown source preview per file key, read once per file change.
+        private var notes: [String: String] = [:]
+        private var missingNotes: Set<String> = []
 
         /// Keyed by state.json's mtime and size: atlas rewrites it on every run,
         /// so nothing is re-parsed or re-read while the index is unchanged.
@@ -65,11 +68,13 @@ public final class AtlasProvider: PaletteProvider, @unchecked Sendable {
             let fresh = AtlasProvider.load(config)
             snapshot = (key, fresh)
             previews.removeAll()
+            notes.removeAll()
+            missingNotes.removeAll()
             return fresh
         }
 
         func preview(for entry: Entry, config: Config) -> String? {
-            let key = "\(entry.path)|\(entry.mtime)"
+            let key = AtlasProvider.fileKey(entry.path)
             if let cached = previews[key] { return cached }
             let preview = AtlasProvider.previewPath(entry, config: config)
             if previews.count > 512 { previews.removeAll() }
@@ -77,9 +82,30 @@ public final class AtlasProvider: PaletteProvider, @unchecked Sendable {
             return preview
         }
 
+        func note(for entry: Entry) -> String? {
+            let ext = (entry.path as NSString).pathExtension.lowercased()
+            guard ext == "md" || ext == "markdown" else { return nil }
+            let key = AtlasProvider.fileKey(entry.path)
+            if let cached = notes[key] { return cached }
+            guard !missingNotes.contains(key) else { return nil }
+            guard let text = AtlasProvider.readNotePreview(entry.path) else {
+                if missingNotes.count > 512 { missingNotes.removeAll() }
+                missingNotes.insert(key)
+                return nil
+            }
+            if notes.count > 512 {
+                notes.removeAll()
+                missingNotes.removeAll()
+            }
+            notes[key] = text
+            return text
+        }
+
         func invalidate() {
             snapshot = nil
             previews.removeAll()
+            notes.removeAll()
+            missingNotes.removeAll()
         }
     }
 
@@ -331,7 +357,9 @@ public final class AtlasProvider: PaletteProvider, @unchecked Sendable {
                 at: 1
             )
         }
+        // Preview work stays on the rows on screen and is cached per file.
         let previewPath = await cache.preview(for: entry, config: config)
+        let note = await cache.note(for: entry)
         return PaletteItem(
             id: path,
             title: entry.title,
@@ -341,22 +369,19 @@ public final class AtlasProvider: PaletteProvider, @unchecked Sendable {
             group: entry.project,
             score: 1_000 + score,
             actions: actions,
-            preview: preview(entry, previewPath: previewPath),
+            preview: preview(entry, previewPath: previewPath, note: note),
             selectable: selectable ? true : nil,
             providerID: descriptor.id,
             providerName: descriptor.name
         )
     }
 
-    private func preview(_ entry: Entry, previewPath: String?) -> ItemPreview {
+    private func preview(_ entry: Entry, previewPath: String?, note: String?) -> ItemPreview {
         // The generated HTML is a whole page; inside the pane it renders at a
         // fraction of its size and is unreadable. Show the source text instead.
         let ext = (entry.path as NSString).pathExtension.lowercased()
-        if ext == "md" || ext == "markdown",
-           let text = try? String(contentsOfFile: entry.path, encoding: .utf8) {
-            let body = AtlasProvider.stripFrontMatter(text)
-            let limit = 6_000
-            return .text(body.count > limit ? String(body.prefix(limit)) + "\n…" : body)
+        if ext == "md" || ext == "markdown", let note {
+            return .text(note)
         }
         if let previewPath {
             return .document(url: previewPath, kind: "html")
@@ -413,6 +438,26 @@ public final class AtlasProvider: PaletteProvider, @unchecked Sendable {
         let mtime = (attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
         let size = (attributes[.size] as? NSNumber)?.intValue ?? 0
         return "\(mtime)|\(size)"
+    }
+
+    private static func fileKey(_ path: String) -> String {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path) else {
+            return "\(path)|missing"
+        }
+        let mtime = (attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let size = (attributes[.size] as? NSNumber)?.intValue ?? 0
+        return "\(path)|\(mtime)|\(size)"
+    }
+
+    /// The markdown preview body for the pane, capped to the prefix it shows.
+    /// The read itself is bounded so a huge note is not loaded into memory.
+    private static func readNotePreview(_ path: String) -> String? {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        let data = handle.readData(ofLength: 64 * 1024)
+        let body = stripFrontMatter(String(decoding: data, as: UTF8.self))
+        let limit = 6_000
+        return body.count > limit ? String(body.prefix(limit)) + "\n…" : body
     }
 
     private static func load(_ config: Config) -> Snapshot {

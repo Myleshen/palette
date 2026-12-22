@@ -45,18 +45,124 @@ jobs:
         id: version
         run: |
           set -euo pipefail
+
+          semver_compare() {
+            # Prints 1 when $1 > $2, 0 when equal, -1 when $1 < $2.
+            # Build metadata (+...) is ignored for precedence.
+            local a="${1%%+*}" b="${2%%+*}"
+            local a_core="${a%%-*}" b_core="${b%%-*}"
+            local a_pre="" b_pre=""
+            [ "$a" != "$a_core" ] && a_pre="${a#*-}"
+            [ "$b" != "$b_core" ] && b_pre="${b#*-}"
+            local IFS=.
+            local -a a_nums b_nums a_ids b_ids
+            read -r -a a_nums <<< "$a_core"
+            read -r -a b_nums <<< "$b_core"
+            local i
+            for i in 0 1 2; do
+              if (( a_nums[i] > b_nums[i] )); then echo 1; return 0; fi
+              if (( a_nums[i] < b_nums[i] )); then echo -1; return 0; fi
+            done
+            if [ -z "$a_pre" ] && [ -z "$b_pre" ]; then echo 0; return 0; fi
+            if [ -z "$a_pre" ]; then echo 1; return 0; fi
+            if [ -z "$b_pre" ]; then echo -1; return 0; fi
+            read -r -a a_ids <<< "$a_pre"
+            read -r -a b_ids <<< "$b_pre"
+            local n="${#a_ids[@]}"
+            [ "${#b_ids[@]}" -lt "$n" ] && n="${#b_ids[@]}"
+            local ai bi
+            for ((i = 0; i < n; i++)); do
+              ai="${a_ids[i]}"
+              bi="${b_ids[i]}"
+              if [[ "$ai" =~ ^[0-9]+$ ]] && [[ "$bi" =~ ^[0-9]+$ ]]; then
+                if (( 10#$ai > 10#$bi )); then echo 1; return 0; fi
+                if (( 10#$ai < 10#$bi )); then echo -1; return 0; fi
+              elif [[ "$ai" =~ ^[0-9]+$ ]]; then
+                echo -1; return 0
+              elif [[ "$bi" =~ ^[0-9]+$ ]]; then
+                echo 1; return 0
+              else
+                if [[ "$ai" > "$bi" ]]; then echo 1; return 0; fi
+                if [[ "$ai" < "$bi" ]]; then echo -1; return 0; fi
+              fi
+            done
+            if [ "${#a_ids[@]}" -gt "${#b_ids[@]}" ]; then echo 1; return 0; fi
+            if [ "${#a_ids[@]}" -lt "${#b_ids[@]}" ]; then echo -1; return 0; fi
+            echo 0
+          }
+
           version="${GITHUB_REF_NAME#v}"
+          semver_re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\+([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?$'
+          if ! [[ "$version" =~ $semver_re ]]; then
+            echo "::error title=Invalid version::$version is not a semantic version."
+            exit 1
+          fi
+
           plist="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
           if [ "$plist" != "$version" ]; then
             echo "::error title=Version mismatch::Resources/Info.plist says $plist but the release is $version."
             exit 1
           fi
-          case "$version" in
+
+          # Build metadata (+...) does not make a prerelease.
+          core="${version%%+*}"
+          case "$core" in
             *-*) prerelease=true ;;
             *) prerelease=false ;;
           esac
+
+          if ! awk -v ver="$version" '
+            index($0, "## " ver) == 1 {
+              rest = substr($0, length("## " ver) + 1)
+              if (rest == "" || rest !~ /^[0-9A-Za-z.+-]/) { found = 1; exit }
+            }
+            END { exit(found ? 0 : 1) }
+          ' CHANGELOG.md; then
+            echo "::error title=Missing CHANGELOG entry::CHANGELOG.md has no '## $version' section."
+            exit 1
+          fi
+
+          if git merge-base --is-ancestor HEAD origin/main; then
+            track=main
+          else
+            track=release-2.x
+          fi
+
+          # Never let an older track (for example a 2.x tag) overwrite the
+          # GitHub "Latest" release while main carries a newer version.
+          latest=true
+          if [ "$prerelease" = "true" ]; then
+            latest=false
+          else
+            tmp="$(mktemp "${RUNNER_TEMP:-/tmp}/palette-plist.XXXXXX")"
+            trap 'rm -f "$tmp"' EXIT
+            for branch in origin/main origin/release-2.x; do
+              if git show "$branch:Resources/Info.plist" > "$tmp" 2>/dev/null; then
+                other="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$tmp" 2>/dev/null || true)"
+                if [ -n "$other" ] && [ "$(semver_compare "$other" "$version")" = "1" ]; then
+                  latest=false
+                fi
+              fi
+            done
+            rm -f "$tmp"
+            trap - EXIT
+          fi
+
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          echo "track=$track" >> "$GITHUB_OUTPUT"
+
+      # Fail before building or publishing if the tap cannot be updated.
+      - name: Check Homebrew tap deploy key
+        env:
+          TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TAP_DEPLOY_KEY:-}" ]; then
+            echo "::error title=Missing TAP_DEPLOY_KEY::Set the TAP_DEPLOY_KEY secret (an SSH deploy key with write access to Myleshen/homebrew-tap) before tagging a release."
+            exit 1
+          fi
 
       # A tag must not publish work the trackers still call unfinished.
       - name: Release check
@@ -115,66 +221,214 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
           PRERELEASE: ${{ steps.version.outputs.prerelease }}
+          LATEST: ${{ steps.version.outputs.latest }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          escaped="$(printf '%s' "$VERSION" | sed 's/\./\\./g')"
           # The CHANGELOG entry is the release note, as it was written.
-          awk -v pat="^## ${escaped}([^0-9.]|\$)" '
-            $0 ~ pat { on = 1; next }
+          awk -v ver="$VERSION" '
+            index($0, "## " ver) == 1 {
+              rest = substr($0, length("## " ver) + 1)
+              if (rest == "" || rest !~ /^[0-9A-Za-z.+-]/) { on = 1; next }
+            }
             on && /^## / { exit }
             on { print }
           ' CHANGELOG.md > notes.md
-          prerelease_flag=""
+          if [ ! -s notes.md ]; then
+            echo "::error title=Empty CHANGELOG entry::CHANGELOG.md has no content under '## $VERSION'."
+            exit 1
+          fi
+          args=(release create "v$VERSION" --draft --title "Palette $VERSION")
           if [ "$PRERELEASE" = "true" ]; then
-            prerelease_flag="--prerelease"
+            args+=(--prerelease)
           fi
-          if [ -s notes.md ]; then
-            gh release create "v$VERSION" --draft $prerelease_flag --title "Palette $VERSION" \
-              --notes-file notes.md "dist/Palette-$VERSION.zip" dist/SHA256SUMS
-          else
-            gh release create "v$VERSION" --draft $prerelease_flag --title "Palette $VERSION" \
-              --generate-notes "dist/Palette-$VERSION.zip" dist/SHA256SUMS
+          if [ "$LATEST" = "false" ]; then
+            args+=(--latest=false)
           fi
+          gh "${args[@]}" --notes-file notes.md "dist/Palette-$VERSION.zip" dist/SHA256SUMS
           # Publishing the draft does not clear the prerelease flag.
-          gh release edit "v$VERSION" --draft=false
+          edit_args=(release edit "v$VERSION" --draft=false)
+          if [ "$LATEST" = "false" ]; then
+            edit_args+=(--latest=false)
+          fi
+          gh "${edit_args[@]}"
 
       - name: Update the Homebrew cask
         env:
           TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
           VERSION: ${{ steps.version.outputs.version }}
           PRERELEASE: ${{ steps.version.outputs.prerelease }}
+          TRACK: ${{ steps.version.outputs.track }}
         run: |
           set -euo pipefail
           if [ -z "${TAP_DEPLOY_KEY:-}" ]; then
-            echo "::warning title=Homebrew cask not bumped::Set the TAP_DEPLOY_KEY secret (an SSH deploy key with write access to Myleshen/homebrew-tap) so a release moves the cask. v$VERSION is published either way."
-            exit 0
+            echo "::error title=Missing TAP_DEPLOY_KEY::Set the TAP_DEPLOY_KEY secret (an SSH deploy key with write access to Myleshen/homebrew-tap) before tagging a release."
+            exit 1
           fi
+
+          semver_compare() {
+            local a="${1%%+*}" b="${2%%+*}"
+            local a_core="${a%%-*}" b_core="${b%%-*}"
+            local a_pre="" b_pre=""
+            [ "$a" != "$a_core" ] && a_pre="${a#*-}"
+            [ "$b" != "$b_core" ] && b_pre="${b#*-}"
+            local IFS=.
+            local -a a_nums b_nums a_ids b_ids
+            read -r -a a_nums <<< "$a_core"
+            read -r -a b_nums <<< "$b_core"
+            local i
+            for i in 0 1 2; do
+              if (( a_nums[i] > b_nums[i] )); then echo 1; return 0; fi
+              if (( a_nums[i] < b_nums[i] )); then echo -1; return 0; fi
+            done
+            if [ -z "$a_pre" ] && [ -z "$b_pre" ]; then echo 0; return 0; fi
+            if [ -z "$a_pre" ]; then echo 1; return 0; fi
+            if [ -z "$b_pre" ]; then echo -1; return 0; fi
+            read -r -a a_ids <<< "$a_pre"
+            read -r -a b_ids <<< "$b_pre"
+            local n="${#a_ids[@]}"
+            [ "${#b_ids[@]}" -lt "$n" ] && n="${#b_ids[@]}"
+            local ai bi
+            for ((i = 0; i < n; i++)); do
+              ai="${a_ids[i]}"
+              bi="${b_ids[i]}"
+              if [[ "$ai" =~ ^[0-9]+$ ]] && [[ "$bi" =~ ^[0-9]+$ ]]; then
+                if (( 10#$ai > 10#$bi )); then echo 1; return 0; fi
+                if (( 10#$ai < 10#$bi )); then echo -1; return 0; fi
+              elif [[ "$ai" =~ ^[0-9]+$ ]]; then
+                echo -1; return 0
+              elif [[ "$bi" =~ ^[0-9]+$ ]]; then
+                echo 1; return 0
+              else
+                if [[ "$ai" > "$bi" ]]; then echo 1; return 0; fi
+                if [[ "$ai" < "$bi" ]]; then echo -1; return 0; fi
+              fi
+            done
+            if [ "${#a_ids[@]}" -gt "${#b_ids[@]}" ]; then echo 1; return 0; fi
+            if [ "${#a_ids[@]}" -lt "${#b_ids[@]}" ]; then echo -1; return 0; fi
+            echo 0
+          }
+
+          cask_version() {
+            sed -nE 's/^[[:space:]]*version "([^"]+)".*/\1/p' "$1" | head -n1
+          }
+          write_cask_version() {
+            sed -i '' -E "s/^([[:space:]]*version )\"[^\"]*\"/\1\"$2\"/" "$1"
+            sed -i '' -E "s/^([[:space:]]*sha256 )\"[^\"]*\"/\1\"$3\"/" "$1"
+          }
+          normalize_cask() {
+            local file="$1" other="$2" tmp
+            tmp="$(mktemp "${RUNNER_TEMP:-/tmp}/palette-cask.XXXXXX")"
+            if ! awk -v other="$other" '
+              { lines[NR] = $0 }
+              END {
+                conflict = "conflicts_with cask: \"" other "\""
+                app_line = "app \"Palette.app\""
+                seen_conflict = 0
+                for (i = 1; i <= NR; i++) {
+                  if (index(lines[i], conflict) > 0) seen_conflict = 1
+                }
+                emitted_conflict = 0
+                seen_uninstall = 0
+                skip_login = 0
+                for (i = 1; i <= NR; i++) {
+                  line = lines[i]
+                  if (skip_login) {
+                    skip_login = 0
+                    if (line ~ /^[[:space:]]+login_item: "Palette"/) continue
+                  }
+                  if (index(line, conflict) > 0) {
+                    if (emitted_conflict) continue
+                    emitted_conflict = 1
+                    print line
+                    continue
+                  }
+                  if (line ~ /^[[:space:]]+uninstall quit: "dev\.myleshen\.palette"/) {
+                    if (seen_uninstall) { skip_login = 1; continue }
+                    seen_uninstall = 1
+                    print line
+                    continue
+                  }
+                  if (!seen_conflict && index(line, app_line) > 0) {
+                    print "  " conflict
+                    print ""
+                    seen_conflict = 1
+                    emitted_conflict = 1
+                  }
+                  print line
+                }
+                if (!seen_conflict) exit 2
+              }
+            ' "$file" > "$tmp"; then
+              rm -f "$tmp"
+              echo "::error title=Cask patch failed::Could not ensure conflicts_with in $file."
+              return 1
+            fi
+            mv "$tmp" "$file"
+          }
+
           sha="$(cut -d' ' -f1 sha256.txt)"
           key="$RUNNER_TEMP/tap_deploy"
+          known_hosts="$RUNNER_TEMP/github_known_hosts"
+          cleanup_tap_key() { rm -f "$key" "$known_hosts"; }
+          trap cleanup_tap_key EXIT INT TERM
           printf '%s\n' "$TAP_DEPLOY_KEY" > "$key"
           chmod 600 "$key"
-          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          # Pin GitHub's published host keys instead of trusting TOFU.
+          cat > "$known_hosts" <<'EOF'
+          github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+          github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=
+          github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=
+          EOF
+          export GIT_SSH_COMMAND="ssh -i '$key' -o IdentitiesOnly=yes -o UserKnownHostsFile='$known_hosts' -o StrictHostKeyChecking=yes"
           git clone --depth 1 git@github.com:Myleshen/homebrew-tap.git tap
+
+          stable="tap/Casks/palette.rb"
+          beta="tap/Casks/palette@beta.rb"
           if [ "$PRERELEASE" = "true" ]; then
-            cask_name="palette@beta"
-            cask="tap/Casks/$cask_name.rb"
-            if [ ! -f "$cask" ]; then
-              cp packaging/homebrew/palette@beta.rb "$cask"
+            if [ ! -f "$beta" ]; then
+              mkdir -p "$(dirname "$beta")"
+              cp packaging/homebrew/palette@beta.rb "$beta"
+            fi
+            current="$(cask_version "$beta")"
+            if [ -n "$current" ] && [ "$(semver_compare "$VERSION" "$current")" = "-1" ]; then
+              echo "::notice title=Beta cask not downgraded::Casks/palette@beta.rb is already at $current; leaving it for v$VERSION."
+            else
+              normalize_cask "$beta" "palette"
+              write_cask_version "$beta" "$VERSION" "$sha"
             fi
           else
-            cask_name="palette"
-            cask="tap/Casks/$cask_name.rb"
+            if [ ! -f "$stable" ]; then
+              mkdir -p "$(dirname "$stable")"
+              cp packaging/homebrew/palette.rb "$stable"
+            fi
+            current="$(cask_version "$stable")"
+            if [ -n "$current" ] && [ "$(semver_compare "$VERSION" "$current")" = "-1" ]; then
+              echo "::notice title=Stable cask not downgraded::Casks/palette.rb is already at $current; leaving it for v$VERSION."
+            else
+              normalize_cask "$stable" "palette@beta"
+              write_cask_version "$stable" "$VERSION" "$sha"
+              # A stable promotion on main also moves an older beta cask to the
+              # stable version so beta users are not stranded on a prerelease.
+              if [ "$TRACK" = "main" ] && [ -f "$beta" ]; then
+                normalize_cask "$beta" "palette"
+                beta_current="$(cask_version "$beta")"
+                if [ -n "$beta_current" ] && [ "$(semver_compare "$beta_current" "$VERSION")" = "-1" ]; then
+                  write_cask_version "$beta" "$VERSION" "$sha"
+                fi
+              fi
+            fi
           fi
-          sed -i '' -E "s/version \"[^\"]*\"/version \"$VERSION\"/" "$cask"
-          sed -i '' -E "s/sha256 \"[^\"]*\"/sha256 \"$sha\"/" "$cask"
+
           git -C tap config user.name "github-actions[bot]"
           git -C tap config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git -C tap add "Casks/$cask_name.rb"
+          git -C tap add Casks
           if git -C tap diff --cached --quiet; then
-            echo "cask $cask_name already at $VERSION"
+            echo "casks already at $VERSION"
             exit 0
           fi
+          cask_name="palette"
+          [ "$PRERELEASE" = "true" ] && cask_name="palette@beta"
           git -C tap commit -qm "$cask_name: $VERSION"
           git -C tap push -q origin main
 
@@ -185,14 +439,25 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      attestations: read
     steps:
       - name: Verify the published asset
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"
           shasum -a 256 -c SHA256SUMS
-          unzip -q Palette-*.zip
+          gh attestation verify "Palette-$version.zip" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml" \
+            --source-ref "refs/tags/${GITHUB_REF_NAME}"
+          unzip -q "Palette-$version.zip"
           test -x Palette.app/Contents/MacOS/Palette
+          codesign --verify --deep --strict --verbose=2 Palette.app
           codesign -dv Palette.app
+          actual="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Palette.app/Contents/Info.plist)"
+          if [ "$actual" != "$version" ]; then
+            echo "::error title=Published app version mismatch::Palette.app is $actual but the tag is v$version."
+            exit 1
+          fi

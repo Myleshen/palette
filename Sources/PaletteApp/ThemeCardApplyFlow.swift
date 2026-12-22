@@ -29,11 +29,15 @@ enum ThemeCardApplyFlow {
         do {
             try saveConfig(next)
         } catch {
-            // The picture is already on the desktop; the next config write
-            // repairs the source rather than undoing the apply.
-            Log.shared.warn(
-                "Could not save the palette source: \(error.localizedDescription)",
-                source: "theming"
+            // The picture is already on the desktop, but the source was not
+            // saved and the palette run has not started. Say so instead of
+            // reporting a successful apply.
+            let message = "Desktop picture set, but the palette source could not be saved — "
+                + "\(name): \(error.localizedDescription)"
+            Log.shared.warn(message, source: "theming")
+            return (
+                ThemeGalleryApplyOutcome(message: message, failed: true),
+                config
             )
         }
         let result = await applyPalette(next.theming)

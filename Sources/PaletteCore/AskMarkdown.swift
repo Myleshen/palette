@@ -159,7 +159,18 @@ public enum AskMarkdown {
         return result
     }
 
+    /// Maximum inline nesting before nested markup is kept as literal text, so
+    /// hostile markdown cannot recurse without bound.
+    static let maxInlineDepth = 16
+
     public static func spans(_ source: String) -> [AskInlineSpan] {
+        spans(source, depth: 0)
+    }
+
+    private static func spans(_ source: String, depth: Int) -> [AskInlineSpan] {
+        guard depth < maxInlineDepth else {
+            return source.isEmpty ? [] : [AskInlineSpan(text: source)]
+        }
         var result: [AskInlineSpan] = []
         var plain = ""
         var index = source.startIndex
@@ -180,7 +191,7 @@ public enum AskMarkdown {
             code: Bool = false
         ) {
             flushPlain()
-            var innerSpans = spans(inner)
+            var innerSpans = spans(inner, depth: depth + 1)
             if innerSpans.isEmpty { innerSpans = [AskInlineSpan(text: inner)] }
             for var span in innerSpans {
                 span.bold = span.bold || bold
@@ -256,7 +267,7 @@ public enum AskMarkdown {
                     let urlText = String(source[source.index(after: openParen)..<closeParen])
                     if !label.isEmpty, let url = URL(string: urlText), isSafeLinkURL(url) {
                         flushPlain()
-                        var labelSpans = spans(label)
+                        var labelSpans = spans(label, depth: depth + 1)
                         if labelSpans.isEmpty { labelSpans = [AskInlineSpan(text: label)] }
                         for var span in labelSpans {
                             span.link = url
@@ -278,9 +289,11 @@ public enum AskMarkdown {
     }
 
     /// Only public https images are rendered; every other scheme, loopback,
-    /// link-local and private address stays text and is never fetched.
+    /// link-local and private literal stays text and is never fetched. This is
+    /// the non-blocking syntax check used while parsing; the actual loader
+    /// performs the async DNS preflight before any request.
     public static func isSafeImageURL(_ url: URL) -> Bool {
-        SafeURL.isSafeRemoteHTTPS(url)
+        SafeURL.isSyntacticallySafeRemoteHTTPS(url)
     }
 
     /// Links only ever open http/https. A `file:`, `javascript:` or custom

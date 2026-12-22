@@ -126,8 +126,9 @@ final class PaletteMenuController: NSWindowController {
     private let model = PaletteMenuModel()
     private let backdrop = NSVisualEffectView()
     private let solid = NSView()
-    private var hostingView: NSHostingView<PaletteMenuView>!
+    private var hostingView: PaletteMenuHostingView<PaletteMenuView>!
     private var clickMonitors: [Any] = []
+    private var keyMonitor: Any?
     private var resignObserver: NSObjectProtocol?
     private var onSelect: ((String) -> Void)?
     private var onDismiss: (() -> Void)?
@@ -153,9 +154,9 @@ final class PaletteMenuController: NSWindowController {
     var scriptRowCount: Int { model.selection.items.count }
     var scriptHighlightedID: String? { model.selection.highlightedID }
 
-    /// Script-only key path. Real events reach the panel's own keyDown; a
+    /// Script-only key path. Real events reach the local key monitor; a
     /// scripted run posts them here because no window owns the keyboard.
-    func scriptKey(_ event: NSEvent) -> Bool { handleKey(event) }
+    func scriptKey(_ event: NSEvent) -> Bool { handleMenuKey(event) }
 
     private init() {
         let panel = PaletteMenuPanel(
@@ -181,10 +182,9 @@ final class PaletteMenuController: NSWindowController {
             model: model,
             theme: theme,
             select: { [weak self] item in self?.activate(item) },
-            onCommand: { [weak self] command in self?.perform(command) ?? false },
             onQuery: { [weak self] text in self?.applyQuery(text) }
         )
-        hostingView = NSHostingView(rootView: view)
+        hostingView = PaletteMenuHostingView(rootView: view)
 
         backdrop.material = .menu
         backdrop.blendingMode = .behindWindow
@@ -200,7 +200,6 @@ final class PaletteMenuController: NSWindowController {
         panel.contentView = backdrop
         backdrop.addSubview(solid)
         backdrop.addSubview(hostingView)
-        panel.onKeyDown = { [weak self] event in self?.handleKey(event) ?? false }
 
         resignObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didResignActiveNotification,
@@ -272,7 +271,6 @@ final class PaletteMenuController: NSWindowController {
             model: model,
             theme: theme,
             select: { [weak self] item in self?.activate(item) },
-            onCommand: { [weak self] command in self?.perform(command) ?? false },
             onQuery: { [weak self] text in self?.applyQuery(text) },
             onRowBuilt: { [weak self] id in
                 self?.rowBuilds += 1
@@ -281,6 +279,7 @@ final class PaletteMenuController: NSWindowController {
         )
         updateAppearance()
         installClickMonitors()
+        installKeyMonitor()
         layout(in: visible)
         // One visible-page layout lets the scroll view exist; then the anchor
         // is a plain offset over the windowed list, not a scroll-to-far-row
@@ -290,23 +289,17 @@ final class PaletteMenuController: NSWindowController {
 
         guard let window else { return }
         previousKeyWindow = NSApp.keyWindow
+        // Never make the panel key: that would resign key on Settings or the
+        // launcher and paint the parent window inactive while the menu is open.
+        // A local key monitor routes arrows, typing and Esc while the parent
+        // stays key.
+        window.orderFront(nil)
         if WindowPresentation.isScripted {
-            window.orderFront(nil)
             Log.shared.info(
                 "Script mode: palette menu shown without activation "
                     + "(appActive=\(NSApp.isActive))",
                 source: "app"
             )
-        } else {
-            window.makeKeyAndOrderFront(nil)
-            window.orderFrontRegardless()
-        }
-        // Leave the panel as first responder so keyDown reaches it instead of
-        // SwiftUI's focus system. The filter field claims it when present.
-        window.makeFirstResponder(nil)
-        if model.searchable,
-           let field = hostingView.firstDescendant(of: PaletteSearchTextField.self) {
-            window.makeFirstResponder(field)
         }
 
         if WindowPresentation.isScripted {
@@ -327,6 +320,7 @@ final class PaletteMenuController: NSWindowController {
     func hide() {
         guard let window, window.isVisible else { return }
         removeClickMonitors()
+        removeKeyMonitor()
         model.dismiss()
         window.orderOut(nil)
         if let previousKeyWindow,
@@ -433,6 +427,64 @@ final class PaletteMenuController: NSWindowController {
             NSEvent.removeMonitor(monitor)
         }
         clickMonitors.removeAll()
+    }
+
+    /// The panel is never key, so keys arrive at whatever window is key and are
+    /// routed here before that window sees them.
+    private func installKeyMonitor() {
+        removeKeyMonitor()
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+            guard let self, let window = self.window, window.isVisible else { return event }
+            return self.handleMenuKey(event) ? nil : event
+        }
+    }
+
+    private func removeKeyMonitor() {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+        }
+        keyMonitor = nil
+    }
+
+    /// Returns true when the menu consumed the key. Every handled key is
+    /// consumed, including command shortcuts, so the focused window under the
+    /// non-key panel never receives typing or editing commands.
+    private func handleMenuKey(_ event: NSEvent) -> Bool {
+        switch PaletteMenuKeyHandling.resolve(
+            keyCode: event.keyCode,
+            modifiers: event.modifierFlags,
+            characters: event.characters,
+            key: event.charactersIgnoringModifiers,
+            query: model.query,
+            searchable: model.searchable
+        ) {
+        case .command(let command):
+            return perform(command)
+        case .setQuery(let text):
+            applyQuery(text)
+            return true
+        case .paste:
+            let pasted = NSPasteboard.general.string(forType: .string) ?? ""
+            let filtered = PaletteMenuKeyHandling.filterPastedText(pasted)
+            if !filtered.isEmpty { applyQuery(model.query + filtered) }
+            return true
+        case .copyQuery:
+            copyQueryToPasteboard()
+            return true
+        case .cutQuery:
+            copyQueryToPasteboard()
+            applyQuery("")
+            return true
+        case .consume:
+            return true
+        }
+    }
+
+    private func copyQueryToPasteboard() {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(model.query, forType: .string)
+        ClipboardMonitor.notePaletteWrite(pasteboard.changeCount)
     }
 
     // MARK: - Actions and keys
@@ -586,24 +638,106 @@ private extension NSView {
     }
 }
 
-/// The panel must take key events for arrows, Return and Esc without activating
-/// the app, and must never be the main window.
+/// The panel never becomes key: Settings and the launcher keep their active
+/// look while it is open. A local key monitor handles typing and navigation.
 private final class PaletteMenuPanel: NSPanel {
-    var onKeyDown: ((NSEvent) -> Bool)?
-
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
-
-    override func keyDown(with event: NSEvent) {
-        if onKeyDown?(event) == true { return }
-        super.keyDown(with: event)
-    }
 }
 
-/// A key the panel understands, from either the panel itself or the search
-/// field's field editor.
-enum PaletteMenuCommand {
+/// First click selects a row even though the panel is not key.
+final class PaletteMenuHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+/// A key the panel understands.
+enum PaletteMenuCommand: Equatable {
     case up, down, confirm, cancel
+}
+
+/// One pure key decision, so command-key consumption and dead-key behavior
+/// are tested without posting events through the window server.
+enum PaletteMenuKeyAction: Equatable {
+    case command(PaletteMenuCommand)
+    case setQuery(String)
+    case paste
+    case copyQuery
+    case cutQuery
+    case consume
+}
+
+enum PaletteMenuKeyHandling {
+    static func resolve(
+        keyCode: UInt16,
+        modifiers: NSEvent.ModifierFlags,
+        characters: String?,
+        key: String?,
+        query: String,
+        searchable: Bool
+    ) -> PaletteMenuKeyAction {
+        let flags = modifiers.intersection(.deviceIndependentFlagsMask)
+        switch keyCode {
+        case 53: return .command(.cancel)
+        case 36, 76: return .command(.confirm)
+        case 125: return .command(.down)
+        case 126: return .command(.up)
+        default: break
+        }
+
+        if flags.contains(.command) {
+            // The menu owns every key while it is open; command shortcuts must
+            // never reach the focused window underneath.
+            guard searchable else { return .consume }
+            let equivalent = (key ?? "").lowercased()
+            switch equivalent {
+            case "c":
+                return query.isEmpty ? .consume : .copyQuery
+            case "x":
+                return query.isEmpty ? .consume : .cutQuery
+            case "v":
+                return .paste
+            case "a":
+                // Selection is not tracked in the model; swallow select-all.
+                return .consume
+            default:
+                if keyCode == 51 || keyCode == 117 {
+                    return query.isEmpty ? .consume : .setQuery("")
+                }
+                return .consume
+            }
+        }
+        // Control and option combos belong to menu shortcuts or dead-key input
+        // we cannot compose without a field editor; swallow instead of leaking.
+        if flags.contains(.control) || flags.contains(.option) { return .consume }
+        guard searchable else { return .consume }
+
+        switch keyCode {
+        case 51, 117: // Delete, forward delete
+            guard let characters, !characters.isEmpty, !query.isEmpty else { return .consume }
+            return .setQuery(String(query.dropLast()))
+        default:
+            guard let characters, !characters.isEmpty,
+                  characters.rangeOfCharacter(from: .controlCharacters) == nil,
+                  characters.rangeOfCharacter(from: .newlines) == nil else {
+                // Dead-key presses and function keys can have no composed text.
+                return .consume
+            }
+            return .setQuery(query + characters)
+        }
+    }
+
+    static func filterPastedText(_ text: String) -> String {
+        var result = ""
+        for scalar in text.unicodeScalars {
+            if scalar == "\n" || scalar == "\r" || scalar == "\t" {
+                result.append(" ")
+            } else if scalar.value >= 0x20, scalar.value != 0x7F,
+                      !(0xF700...0xF8FF).contains(scalar.value) {
+                result.unicodeScalars.append(scalar)
+            }
+        }
+        return result
+    }
 }
 
 /// Watches the panel's own NSScrollView so the window can grow upward before
@@ -696,7 +830,6 @@ struct PaletteMenuView: View {
     @ObservedObject var model: PaletteMenuModel
     let theme: Theme
     let select: (PaletteMenuItem) -> Void
-    let onCommand: (PaletteMenuCommand) -> Bool
     let onQuery: (String) -> Void
     /// Script mode uses this to report how many rows a menu really builds.
     var onRowBuilt: ((String) -> Void)? = nil
@@ -709,8 +842,7 @@ struct PaletteMenuView: View {
                 PaletteMenuSearchBar(
                     text: model.query,
                     theme: theme,
-                    onChange: onQuery,
-                    onCommand: onCommand
+                    onChange: onQuery
                 )
             }
             ScrollView {
@@ -840,14 +972,12 @@ private struct PaletteMenuRow: View {
     }
 }
 
-/// Filter field for long menus. It lives in the panel, so it never activates
-/// the app: the panel is a nonactivating key window and the field editor takes
-/// first responder there.
+/// Filter field for long menus. It displays the model's query while the
+/// panel's local key monitor handles typing, so the app never activates.
 private struct PaletteMenuSearchBar: View {
     let text: String
     let theme: Theme
     let onChange: (String) -> Void
-    let onCommand: (PaletteMenuCommand) -> Bool
 
     var body: some View {
         HStack(spacing: 6) {
@@ -861,12 +991,12 @@ private struct PaletteMenuSearchBar: View {
                         .foregroundStyle(theme.color(theme.palette.fgMuted))
                         .allowsHitTesting(false)
                 }
-                PaletteMenuSearchField(
-                    text: text,
-                    theme: theme,
-                    onChange: onChange,
-                    onCommand: onCommand
-                )
+                Text(text)
+                    .font(.system(size: 12))
+                    .foregroundStyle(theme.color(theme.palette.fg))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             if !text.isEmpty {
                 Button {
@@ -889,85 +1019,6 @@ private struct PaletteMenuSearchBar: View {
         }
     }
 }
-
-private struct PaletteMenuSearchField: NSViewRepresentable {
-    let text: String
-    let theme: Theme
-    let onChange: (String) -> Void
-    let onCommand: (PaletteMenuCommand) -> Bool
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onChange: onChange, onCommand: onCommand)
-    }
-
-    func makeNSView(context: Context) -> PaletteSearchTextField {
-        let field = PaletteSearchTextField()
-        field.delegate = context.coordinator
-        field.isBordered = false
-        field.drawsBackground = false
-        field.focusRingType = .none
-        field.font = .systemFont(ofSize: 12)
-        field.textColor = theme.nsColor(theme.palette.fg)
-        field.placeholderString = nil
-        field.usesSingleLineMode = true
-        field.cell?.isScrollable = true
-        field.cell?.wraps = false
-        field.stringValue = text
-        return field
-    }
-
-    func updateNSView(_ field: PaletteSearchTextField, context: Context) {
-        context.coordinator.onChange = onChange
-        context.coordinator.onCommand = onCommand
-        field.textColor = theme.nsColor(theme.palette.fg)
-        if field.stringValue != text {
-            field.stringValue = text
-            field.window?.makeFirstResponder(field)
-        }
-    }
-
-    static func dismantleNSView(_ field: PaletteSearchTextField, coordinator: Coordinator) {
-        field.delegate = nil
-    }
-
-    final class Coordinator: NSObject, NSTextFieldDelegate {
-        var onChange: (String) -> Void
-        var onCommand: (PaletteMenuCommand) -> Bool
-
-        init(
-            onChange: @escaping (String) -> Void,
-            onCommand: @escaping (PaletteMenuCommand) -> Bool
-        ) {
-            self.onChange = onChange
-            self.onCommand = onCommand
-        }
-
-        func controlTextDidChange(_ note: Notification) {
-            guard let field = note.object as? NSTextField else { return }
-            onChange(field.stringValue)
-        }
-
-        /// Arrows and Return arrive as commands because the field editor, not
-        /// the panel, owns the keyboard while the user is typing.
-        func control(
-            _ control: NSControl,
-            textView: NSTextView,
-            doCommandBy commandSelector: Selector
-        ) -> Bool {
-            switch commandSelector {
-            case #selector(NSResponder.moveUp(_:)): return onCommand(.up)
-            case #selector(NSResponder.moveDown(_:)): return onCommand(.down)
-            case #selector(NSResponder.insertNewline(_:)): return onCommand(.confirm)
-            case #selector(NSResponder.cancelOperation(_:)): return onCommand(.cancel)
-            default: return false
-            }
-        }
-    }
-}
-
-/// Marker type so the panel can find the filter field and focus it after the
-/// window is key; the field editor then owns arrows, Return and Esc.
-final class PaletteSearchTextField: NSTextField {}
 
 /// A compact dropdown button that opens `PaletteMenuController`. Its anchor is
 /// the real NSView frame, so the panel hangs under the control.

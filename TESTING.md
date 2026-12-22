@@ -17,14 +17,16 @@ command.
 | File | What is covered |
 |---|---|
 | `CoreTests` | query parsing and completion, ranking, frecency math, calculator, scope globs, config defaults, theme composition, app lookup |
+| `UpdateTests`, `UpdateChannelTests` | semantic version ordering and build metadata, release parsing, stable/beta channel selection, offer and command rules, cache restore, channel switching and notifications |
+| `SettingsLogicTests`, `SettingsSearchCoverageTests` | plugin status and permission presentation, contextual Allow/Reset rules, Settings search coverage and reset behaviour |
 | `StorageTests` | SQLite migrations, frecency round-trip, metadata, clipboard dedupe/cap |
-| `ClipboardCaptureTests` | capture policy (concealed wins, ignored apps), `ignored_apps` config round-trip, copy-only paste targets |
+| `ClipboardCaptureTests` | capture policy (concealed wins, ignored apps, default password-manager exclusions), `ignored_apps` config round-trip and invalid-type diagnostics, copy-only paste targets |
 | `ClipboardSearchIndexTests` | the clipboard search snapshot: rebuild on history change, pinned ranking, folded scoring |
 | `PathsEngineTests` | fd enumeration, excludes, fzf ranking, weird filenames |
 | `ManifestTests` | legacy command provider manifest parsing and validation diagnostics |
 | `PluginManifestTests` | `plugin.toml` manifest parsing and validation diagnostics: id/directory, protocol, capabilities, triggers, permissions, env, requires, settings |
 | `JSONRPCTests` | JSON-RPC 2.0 NDJSON codec: framing, ids, notifications, error codes, 1 MiB frame cap and split reads |
-| `PluginHostTests` | plugin discovery, lifecycle, permissions/consent, `plugins.db` secrets, host services, streaming, capability ops and the legacy `provider.toml` shim |
+| `PluginHostTests` | plugin discovery, lifecycle, permissions/consent, encrypted `plugins.db` secrets and key migration, host services, streaming, capability ops and the legacy `provider.toml` shim |
 | `PluginSDKTests`, `PluginSDKRowExtrasTests` | plugin SDK framing, handshake, correlated host requests, capability handlers, row/action extras |
 | `BitwardenPluginIntegrationTests`, `GitHubPluginIntegrationTests`, `GitHubBranchesTests` | bundled `bitwarden` and `github` plugins through the host: triggers, rows, setup/error rows, actions, capability ops and `/ghb` branches |
 | `FilesPluginIntegrationTests` | bundled `neo`/`neof` files plugin: manifest, triggers/generic selection, rows/actions, browse/freeform, missing tools, consent, cache, settings reload and `files.*` ops |
@@ -32,7 +34,7 @@ command.
 | `OnePasswordExamplePluginTests` | `Resources/Examples/plugins/sh.1password` copied to a clean plugins directory: manifest validation, `/pw` rows, copy actions, consent denial, missing secret/`op`, `passwords.*` ops with fake `op` |
 | `CapabilityRegistryTests` | generic triggers, `[capabilities]` selection, fallback reasons, precedence, placeholder rows and Settings picker state |
 | `PaletteSocketTests`, `PaletteSocketBackendJSONTests` | Unix socket protocol/server/client/backend: handshake, search/watch/cancel/action/plugins/clipboard/theme, 0600 socket/0700 dir and JSON row codec |
-| `PaletteCLITests`, `PaletteMCPTests` | headless `PaletteCLI` parsing/dispatch, exit codes, local `plugins validate`, hermetic git install, MCP initialize/ping/tools/list/tools/call |
+| `PaletteCLITests`, `PaletteMCPTests` | headless `PaletteCLI` parsing/dispatch, exit codes, local `plugins validate`, hermetic git install, `skills list|path|install`, MCP initialize/ping/tools/list/tools/call |
 | `AutoWallpaperTests`, `CronConfigTests`, `CronScheduleTests`, `CronSchedulerTests`, `CronStoreTests`, `CronExecutionTests`, `CronProviderTests`, `LinkwardenTests`, `PortProviderTests` | 2.25.0 features: auto wallpaper rotation, cron config/schedule/scheduler/store/execution/provider, Linkwarden config/client/provider/token store, full-command port preview/search |
 | `AskTests` | Ask config round-trip without secrets, free-first model order, endpoint scoping, response/error parsing, quota fallback, invalid-key endpoint skipping, Settings model precedence, streaming, saved chats and sources, markdown blocks/tables/images, web-search parsing and the untrusted system note |
 | `KeepAwakeTests` | keep-awake start/stop, timed expiry, provider rows/actions, clamshell toggle independence, clamshell flag cleanup, AC/battery guard transitions |
@@ -45,7 +47,7 @@ command.
 | `ProcessRunnerTests` | environment, process-group cleanup, large stdout draining and timeout |
 | `ControllerIntegrationTests` | the real `SearchController`/`AskWindowController`: hide resets the query and selection, terminal/scratchpad/preview replace each other, and opening Ask leaves the panel's draft alone |
 | `CheatsheetTests` | extension filter and previews, setup/empty rows, and a `[cheatsheets] folders` entry written to `config.toml` reaching the provider through `ConfigLoader` |
-| `PaletteMenuTests` | menu row rules, separator/disabled skipping, search/filter, and the rows the real `paletteMenuPickerItems` builder makes |
+| `PaletteMenuTests`, `PaletteMenuControllerTests` | menu row rules, separator/disabled skipping, search/filter, and the rows the real `paletteMenuPickerItems` builder makes; the panel stays non-key with its parent still key, the local key monitor routes arrows/typing/backspace/Return/Esc, first click selects a row and an outside click dismisses and is consumed |
 | `ThemeCardsTests`, `ThemeFanTests` | deck order (wallpaper first), filtering, favourites, wallpaper listing, fan geometry, thumbnail cache, open/flip timings |
 | `ThemeFormatTests`, `ThemeIDTests` | per-format generated syntax (Lua/KDL/TOML/XML headers), display-name → id resolution and migration |
 | `ThemingIncludesTests`, `ThemingReloadTests`, `ThemingTests` | marker blocks per format, created-file removal, backup/Revert, per-target reload truth, palette extraction |
@@ -128,15 +130,24 @@ HELPER=build/Palette.app/Contents/Helpers/palette
 "$HELPER" plugins enable bitwarden
 "$HELPER" plugins disable bitwarden
 "$HELPER" plugins install git+file:///path/to/plugin-repo --ref main
+"$HELPER" skills list
+"$HELPER" skills path
+"$HELPER" skills install palette --dir /tmp/palette-skills --force
 "$HELPER" mcp                        # drive with an MCP stdio client
 ```
 
 The socket is `$XDG_STATE_HOME/palette/palette.sock` (default
 `~/.local/state/palette/palette.sock`), mode `0600` inside a `0700` directory.
 When the app is not running every socket command prints
-`Palette is not running` and exits 2; `plugins validate` and `plugins install`
-still run locally. `mcp` exposes `palette_search`, `palette_action`,
-`palette_clipboard` and `palette_theme` over stdio.
+`Palette is not running` and exits 2; `plugins validate`, `plugins install` and
+the `skills` commands run locally. `skills list` names the bundled `palette`
+and `palette-plugin` skills with descriptions, `skills path` prints the bundled
+skills directory, and `skills install <name>... --dir <dir> --force` copies the
+named skills to `--dir` (default `~/.agents/skills`, or
+`PALETTE_AGENT_SKILLS_DIR` when set) without overwriting unless `--force` is
+passed.
+`mcp` exposes `palette_search`, `palette_action`, `palette_clipboard` and
+`palette_theme` over stdio.
 
 ## Unattended UI harness
 
@@ -279,8 +290,11 @@ dump exposes `paletteMenuOpen`, `paletteMenuRows`, `paletteMenuHighlight` and
 stands in for a global hotkey callback and increments `paletteMenuProbe`; a
 native tracking loop would block that callback until the menu closed.
 `key=` routes Up/Down/Return/Esc to the open panel. The row model behind both
-panels is pinned in `PaletteMenuTests` and `StatusPanelMenuTests`; the e2e suite
-does not re-check it.
+panels is pinned in `PaletteMenuTests` and `StatusPanelMenuTests`;
+`PaletteMenuControllerTests` hosts real windows to prove the menu panel never
+becomes key (the parent stays key), its local key monitor routes typing and
+navigation, and first-click row selection plus consumed outside clicks still
+work. The e2e suite does not re-check it.
 
 What remains human-only: the system app menu bar, Services, file panels,
 first-run and TCC alerts, and confirming that a real Carbon hotkey still fires
@@ -587,16 +601,28 @@ before rendering. Run it after any change to `SettingsView`.
 
 ## Release integrity
 
-`.github/workflows/release.yml` runs only on a `v*` tag that is on `main`, and
-refuses a tag whose version disagrees with `Resources/Info.plist`. It runs the
-tests, builds the zip, attests it with GitHub build provenance, writes
+`.github/workflows/release.yml` runs only on a `v*` tag whose commit is on
+`main` or `release-2.x`, and refuses a tag whose version is not SemVer or
+disagrees with `Resources/Info.plist` or `CHANGELOG.md`. It runs the tests,
+builds the zip, attests it with GitHub build provenance, writes
 `SHA256SUMS`, and publishes the release as a draft first — immutable releases
 cannot be edited afterwards, so the notes and assets are fixed while it is still
-a draft, then the workflow flips it. A `smoke` job then downloads the published
-assets back the way a user does, checks `shasum -a 256 -c SHA256SUMS`, unzips
-the app, and runs `codesign -dv`. The same two commands verify a download
-(`gh attestation verify Palette-<version>.zip --repo Myleshen/palette` and
-`shasum -a 256 -c SHA256SUMS`), documented in README → Release integrity.
+a draft, then the workflow flips it. The workflow also refuses to downgrade a
+newer stable or beta cask, marks older-track releases `--latest=false`, fails
+fast when `TAP_DEPLOY_KEY` is missing, and verifies GitHub's pinned SSH host
+keys before updating the tap.
+
+A `smoke` job then downloads the published assets back the way a user does,
+checks `shasum -a 256 -c SHA256SUMS`, verifies build provenance with
+`gh attestation verify`, unzips the app, checks
+`codesign --verify --deep --strict`, and confirms the app's
+`CFBundleShortVersionString` matches the tag. The same commands verify a
+download (`gh attestation verify Palette-<version>.zip --repo Myleshen/palette`
+and `shasum -a 256 -c SHA256SUMS`), documented in README → Release integrity.
+
+`Scripts/release-check.sh` uses a locally installed `openspec` when present;
+on CI it downloads the pinned `@fission-ai/openspec@2.2.0` tarball, checks its
+SHA-512 SRI, and installs it with npm scripts disabled.
 
 ## Manual macOS checklist
 
@@ -698,7 +724,9 @@ Run `make run`, then work through this list. Items marked ⚠ require permission
 - [ ] Copy `Resources/Examples/plugins/sh.1password` to
       `~/.config/palette/plugins/sh.1password`; the first `/pw` shows the
       permission consent (Allow / Allow Once / Deny); denying leaves a visible
-      permission row, and Settings → Plugins can Allow or Reset it.
+      permission row, and Settings → Plugins can Allow or Reset it. The
+      README **Create a plugin** tutorial is a smaller runnable `/hello` example
+      that covers the manifest, handshake, search/invoke loop and validation.
 - [ ] Missing `api_token` shows the setup row; missing `op` shows the install
       row with `brew install 1password-cli`.
 - [ ] Settings → Plugins shows the bundled plugins and capability pickers;
@@ -706,6 +734,9 @@ Run `make run`, then work through this list. Items marked ⚠ require permission
       falls back with a visible reason row. Changes apply without a restart.
 - [ ] `build/Palette.app/Contents/Helpers/palette plugins validate` accepts the
       bundled and example manifests; `plugins list` works while Palette runs.
+- [ ] `palette skills list` names `palette` and `palette-plugin`; `skills path`
+      points at the bundled skills directory; `skills install palette --dir
+      <tmp>` copies it and refuses to overwrite without `--force`.
 - [ ] With Palette running, `palette search`, `palette action` and
       `palette watch` work; with it closed they exit 2 with
       `Palette is not running`. `$XDG_STATE_HOME/palette/palette.sock` is 0600
@@ -881,8 +912,10 @@ current build.
   and the prompt read “Master password for …”; after unlocking through the real
   secure prompt, `/bw`, `/bwn`, and `/bwu` shared one session with no repeated
   password prompt. A saved web app opened as
-  `Helium --app=https://music.youtube.com --user-data-dir=…/Palette/WebApps/helium`,
-  producing a standalone YouTube Music window with no tabs or address bar.
+  `Helium --app=https://music.youtube.com`, producing a standalone YouTube
+  Music window with no tabs or address bar (web apps now use the browser's
+  normal profile; Palette no longer passes `--user-data-dir` or creates a
+  `WebApps` profile root).
   Pressing the saved shortcut `ctrl+alt+m` launched the identical app-mode
   command instead of Safari. The 1.6.0 build offered a segmented
   Top/Center/Bottom control; the Bottom option was removed in 1.7.1 because it

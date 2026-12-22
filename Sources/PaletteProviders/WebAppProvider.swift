@@ -116,10 +116,24 @@ public actor WebAppProvider: PaletteProvider {
         // Rows are returned with the globe immediately. Cached icons are
         // applied now and new ones are fetched in the background, so the next
         // search fills them in without this one waiting on the network.
-        for (index, url) in urls.enumerated() {
-            if let base64 = await FaviconStore.shared.cachedIcon(for: url) {
-                items[index].icon = .base64(base64)
+        var index = 0
+        while index < urls.count {
+            let end = min(index + 8, urls.count)
+            let batch = index..<end
+            var cached: [Int: String] = [:]
+            await withTaskGroup(of: (Int, String?).self) { group in
+                for i in batch where !urls[i].isEmpty {
+                    let url = urls[i]
+                    group.addTask { (i, await FaviconStore.shared.cachedIcon(for: url)) }
+                }
+                for await result in group {
+                    if let base64 = result.1 { cached[result.0] = base64 }
+                }
             }
+            for (i, base64) in cached {
+                items[i].icon = .base64(base64)
+            }
+            index = end
         }
         if favicons {
             for url in urls where !url.isEmpty {

@@ -396,17 +396,21 @@ public struct PluginManifest: Equatable, Sendable {
         return capabilities.contains(match.capability) ? match.capability : nil
     }
 
-    /// The first entry element resolved against `directoryURL` unless already absolute.
+    /// The first entry element resolved against `directoryURL`, only when it
+    /// stays inside the plugin directory (no `..`, absolute escape or symlink
+    /// pointing elsewhere).
     public var resolvedEntryURL: URL? {
         guard let first = entry.first else { return nil }
-        return pluginResolvedEntryPath(first, in: directoryURL)
+        let resolved = pluginResolvedEntryPath(first, in: directoryURL)
+        return pluginEntryIsContained(resolved, in: directoryURL) ? resolved : nil
     }
 
-    /// Entry argv with the first element resolved to an absolute path.
+    /// Entry argv with the first element resolved to an absolute path inside
+    /// the plugin directory.
     public func resolvedEntryArguments() -> [String] {
-        guard let first = entry.first else { return [] }
+        guard let resolved = resolvedEntryURL else { return [] }
         var args = entry
-        args[0] = pluginResolvedEntryPath(first, in: directoryURL).path
+        args[0] = resolved.path
         return args
     }
 }
@@ -595,14 +599,18 @@ public enum PluginManifestLoader {
         }
         if let first = entryFirstArgument, !first.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let resolved = pluginResolvedEntryPath(first, in: dir)
-            var isDirectory: ObjCBool = false
-            let exists = FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDirectory)
-            if !exists {
-                fail("entry[0]", "entry executable not found: \(resolved.path)")
-            } else if isDirectory.boolValue {
-                fail("entry[0]", "entry is not an executable file: \(resolved.path)")
-            } else if !FileManager.default.isExecutableFile(atPath: resolved.path) {
-                fail("entry[0]", "entry is not executable: \(resolved.path)")
+            if !pluginEntryIsContained(resolved, in: dir) {
+                fail("entry[0]", "entry executable must stay inside the plugin directory: \(first)")
+            } else {
+                var isDirectory: ObjCBool = false
+                let exists = FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDirectory)
+                if !exists {
+                    fail("entry[0]", "entry executable not found: \(resolved.path)")
+                } else if isDirectory.boolValue {
+                    fail("entry[0]", "entry is not an executable file: \(resolved.path)")
+                } else if !FileManager.default.isExecutableFile(atPath: resolved.path) {
+                    fail("entry[0]", "entry is not executable: \(resolved.path)")
+                }
             }
         }
 
@@ -1028,6 +1036,17 @@ private func pluginResolvedEntryPath(_ path: String, in directory: URL) -> URL {
         return URL(fileURLWithPath: path).standardizedFileURL
     }
     return URL(fileURLWithPath: path, relativeTo: directory.standardizedFileURL).standardizedFileURL
+}
+
+/// True when the standardized and symlink-resolved entry path stays inside the
+/// plugin directory. A relative `..`, an absolute path elsewhere or a symlink
+/// pointing out of the directory all fail.
+private func pluginEntryIsContained(_ entry: URL, in directory: URL) -> Bool {
+    let root = directory.standardizedFileURL.resolvingSymlinksInPath().path
+    let rootPath = root.hasSuffix("/") ? String(root.dropLast()) : root
+    guard !rootPath.isEmpty else { return false }
+    let resolved = entry.standardizedFileURL.resolvingSymlinksInPath().path
+    return resolved.hasPrefix(rootPath + "/")
 }
 
 private func jsonValue(fromTOML value: TOMLValueConvertible) -> JSONValue? {

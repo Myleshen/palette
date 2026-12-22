@@ -26,6 +26,7 @@ private actor PromptScriptBridge: HostBridge {
         var kind: PromptKind
         var title: String
         var placeholder: String?
+        var options: [String] = []
     }
 
     private(set) var prompts: [Prompt] = []
@@ -54,6 +55,17 @@ private actor PromptScriptBridge: HostBridge {
         validation: PromptValidation
     ) async -> String? {
         await prompt(kind: kind, title: title, placeholder: placeholder)
+    }
+
+    func prompt(
+        kind: PromptKind,
+        title: String,
+        placeholder: String?,
+        options: [String]
+    ) async -> String? {
+        prompts.append(Prompt(kind: kind, title: title, placeholder: placeholder, options: options))
+        guard !answers.isEmpty else { return nil }
+        return answers.removeFirst()
     }
 
     func notify(_ message: String) async {
@@ -145,6 +157,25 @@ final class CronProviderTests: XCTestCase {
             home: root.path,
             calendar: utcCalendar()
         )
+    }
+
+    private func makeScript(
+        home: URL,
+        relativePath: String = "bin/backup.sh",
+        body: String = "#!/bin/sh\necho backup\n",
+        executable: Bool = true
+    ) throws -> String {
+        let url = home.appendingPathComponent(relativePath)
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try body.write(to: url, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: executable ? 0o755 : 0o644],
+            ofItemAtPath: url.path
+        )
+        return "~/" + relativePath
     }
 
     private func configScript(
@@ -321,8 +352,9 @@ final class CronProviderTests: XCTestCase {
         let scheduler = makeScheduler(
             root: root, store: store, executor: executor, notifier: notifier, clock: clock
         )
+        let scriptPath = try makeScript(home: root)
         let bridge = PromptScriptBridge(answers: [
-            "Nightly Backup", "echo hi", "*/15 * * * *", "/bin/sh", "~/dev", "3",
+            "Nightly Backup", scriptPath, "*/15 * * * *", "/bin/sh", "~/dev", "3",
         ])
         let provider = CronProvider(
             store: store,
@@ -341,14 +373,16 @@ final class CronProviderTests: XCTestCase {
 
         let prompts = await bridge.prompts
         XCTAssertEqual(prompts.count, 6)
-        XCTAssertEqual(prompts.map(\.kind), [.text, .text, .text, .text, .text, .text])
+        XCTAssertEqual(prompts.map(\.kind), [.text, .text, .text, .choice, .text, .text])
         XCTAssertEqual(prompts[0].title, "Script name")
-        XCTAssertEqual(prompts[1].title, "Shell command")
+        XCTAssertEqual(prompts[1].title, "Script path")
+        XCTAssertEqual(prompts[1].placeholder, "~/scripts/backup.sh")
         XCTAssertTrue(prompts[2].title.contains("5 fields"))
         XCTAssertEqual(prompts[2].placeholder, "0 9 * * *")
-        XCTAssertTrue(prompts[3].title.contains("/bin/sh"), "shell prompt lists installed shells")
-        XCTAssertTrue(prompts[3].title.contains("installed"))
+        XCTAssertEqual(prompts[3].title, "Shell")
         XCTAssertEqual(prompts[3].placeholder, "/bin/sh", "default shell is $SHELL")
+        XCTAssertTrue(prompts[3].options.contains("/bin/sh"))
+        XCTAssertTrue(prompts[3].options.allSatisfy { $0.hasPrefix("/") })
         XCTAssertTrue(prompts[4].title.contains("Working directory"))
         XCTAssertTrue(prompts[5].title.contains("Keep last outputs"))
 
@@ -358,7 +392,7 @@ final class CronProviderTests: XCTestCase {
         let script = loaded.config.scripts[0]
         XCTAssertEqual(script.id, "nightly-backup")
         XCTAssertEqual(script.name, "Nightly Backup")
-        XCTAssertEqual(script.command, "echo hi")
+        XCTAssertEqual(script.command, scriptPath)
         XCTAssertEqual(script.schedule, "*/15 * * * *")
         XCTAssertEqual(script.shell, "/bin/sh")
         XCTAssertEqual(script.cwd, "~/dev")
@@ -375,7 +409,7 @@ final class CronProviderTests: XCTestCase {
 
         // A second script with defaults and the same name gets a unique id.
         let secondBridge = PromptScriptBridge(answers: [
-            "Nightly Backup", "echo two", "0 9 * * *", "", "", "",
+            "Nightly Backup", scriptPath, "0 9 * * *", "/bin/sh", "", "",
         ])
         let secondProvider = CronProvider(
             store: store,
@@ -391,6 +425,7 @@ final class CronProviderTests: XCTestCase {
         let reloaded = CronConfigLoader.load(from: configURL)
         XCTAssertEqual(reloaded.config.scripts.map(\.id), ["nightly-backup", "nightly-backup-2"])
         let second = reloaded.config.scripts[1]
+        XCTAssertEqual(second.command, scriptPath)
         XCTAssertEqual(second.shell, "/bin/sh")
         XCTAssertEqual(second.cwd, "")
         XCTAssertEqual(second.keep, 5)
@@ -404,14 +439,31 @@ final class CronProviderTests: XCTestCase {
         let original = [configScript()]
         try CronConfigStore.save(original, to: configURL)
         let originalBytes = try Data(contentsOf: configURL)
+        let scriptPath = try makeScript(home: root)
+        _ = try makeScript(home: root, relativePath: "bin/not-exec.sh", executable: false)
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent("bin/folder.sh"),
+            withIntermediateDirectories: true
+        )
+        let outsideShellPath = root.appendingPathComponent("bin/fake-shell").path
+        try "#!/bin/sh\n".write(toFile: outsideShellPath, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755],
+            ofItemAtPath: outsideShellPath
+        )
 
         let cases: [(answers: [String?], expected: String)] = [
             ([""], "Script name is required"),
-            (["Bad", ""], "Command is required"),
-            (["Bad", "echo hi", "not cron"], "Invalid schedule"),
-            (["Bad", "echo hi", "* * * * *", "zsh"], "absolute path"),
-            (["Bad", "echo hi", "* * * * *", "/no/such/shell"], "not an executable file"),
-            (["Bad", "echo hi", "* * * * *", "/bin/sh", "", "0"], "Keep must be a whole number"),
+            (["Bad", ""], "Script path is required"),
+            (["Bad", "relative/backup.sh"], "absolute or ~ path"),
+            (["Bad", "~/bin/missing.sh"], "does not exist"),
+            (["Bad", "~/bin/folder.sh"], "is a directory"),
+            (["Bad", "~/bin/not-exec.sh"], "not executable"),
+            (["Bad", scriptPath, "not cron"], "Invalid schedule"),
+            (["Bad", scriptPath, "* * * * *", "zsh"], "absolute path"),
+            (["Bad", scriptPath, "* * * * *", "/no/such/shell"], "not an installed executable"),
+            (["Bad", scriptPath, "* * * * *", outsideShellPath], "not an installed executable"),
+            (["Bad", scriptPath, "* * * * *", "/bin/sh", "", "0"], "Keep must be a whole number"),
         ]
         for testCase in cases {
             let bridge = PromptScriptBridge(answers: testCase.answers)
@@ -458,8 +510,10 @@ final class CronProviderTests: XCTestCase {
         XCTAssertTrue(cancelNotifications.isEmpty)
         XCTAssertEqual(try Data(contentsOf: configURL), originalBytes)
 
-        // Shell prompt still lists installed shells even when the answer rejects it.
-        let shellBridge = PromptScriptBridge(answers: ["Bad", "echo hi", "* * * * *", "zsh"])
+        // Shell prompt is a choice listing only the discovered executable shells.
+        let shellBridge = PromptScriptBridge(
+            answers: ["Bad", scriptPath, "* * * * *", "zsh"]
+        )
         let shellProvider = CronProvider(
             store: store,
             bridge: shellBridge,
@@ -474,7 +528,9 @@ final class CronProviderTests: XCTestCase {
             action: PaletteAction(id: "add", title: "New", kind: .custom, value: .text(""))
         )
         let prompts = await shellBridge.prompts
-        XCTAssertTrue(prompts[3].title.contains("/bin/zsh"))
+        XCTAssertEqual(prompts[3].kind, .choice)
+        XCTAssertEqual(prompts[3].title, "Shell")
+        XCTAssertTrue(prompts[3].options.contains("/bin/zsh"))
         XCTAssertEqual(prompts[3].placeholder, "/bin/zsh")
     }
 

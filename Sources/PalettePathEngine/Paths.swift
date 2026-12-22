@@ -342,18 +342,16 @@ public struct RankingPathRanker: FuzzyPathRanking {
             return PathOrdering.shallowest(paths, limit: limit)
         }
 
-        let terms = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
-        var scored: [(path: String, score: Double)] = []
+        let foldedTerms = trimmed.split(whereSeparator: \.isWhitespace).map { Ranking.normalize(String($0)) }
+        var scored: [(path: String, score: Double, depth: Int)] = []
         for path in paths {
-            if let score = Ranking.score(terms: terms, candidate: path) {
-                scored.append((path, score))
+            if let score = Ranking.score(foldedTerms: foldedTerms, foldedCandidate: Ranking.normalize(path)) {
+                scored.append((path, score, PathOrdering.depth(path)))
             }
         }
         scored.sort { lhs, rhs in
             if abs(lhs.score - rhs.score) > 0.0001 { return lhs.score > rhs.score }
-            let leftDepth = PathOrdering.depth(lhs.path)
-            let rightDepth = PathOrdering.depth(rhs.path)
-            if leftDepth != rightDepth { return leftDepth < rightDepth }
+            if lhs.depth != rhs.depth { return lhs.depth < rhs.depth }
             return lhs.path < rhs.path
         }
         return scored.prefix(limit).map(\.path)

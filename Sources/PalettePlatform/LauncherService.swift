@@ -67,10 +67,23 @@ public final class LauncherService {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: PathExpansion.expand(path))])
     }
 
+    /// Schemes Palette will hand to LaunchServices/browsers. Anything else
+    /// (file, javascript, custom app schemes from untrusted sources) is refused.
+    nonisolated public static let allowedOpenSchemes: Set<String> = [
+        "http", "https", "mailto", "x-apple.systempreferences",
+    ]
+
+    nonisolated public static func isAllowedOpenURL(_ string: String) -> Bool {
+        guard let url = URL(string: string), let scheme = url.scheme?.lowercased() else {
+            return false
+        }
+        return allowedOpenSchemes.contains(scheme)
+    }
+
     @discardableResult
     public func openURL(_ string: String) -> Bool {
         guard let url = URL(string: string), let scheme = url.scheme?.lowercased(),
-              ["http", "https", "mailto", "x-apple.systempreferences"].contains(scheme) else {
+              Self.allowedOpenSchemes.contains(scheme) else {
             Log.shared.warn("Refusing to open URL: \(string)", source: "launcher")
             return false
         }

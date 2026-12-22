@@ -192,6 +192,15 @@ public struct WebSearchEngine: Sendable, Equatable, Identifiable {
 }
 
 public struct ClipboardConfig: Sendable, Equatable {
+    /// Password managers and keychains whose copies are never recorded by
+    /// default. Concealed/transient pasteboard types still win over this list.
+    public static let defaultIgnoredApps: [String] = [
+        "com.1password.1password",
+        "com.bitwarden.desktop",
+        "com.apple.Passwords",
+        "com.apple.keychainaccess",
+    ]
+
     public var enabled: Bool
     /// Unpinned rows kept per kind: text, images and file selections are
     /// trimmed independently, so a run of screenshots cannot evict text.
@@ -218,7 +227,7 @@ public struct ClipboardConfig: Sendable, Equatable {
         clearAfterMs: Int = 30_000,
         retentionDays: Int = 30,
         maxImageBytes: Int = 200 * 1024 * 1024,
-        ignoredApps: [String] = []
+        ignoredApps: [String] = ClipboardConfig.defaultIgnoredApps
     ) {
         self.enabled = enabled
         self.maxText = maxText
@@ -411,8 +420,13 @@ public struct UpdateConfig: Sendable, Equatable {
     /// Look for a newer release at most once a day. Palette never installs it;
     /// the menu item hands that to Homebrew.
     public var automatic = true
+    /// nil follows the installed build's channel; set to pin Stable or Beta.
+    public var channel: UpdateChannel?
 
-    public init() {}
+    public init(automatic: Bool = true, channel: UpdateChannel? = nil) {
+        self.automatic = automatic
+        self.channel = channel
+    }
 }
 
 public enum HotkeyAction: String, Sendable, Equatable, CaseIterable {
@@ -837,6 +851,7 @@ public enum ConfigLoader {
 
     public static func parse(_ table: TOMLTable, diagnostics: inout [Diagnostic]) throws -> PaletteConfig {
         var config = PaletteConfig()
+        reportWrongTopLevelTypes(in: table, diagnostics: &diagnostics)
         // Missing means a config written before the version key existed.
         let schemaVersion = table.table("meta")?.int("config_version") ?? 0
 
@@ -1010,6 +1025,18 @@ public enum ConfigLoader {
 
         if let updates = table.table("updates") {
             config.updates.automatic = updates.bool("automatic") ?? config.updates.automatic
+            if let raw = updates.str("channel") {
+                let value = raw.trimmingCharacters(in: .whitespaces).lowercased()
+                if let channel = UpdateChannel(rawValue: value) {
+                    config.updates.channel = channel
+                } else {
+                    diagnostics.append(Diagnostic(
+                        .warning,
+                        "Unknown update channel '\(raw)' in [updates]; following the installed build instead.",
+                        source: "config"
+                    ))
+                }
+            }
         }
 
         if let providers = table.table("providers") {
@@ -1302,10 +1329,26 @@ public enum ConfigLoader {
             if let bytes = clipboardTable.int("max_image_bytes") {
                 clipboard.maxImageBytes = max(0, bytes)
             }
-            if let ignored = clipboardTable.strArray("ignored_apps") {
-                clipboard.ignoredApps = ignored
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .filter { !$0.isEmpty }
+            if let rawIgnored = clipboardTable["ignored_apps"] {
+                if let ignored = rawIgnored.array {
+                    let strings = ignored.compactMap(\.string)
+                    if strings.count != ignored.count {
+                        diagnostics.append(Diagnostic(
+                            .error,
+                            "config.toml: clipboard.ignored_apps must be an array of strings; non-string entries were skipped.",
+                            source: "config"
+                        ))
+                    }
+                    clipboard.ignoredApps = strings
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                } else {
+                    diagnostics.append(Diagnostic(
+                        .error,
+                        "config.toml: clipboard.ignored_apps must be an array of strings; using defaults.",
+                        source: "config"
+                    ))
+                }
             }
             config.clipboard = clipboard
         }
@@ -1319,6 +1362,39 @@ public enum ConfigLoader {
         config.webSearchEngines = WebSearchEngine.backfillingKeywords(into: config.webSearchEngines)
 
         return config
+    }
+
+    private static let tableKeys: [String] = [
+        "meta", "window", "typography", "capture", "cheatsheets", "timer",
+        "updates", "providers", "plugins", "capabilities", "indexing",
+        "terminal_session", "web_search", "search", "ask", "theme", "theming",
+        "linkwarden", "scopes", "clipboard",
+    ]
+
+    private static let arrayKeys: [String] = ["tools_path", "binding", "shortcut"]
+
+    private static func reportWrongTopLevelTypes(
+        in table: TOMLTable,
+        diagnostics: inout [Diagnostic]
+    ) {
+        for key in tableKeys {
+            if let value = table[key], value.table == nil {
+                diagnostics.append(Diagnostic(
+                    .error,
+                    "config.toml: [\(key)] must be a table; using defaults.",
+                    source: "config"
+                ))
+            }
+        }
+        for key in arrayKeys {
+            if let value = table[key], value.array == nil {
+                diagnostics.append(Diagnostic(
+                    .error,
+                    "config.toml: \(key) must be an array; using defaults.",
+                    source: "config"
+                ))
+            }
+        }
     }
 
     public static func defaultTOML() -> String {
@@ -1416,9 +1492,11 @@ public enum ConfigLoader {
         notify = true
 
         # Look for a newer release once a day. Homebrew still installs it;
-        # Palette only offers the command.
+        # Palette only offers the command. Uncomment channel to pin
+        # "stable" or "beta"; otherwise it follows the installed build.
         [updates]
         automatic = true
+        # channel = "stable"
 
         # Font overrides. Empty family or 0 size inherits the active theme.
         [typography]
@@ -1560,7 +1638,7 @@ public enum ConfigLoader {
         clear_after_ms = 30000
         retention_days = 30
         max_image_bytes = 209715200
-        ignored_apps = []
+        ignored_apps = [\(ClipboardConfig.defaultIgnoredApps.map { "\"\($0)\"" }.joined(separator: ", "))]
 
         # Written by Palette. Missing means the file predates schema versioning.
         [meta]
@@ -1673,6 +1751,9 @@ public enum ConfigWriter {
         out.append("")
         out.append("[updates]")
         out.append("automatic = \(config.updates.automatic)")
+        if let channel = config.updates.channel {
+            out.append("channel = \(quote(channel.rawValue))")
+        }
         out.append("")
         out.append("[typography]")
         out.append("ui_family = \(quote(config.typography.uiFamily))")
@@ -1814,10 +1895,33 @@ public enum ConfigWriter {
     }
 
     private static func quote(_ value: String) -> String {
-        let escaped = value
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-            .replacingOccurrences(of: "\n", with: "\\n")
+        TOMLQuoting.quote(value)
+    }
+}
+
+/// TOML basic-string quoting shared by every Palette writer. Control characters
+/// are escaped (`\r`, `\t`, `\b`, `\f`, `\uXXXX`) so a value can never break out
+/// of the string or make the file unparseable.
+enum TOMLQuoting {
+    static func quote(_ value: String) -> String {
+        var escaped = ""
+        for scalar in value.unicodeScalars {
+            switch scalar {
+            case "\\": escaped += "\\\\"
+            case "\"": escaped += "\\\""
+            case "\n": escaped += "\\n"
+            case "\r": escaped += "\\r"
+            case "\t": escaped += "\\t"
+            case "\u{08}": escaped += "\\b"
+            case "\u{0C}": escaped += "\\f"
+            default:
+                if scalar.value < 0x20 || scalar.value == 0x7F {
+                    escaped += String(format: "\\u%04X", scalar.value)
+                } else {
+                    escaped.unicodeScalars.append(scalar)
+                }
+            }
+        }
         return "\"\(escaped)\""
     }
 }

@@ -191,7 +191,8 @@ private final class PinResizeHandle: NSView {
 final class PinnedScreenshotManager {
     private var pins: [PinnedScreenshotWindowController] = []
     private var lastFrame: CGRect?
-    private var ticker: Timer?
+    private var interactionMonitors: [Any] = []
+    private var interactionObservers: [NSObjectProtocol] = []
 
     /// Shows the file already on disk; no second capture and no copy.
     @discardableResult
@@ -210,11 +211,12 @@ final class PinnedScreenshotManager {
         controller.onClose = { [weak self, weak controller] _ in
             guard let self else { return }
             self.pins.removeAll { $0 === controller }
-            self.stopTickerIfIdle()
+            if self.pins.isEmpty { self.stopInteractionTracking() }
         }
         controller.onFrameChange = { [weak self, weak controller] frame in
             guard let self, let controller, self.pins.last === controller else { return }
             self.lastFrame = frame
+            self.refreshInteraction()
         }
         pins.append(controller)
         lastFrame = frame
@@ -223,33 +225,84 @@ final class PinnedScreenshotManager {
         }
         controller.showWindow(nil)
         controller.window?.orderFrontRegardless()
-        startTicker()
+        startInteractionTracking()
+        refreshInteraction()
         return true
     }
 
     func closeAll() {
-        ticker?.invalidate()
-        ticker = nil
+        stopInteractionTracking()
         let open = pins
         pins.removeAll()
         for controller in open { controller.close() }
     }
 
-    private func startTicker() {
-        guard ticker == nil else { return }
-        ticker = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refreshInteraction() }
+    deinit {
+        for monitor in interactionMonitors {
+            NSEvent.removeMonitor(monitor)
+        }
+        for observer in interactionObservers {
+            NotificationCenter.default.removeObserver(observer)
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
         }
     }
 
-    private func stopTickerIfIdle() {
-        guard pins.isEmpty else { return }
-        ticker?.invalidate()
-        ticker = nil
+    /// Option is not delivered to a click-through window, so local/global
+    /// modifier and pointer monitors drive the state only while a pin exists.
+    /// No timer samples the pointer ten times a second.
+    private func startInteractionTracking() {
+        guard interactionMonitors.isEmpty, !pins.isEmpty else { return }
+        let local = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged]) { [weak self] event in
+            Task { @MainActor in self?.refreshInteraction() }
+            return event
+        }
+        if let local { interactionMonitors.append(local) }
+        let global = NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged]) { [weak self] _ in
+            Task { @MainActor in self?.refreshInteraction() }
+        }
+        if let global { interactionMonitors.append(global) }
+        let localMouse = NSEvent.addLocalMonitorForEvents(
+            matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged]
+        ) { [weak self] event in
+            Task { @MainActor in self?.refreshInteraction() }
+            return event
+        }
+        if let localMouse { interactionMonitors.append(localMouse) }
+        let globalMouse = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved]) { [weak self] _ in
+            Task { @MainActor in self?.refreshInteraction() }
+        }
+        if let globalMouse { interactionMonitors.append(globalMouse) }
+        // Space, activation and display notifications cover pointer/focus moves
+        // that do not produce a local mouse event (pins never activate the app).
+        let center = NotificationCenter.default
+        for (name, source) in [
+            (NSApplication.didBecomeActiveNotification, center),
+            (NSApplication.didResignActiveNotification, center),
+            (NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.shared.notificationCenter),
+            (NSApplication.didChangeScreenParametersNotification, center),
+        ] {
+            let observer = source.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.refreshInteraction() }
+            }
+            interactionObservers.append(observer)
+        }
     }
 
-    /// Option is not delivered to a click-through window, so the modifier and
-    /// pointer are sampled while any pin is alive.
+    private func stopInteractionTracking() {
+        for monitor in interactionMonitors {
+            NSEvent.removeMonitor(monitor)
+        }
+        interactionMonitors.removeAll()
+        for observer in interactionObservers {
+            NotificationCenter.default.removeObserver(observer)
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
+        interactionObservers.removeAll()
+        for pin in pins {
+            pin.setInteractive(false)
+        }
+    }
+
     private func refreshInteraction() {
         let option = NSEvent.modifierFlags.contains(.option)
         let point = NSEvent.mouseLocation

@@ -65,7 +65,7 @@ public struct ShellCronExecutor: CronExecuting {
     public init(
         environment: [String: String]? = nil,
         outputByteLimit: Int = CronOutputCap.maxBytes,
-        clock: @escaping @Sendable () -> Date = Date.init
+        clock: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.environment = environment ?? ProcessInfo.processInfo.environment
         self.outputByteLimit = max(1, outputByteLimit)
@@ -102,9 +102,21 @@ public struct ShellCronExecutor: CronExecuting {
         }
 
         let buffer = CronTailBuffer(limit: outputByteLimit)
+        let trimmedCommand = script.command.trimmingCharacters(in: .whitespacesAndNewlines)
+        let expandedCommand = PathExpansion.expand(trimmedCommand, home: home)
+        var commandIsDirectory: ObjCBool = false
+        let shellCommand: String
+        if !trimmedCommand.isEmpty,
+           FileManager.default.fileExists(atPath: expandedCommand, isDirectory: &commandIsDirectory),
+           !commandIsDirectory.boolValue,
+           FileManager.default.isExecutableFile(atPath: expandedCommand) {
+            shellCommand = Self.singleQuoted(expandedCommand)
+        } else {
+            shellCommand = script.command
+        }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: script.shell)
-        process.arguments = ["-lc", script.command]
+        process.arguments = ["-lc", shellCommand]
         process.currentDirectoryURL = URL(fileURLWithPath: cwd, isDirectory: true)
         process.environment = environment
         process.standardInput = FileHandle.nullDevice
@@ -188,5 +200,11 @@ public struct ShellCronExecutor: CronExecuting {
                 }
             }
         }
+    }
+
+    /// Wraps a path in POSIX single quotes so spaces and shell metacharacters
+    /// stay part of the path.
+    static func singleQuoted(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 }

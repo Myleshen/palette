@@ -2,6 +2,8 @@ import TOMLKit
 import XCTest
 import PaletteCore
 import PalettePlatform
+import PaletteRuntime
+@testable import PaletteApp
 
 final class SettingsLogicTests: XCTestCase {
     func testInvalidEngineEditKeepsSavedCopy() {
@@ -72,5 +74,69 @@ final class SettingsLogicTests: XCTestCase {
 
         XCTAssertEqual(Set(listed), Set(PaletteConfig.defaultGlobalProviders))
         XCTAssertTrue(listed.contains("cheat"))
+    }
+
+    func testPluginStatusLabelsDescribeLazyAndDisabledStates() {
+        XCTAssertEqual(PluginStatus.notStarted.label, "on demand")
+        XCTAssertEqual(PluginStatus.ready.label, "ready")
+        XCTAssertEqual(PluginStatus.disabled.label, "disabled")
+        XCTAssertEqual(
+            PluginSettingsPresentation.displayStatus(for: .notStarted, disabledInConfig: false),
+            "on demand"
+        )
+        XCTAssertEqual(
+            PluginSettingsPresentation.displayStatus(for: .disabled, disabledInConfig: false),
+            "disabled"
+        )
+        XCTAssertEqual(
+            PluginSettingsPresentation.displayStatus(for: .ready, disabledInConfig: true),
+            "disabled"
+        )
+        XCTAssertEqual(PluginSettingsPresentation.tone(for: .notStarted, disabledInConfig: false), .normal)
+        XCTAssertEqual(PluginSettingsPresentation.tone(for: .ready, disabledInConfig: false), .normal)
+        XCTAssertEqual(PluginSettingsPresentation.tone(for: .disabled, disabledInConfig: false), .normal)
+        XCTAssertEqual(PluginSettingsPresentation.tone(for: .degraded("slow"), disabledInConfig: false), .warning)
+        XCTAssertEqual(PluginSettingsPresentation.tone(for: .failed("boom"), disabledInConfig: false), .error)
+        XCTAssertEqual(PluginSettingsPresentation.tone(for: .invalid("bad"), disabledInConfig: false), .error)
+        XCTAssertEqual(PluginSettingsPresentation.tone(for: .incompatible("v2"), disabledInConfig: false), .error)
+        XCTAssertEqual(PluginSettingsPresentation.tone(for: .failed("boom"), disabledInConfig: true), .normal)
+    }
+
+    func testPluginPermissionPresentationShowsStateAndContextualActions() {
+        let declared = ["clipboard", "notify"]
+        XCTAssertEqual(
+            PluginSettingsPresentation.permissionDecisionLabel(nil),
+            "Not requested (asks on first use)"
+        )
+        XCTAssertEqual(PluginSettingsPresentation.permissionDecisionLabel(.allow), "Allowed")
+        XCTAssertEqual(PluginSettingsPresentation.permissionDecisionLabel(.deny), "Denied")
+        XCTAssertEqual(
+            PluginSettingsPresentation.permissionDecisionLabel(.allowOnce),
+            "Allowed for this session"
+        )
+        XCTAssertNotEqual(
+            PluginSettingsPresentation.decisionKey(pluginID: "plug", version: "1.0.0"),
+            PluginSettingsPresentation.decisionKey(pluginID: "plug", version: "1.1.0")
+        )
+
+        let none: [String: PermissionDecision] = [:]
+        XCTAssertTrue(PluginSettingsPresentation.showsAllowPermissions(declared: declared, decisions: none))
+        XCTAssertFalse(PluginSettingsPresentation.showsResetPermissions(decisions: none))
+        XCTAssertNil(PluginSettingsPresentation.permissionsSummary(declared: declared, decisions: none))
+
+        let partial: [String: PermissionDecision] = ["clipboard": .allow, "notify": .deny]
+        XCTAssertTrue(PluginSettingsPresentation.showsAllowPermissions(declared: declared, decisions: partial))
+        XCTAssertTrue(PluginSettingsPresentation.showsResetPermissions(decisions: partial))
+        XCTAssertNil(PluginSettingsPresentation.permissionsSummary(declared: declared, decisions: partial))
+
+        let all: [String: PermissionDecision] = ["clipboard": .allow, "notify": .allow]
+        XCTAssertFalse(PluginSettingsPresentation.showsAllowPermissions(declared: declared, decisions: all))
+        XCTAssertTrue(PluginSettingsPresentation.showsResetPermissions(decisions: all))
+        XCTAssertEqual(
+            PluginSettingsPresentation.permissionsSummary(declared: declared, decisions: all),
+            "All permissions allowed"
+        )
+        XCTAssertFalse(PluginSettingsPresentation.allPermissionsAllowed(declared: [], decisions: [:]))
+        XCTAssertFalse(PluginSettingsPresentation.showsAllowPermissions(declared: [], decisions: [:]))
     }
 }

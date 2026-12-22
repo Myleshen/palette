@@ -39,7 +39,7 @@ public final class CronScheduler {
         store: PaletteStore,
         executor: any CronExecuting = ShellCronExecutor(),
         notifier: any CronNotifying = SystemCronNotifier(),
-        clock: @escaping @Sendable () -> Date = Date.init,
+        clock: @escaping @Sendable () -> Date = { Date() },
         timerInterval: TimeInterval = 1,
         home: String = NSHomeDirectory(),
         calendar: Calendar = .autoupdatingCurrent
@@ -63,19 +63,49 @@ public final class CronScheduler {
         }
         started = true
         await reload()
-        let timer = Timer(timeInterval: timerInterval, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                await self?.tick()
-            }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
+        rescheduleTimer()
     }
 
     public func stop() {
         started = false
         timer?.invalidate()
         timer = nil
+    }
+
+    /// Schedules one wake for the next due occurrence; nil disables the timer
+    /// when no enabled script has a usable schedule.
+    private func rescheduleTimer() {
+        timer?.invalidate()
+        timer = nil
+        guard started, let next = nextFireDate() else { return }
+        let delay = max(timerInterval, next.timeIntervalSince(clock()))
+        let timer = Timer(timeInterval: max(0.05, delay), repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.tick()
+                self.rescheduleTimer()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    private func nextFireDate() -> Date? {
+        let now = clock()
+        var next: Date?
+        for script in config.scripts where script.enabled {
+            guard validScripts[script.id] != nil, let schedule = schedules[script.id] else { continue }
+            if let previous = lastSlots[script.id],
+               let latest = schedule.latestOccurrence(atOrBefore: now, calendar: calendar),
+               latest > previous {
+                return now
+            }
+            guard let occurrence = schedule.nextOccurrence(after: now, calendar: calendar) else { continue }
+            if next == nil || occurrence < next! {
+                next = occurrence
+            }
+        }
+        return next
     }
 
     public func reload() async {
@@ -174,6 +204,7 @@ public final class CronScheduler {
         lastSlots = slots
         validScripts = nextValid
         schedules = nextSchedules
+        rescheduleTimer()
     }
 
     /// Checks every enabled script against the persisted last slot. Called by
@@ -182,7 +213,10 @@ public final class CronScheduler {
     public func tick(now: Date? = nil) async {
         guard !isTicking else { return }
         isTicking = true
-        defer { isTicking = false }
+        defer {
+            isTicking = false
+            rescheduleTimer()
+        }
         let current = now ?? clock()
 
         for script in config.scripts where script.enabled {

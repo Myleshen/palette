@@ -9,6 +9,9 @@ public enum AskWebSearch {
     public static let maxResults = 4
     public static let maxFetches = 5
     public static let maxBytes = 2_000_000
+    /// Raw HTML is capped before parsing so hostile pages cannot make the
+    /// scanners walk megabytes of markup.
+    public static let maxParsedHTMLBytes = 512_000
     public static let maxChars = 2_000
     public static let timeout: TimeInterval = 8
 
@@ -119,20 +122,17 @@ public enum AskWebSearch {
     }
 
     public static func results(fromHTML html: String, limit: Int = 4) -> [AskSource] {
-        let anchors = captures(pattern: "<a\\b([^>]*)>(.*?)</a>", in: html)
-        let snippets = captures(
-            pattern: "<[a-z]+\\b[^>]*class=\"[^\"]*result__snippet[^\"]*\"[^>]*>(.*?)</(?:a|div|span)>",
-            in: html
-        ).compactMap { $0.first }
+        let bytes = Array(boundedHTML(html).utf8)
+        let anchors = anchorMatches(in: bytes)
+        let snippets = snippetMatches(in: bytes)
         var sources: [AskSource] = []
         var snippetIndex = 0
-        for captures in anchors {
-            guard captures.count >= 2 else { continue }
-            let attributes = captures[0]
+        for anchor in anchors {
+            let attributes = anchor.attributes
             guard attributes.contains("result__a"),
                   let href = attribute("href", in: attributes),
                   let url = decodeResultURL(href) else { continue }
-            let title = cleanInline(captures[1])
+            let title = cleanInline(anchor.inner)
             guard !title.isEmpty else { continue }
             var snippet = ""
             if snippetIndex < snippets.count {
@@ -167,18 +167,16 @@ public enum AskWebSearch {
     }
 
     /// Readable text from a page: navigation/scripts removed, entities decoded,
-    /// whitespace collapsed, capped.
+    /// whitespace collapsed, capped. The markup walk is linear, never a lazy
+    /// regex over the whole page.
     public static func text(fromHTML html: String, limit: Int = 2_000) -> String {
-        var text = html
-        text = text.replacingOccurrences(of: "(?s)<!--.*?-->", with: " ", options: .regularExpression)
+        var bytes = Array(boundedHTML(html).utf8)
+        bytes = stripComments(bytes)
         for tag in ["script", "style", "nav", "footer", "header"] {
-            text = text.replacingOccurrences(
-                of: "(?is)<\(tag)\\b[^>]*>.*?</\(tag)>",
-                with: " ",
-                options: .regularExpression
-            )
+            bytes = stripElement(bytes, tag: tag)
         }
-        text = text.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+        bytes = stripTags(bytes)
+        var text = String(decoding: bytes, as: UTF8.self)
         text = decodeEntities(text)
         text = text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
         text = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -186,11 +184,23 @@ public enum AskWebSearch {
     }
 
     public static func title(fromHTML html: String) -> String? {
-        guard let title = captures(pattern: "<title\\b[^>]*>(.*?)</title>", in: html).first?.first else {
-            return nil
+        let bytes = Array(boundedHTML(html).utf8)
+        let open = Array("<title".utf8)
+        let close = Array("</title>".utf8)
+        var i = 0
+        while i + open.count < bytes.count {
+            if matches(bytes, at: i, open), isTagBoundary(bytes, at: i + open.count) {
+                guard let openEnd = findByte(0x3E, in: bytes, from: i + open.count),
+                      let closeStart = find(close, in: bytes, from: openEnd + 1) else {
+                    return nil
+                }
+                let inner = String(decoding: bytes[(openEnd + 1)..<closeStart], as: UTF8.self)
+                let cleaned = cleanInline(inner)
+                return cleaned.isEmpty ? nil : cleaned
+            }
+            i += 1
         }
-        let cleaned = cleanInline(title)
-        return cleaned.isEmpty ? nil : cleaned
+        return nil
     }
 
     public static func decodeEntities(_ text: String) -> String {
@@ -234,7 +244,9 @@ public enum AskWebSearch {
     }
 
     private static func fetchHTML(_ url: URL) async throws -> (html: String, finalURL: URL)? {
-        guard isSafeFetchURL(url) else { return nil }
+        // DNS preflight is async and runs off the main thread.
+        guard await SafeURL.isSafeRemoteHTTPSAsync(url) else { return nil }
+        if Task.isCancelled { throw CancellationError() }
         var request = URLRequest(url: url)
         request.timeoutInterval = timeout
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
@@ -246,12 +258,13 @@ public enum AskWebSearch {
                   http.statusCode == 200,
                   let mime = http.mimeType?.lowercased(),
                   mime.hasPrefix("text/html"),
-                  let final = response.url,
-                  isSafeFetchURL(final) else { return nil }
+                  let final = response.url else { return nil }
+            guard await SafeURL.isSafeRemoteHTTPSAsync(final) else { return nil }
+            let limit = min(maxBytes, maxParsedHTMLBytes)
             var data = Data()
             for try await byte in bytes {
                 data.append(byte)
-                if data.count >= maxBytes { break }
+                if data.count >= limit { break }
             }
             let html = String(decoding: data, as: UTF8.self)
             return (html, final)
@@ -270,16 +283,21 @@ public enum AskWebSearch {
         return scheme == "https" || scheme == "http"
     }
 
-    /// A URL the fetcher may contact. Also used by the redirect delegate, so a
-    /// 3xx towards a private host is cancelled before the request is made.
+    /// Fast non-blocking syntax check. Fetching callers must also run the
+    /// async DNS-aware check, which `fetchHTML` does before every request.
     public static func isSafeFetchURL(_ url: URL) -> Bool {
-        SafeURL.isSafeRemoteHTTPS(url)
+        SafeURL.isSyntacticallySafeRemoteHTTPS(url)
+    }
+
+    /// Full DNS-aware check, safe to call from the main actor.
+    public static func isSafeFetchURLAsync(_ url: URL) async -> Bool {
+        await SafeURL.isSafeRemoteHTTPSAsync(url)
     }
 
     /// The redirect decision kept separate so tests can check it without a
     /// live network hop.
-    static func allowsRedirect(to url: URL) -> Bool {
-        SafeURL.isSafeRemoteHTTPS(url)
+    static func allowsRedirect(to url: URL) async -> Bool {
+        await SafeURL.isSafeRemoteHTTPSAsync(url)
     }
 
     /// Cancels a redirect whose target is not safe instead of following it and
@@ -301,7 +319,8 @@ public enum AskWebSearch {
     }
 
     private static func cleanInline(_ html: String) -> String {
-        var text = html.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+        let bytes = stripTags(Array(html.utf8))
+        var text = String(decoding: bytes, as: UTF8.self)
         text = decodeEntities(text)
         text = text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -324,5 +343,248 @@ public enum AskWebSearch {
                 return String(text[range])
             }
         }
+    }
+
+    // MARK: - Bounded HTML scanning
+
+    private static func boundedHTML(_ html: String) -> String {
+        guard html.utf8.count > maxParsedHTMLBytes else { return html }
+        let utf8 = html.utf8
+        let cut = utf8.index(utf8.startIndex, offsetBy: maxParsedHTMLBytes)
+        return String(decoding: utf8[..<cut], as: UTF8.self)
+    }
+
+    private struct AnchorMatch {
+        var attributes: String
+        var inner: String
+    }
+
+    private static func anchorMatches(in bytes: [UInt8]) -> [AnchorMatch] {
+        let open: [UInt8] = [0x3C, 0x61] // "<a"
+        let close: [UInt8] = Array("</a>".utf8)
+        var result: [AnchorMatch] = []
+        var i = 0
+        while i + 2 < bytes.count {
+            if matches(bytes, at: i, open), isTagBoundary(bytes, at: i + 2) {
+                // A missing `>` or close means no later anchor can match either.
+                guard let openEnd = findByte(0x3E, in: bytes, from: i + 2) else { break }
+                guard let closeStart = find(close, in: bytes, from: openEnd + 1) else { break }
+                let attributes = String(decoding: bytes[(i + 2)..<openEnd], as: UTF8.self)
+                let inner = String(decoding: bytes[(openEnd + 1)..<closeStart], as: UTF8.self)
+                result.append(AnchorMatch(attributes: attributes, inner: inner))
+                i = closeStart + close.count
+                continue
+            }
+            i += 1
+        }
+        return result
+    }
+
+    private static func snippetMatches(in bytes: [UInt8]) -> [String] {
+        let closingTags: [[UInt8]] = [
+            Array("</a>".utf8),
+            Array("</div>".utf8),
+            Array("</span>".utf8),
+        ]
+        var result: [String] = []
+        var i = 0
+        while i < bytes.count {
+            if bytes[i] == 0x3C {
+                var nameEnd = i + 1
+                while nameEnd < bytes.count, isASCIILetter(bytes[nameEnd]) { nameEnd += 1 }
+                if nameEnd > i + 1, isTagBoundary(bytes, at: nameEnd) {
+                    guard let openEnd = findByte(0x3E, in: bytes, from: nameEnd) else { break }
+                    if attributesContainSnippetClass(bytes[nameEnd..<openEnd]) {
+                        guard let closing = firstClosingTag(closingTags, in: bytes, from: openEnd + 1) else {
+                            break
+                        }
+                        result.append(String(
+                            decoding: bytes[(openEnd + 1)..<closing.start],
+                            as: UTF8.self
+                        ))
+                        i = closing.end
+                        continue
+                    }
+                    // Nothing inside this tag's attributes can be a later tag
+                    // with a different result; skip past it in one step.
+                    i = openEnd + 1
+                    continue
+                }
+            }
+            i += 1
+        }
+        return result
+    }
+
+    private static func firstClosingTag(
+        _ tags: [[UInt8]],
+        in bytes: [UInt8],
+        from start: Int
+    ) -> (start: Int, end: Int)? {
+        var i = start
+        while i + 3 <= bytes.count {
+            if bytes[i] == 0x3C && bytes[i + 1] == 0x2F { // "</"
+                for tag in tags where i + tag.count <= bytes.count {
+                    if matches(bytes, at: i, tag) {
+                        return (i, i + tag.count)
+                    }
+                }
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func attributesContainSnippetClass(_ slice: ArraySlice<UInt8>) -> Bool {
+        let bytes = Array(slice)
+        let word = Array("class=\"".utf8)
+        let snippet = Array("result__snippet".utf8)
+        var i = 0
+        while i + word.count <= bytes.count {
+            if matches(bytes, at: i, word) {
+                let valueStart = i + word.count
+                if let endQuote = findByte(0x22, in: bytes, from: valueStart) {
+                    let value = Array(bytes[valueStart..<endQuote])
+                    if containsInsensitive(value, snippet) { return true }
+                    i = endQuote + 1
+                    continue
+                }
+                return false
+            }
+            i += 1
+        }
+        return false
+    }
+
+    private static func stripComments(_ bytes: [UInt8]) -> [UInt8] {
+        let open = Array("<!--".utf8)
+        let close = Array("-->".utf8)
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count)
+        var i = 0
+        while i < bytes.count {
+            if matches(bytes, at: i, open) {
+                guard let end = find(close, in: bytes, from: i + open.count) else {
+                    out.append(contentsOf: bytes[i...])
+                    break
+                }
+                out.append(0x20)
+                i = end + close.count
+                continue
+            }
+            out.append(bytes[i])
+            i += 1
+        }
+        return out
+    }
+
+    private static func stripElement(_ bytes: [UInt8], tag: String) -> [UInt8] {
+        let open = Array("<\(tag)".utf8)
+        let close = Array("</\(tag)>".utf8)
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count)
+        var i = 0
+        while i < bytes.count {
+            if matches(bytes, at: i, open), isTagBoundary(bytes, at: i + open.count) {
+                guard let openEnd = findByte(0x3E, in: bytes, from: i + open.count),
+                      let closeStart = find(close, in: bytes, from: openEnd + 1) else {
+                    // No complete open+close pair remains, so no later opening
+                    // tag can match either; keep the rest as-is in one pass.
+                    out.append(contentsOf: bytes[i...])
+                    break
+                }
+                out.append(0x20)
+                i = closeStart + close.count
+                continue
+            }
+            out.append(bytes[i])
+            i += 1
+        }
+        return out
+    }
+
+    private static func stripTags(_ bytes: [UInt8]) -> [UInt8] {
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count)
+        var i = 0
+        while i < bytes.count {
+            if bytes[i] == 0x3C { // "<"
+                var j = i + 1
+                while j < bytes.count, bytes[j] != 0x3E { j += 1 }
+                guard j < bytes.count else {
+                    // No closing `>` remains, so no later tag can match either.
+                    out.append(contentsOf: bytes[i...])
+                    break
+                }
+                if j > i + 1 {
+                    out.append(0x20)
+                    i = j + 1
+                    continue
+                }
+            }
+            out.append(bytes[i])
+            i += 1
+        }
+        return out
+    }
+
+    private static func findByte(_ byte: UInt8, in bytes: [UInt8], from start: Int) -> Int? {
+        guard start >= 0, start < bytes.count else { return nil }
+        var i = start
+        while i < bytes.count {
+            if bytes[i] == byte { return i }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func find(_ needle: [UInt8], in bytes: [UInt8], from start: Int) -> Int? {
+        guard !needle.isEmpty, start >= 0, start <= bytes.count else { return nil }
+        var i = start
+        while i + needle.count <= bytes.count {
+            if matches(bytes, at: i, needle) { return i }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func containsInsensitive(_ bytes: [UInt8], _ needle: [UInt8]) -> Bool {
+        guard !needle.isEmpty else { return true }
+        guard bytes.count >= needle.count else { return false }
+        var i = 0
+        while i + needle.count <= bytes.count {
+            if matches(bytes, at: i, needle) { return true }
+            i += 1
+        }
+        return false
+    }
+
+    private static func matches(_ bytes: [UInt8], at index: Int, _ needle: [UInt8]) -> Bool {
+        guard index >= 0, index + needle.count <= bytes.count else { return false }
+        for offset in 0..<needle.count
+        where lowerASCII(bytes[index + offset]) != lowerASCII(needle[offset]) {
+            return false
+        }
+        return true
+    }
+
+    private static func lowerASCII(_ byte: UInt8) -> UInt8 {
+        byte >= 65 && byte <= 90 ? byte + 32 : byte
+    }
+
+    private static func isASCIILetter(_ byte: UInt8) -> Bool {
+        (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+    }
+
+    private static func isASCIIDigit(_ byte: UInt8) -> Bool {
+        byte >= 48 && byte <= 57
+    }
+
+    private static func isWordByte(_ byte: UInt8) -> Bool {
+        isASCIILetter(byte) || isASCIIDigit(byte) || byte == 95
+    }
+
+    private static func isTagBoundary(_ bytes: [UInt8], at index: Int) -> Bool {
+        index >= bytes.count || !isWordByte(bytes[index])
     }
 }

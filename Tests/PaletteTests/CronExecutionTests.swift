@@ -113,6 +113,46 @@ final class CronExecutionTests: XCTestCase {
         XCTAssertTrue(tilde.output.contains("hello-token"))
     }
 
+    func testExecutableScriptPathWithTildeAndSpaces() async throws {
+        let home = try tempHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let scriptDir = home.appendingPathComponent("my scripts", isDirectory: true)
+        try FileManager.default.createDirectory(at: scriptDir, withIntermediateDirectories: true)
+        let tildeScript = scriptDir.appendingPathComponent("backup's script.sh")
+        try "#!/bin/sh\nprintf 'script-ran:%s\\n' \"$(basename \"$0\")\"\n"
+            .write(to: tildeScript, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755],
+            ofItemAtPath: tildeScript.path
+        )
+        let absoluteScript = scriptDir.appendingPathComponent("absolute script.sh")
+        try "#!/bin/sh\nprintf 'absolute-ran\\n'\n"
+            .write(to: absoluteScript, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755],
+            ofItemAtPath: absoluteScript.path
+        )
+        let executor = ShellCronExecutor(environment: baseEnvironment(home: home.path))
+
+        let tilde = await executor.execute(
+            script(shell: "/bin/sh", command: "~/my scripts/backup's script.sh"),
+            trigger: .scheduled,
+            home: home.path
+        )
+        XCTAssertEqual(tilde.status, .success)
+        XCTAssertNil(tilde.spawnError)
+        XCTAssertTrue(tilde.output.contains("script-ran:backup's script.sh"))
+
+        let absolute = await executor.execute(
+            script(shell: "/bin/sh", command: absoluteScript.path),
+            trigger: .scheduled,
+            home: home.path
+        )
+        XCTAssertEqual(absolute.status, .success)
+        XCTAssertNil(absolute.spawnError)
+        XCTAssertTrue(absolute.output.contains("absolute-ran"))
+    }
+
     func testLargeOutputCapKeepsTailAndMarker() async throws {
         let home = try tempHome()
         defer { try? FileManager.default.removeItem(at: home) }

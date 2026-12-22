@@ -31,6 +31,8 @@ final class MediaPreviewModel: ObservableObject {
 
     /// Writes the currently displayed file's path to the pasteboard.
     var copyToPasteboard: ((URL) -> Void)?
+    /// Like `copyToPasteboard`, but reports whether the write succeeded.
+    var copyPathOperation: ((URL) -> Bool)?
     /// Swaps the player when conversion produces the final mp4.
     var onURLChanged: ((URL) -> Void)?
     /// Closes the preview window after a copy toast.
@@ -89,7 +91,17 @@ final class MediaPreviewModel: ObservableObject {
     /// while pending or after a failure), shows the toast and closes shortly
     /// after — the same choreography as the screenshot annotator's copy.
     func copyPath() {
-        copyToPasteboard?(url)
+        let copied: Bool
+        if let copyPathOperation {
+            copied = copyPathOperation(url)
+        } else {
+            copyToPasteboard?(url)
+            copied = true
+        }
+        guard copied else {
+            showToast("Could not copy the path to the clipboard")
+            return
+        }
         showToast("Path copied")
         scheduler(CopyToastTiming.beforeClose) { [weak self] in
             self?.closeWindow?()

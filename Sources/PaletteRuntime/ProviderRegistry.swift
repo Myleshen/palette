@@ -41,6 +41,7 @@ enum ProviderDeadline {
     enum Outcome<Value: Sendable>: Sendable {
         case finished(Value)
         case timedOut
+        case cancelled
     }
 
     /// Resolves once, so a provider that finishes after the deadline cannot
@@ -50,30 +51,49 @@ enum ProviderDeadline {
         private var outcome: Outcome<Value>?
         private var waiter: CheckedContinuation<Outcome<Value>, Never>?
 
+        private func withLock<T>(_ body: () -> T) -> T {
+            lock.lock()
+            defer { lock.unlock() }
+            return body()
+        }
+
         func wait() async -> Outcome<Value> {
             await withCheckedContinuation { continuation in
-                lock.lock()
-                if let outcome {
-                    lock.unlock()
-                    continuation.resume(returning: outcome)
-                } else {
+                let immediate = withLock { () -> Outcome<Value>? in
+                    if let outcome { return outcome }
                     waiter = continuation
-                    lock.unlock()
+                    return nil
+                }
+                if let immediate {
+                    continuation.resume(returning: immediate)
                 }
             }
         }
 
         func finish(_ value: Outcome<Value>) {
-            lock.lock()
-            guard outcome == nil else {
-                lock.unlock()
-                return
+            let pending = withLock { () -> CheckedContinuation<Outcome<Value>, Never>? in
+                guard outcome == nil else { return nil }
+                outcome = value
+                let pending = waiter
+                waiter = nil
+                return pending
             }
-            outcome = value
-            let waiter = self.waiter
-            self.waiter = nil
-            lock.unlock()
-            waiter?.resume(returning: value)
+            pending?.resume(returning: value)
+        }
+    }
+
+    private final class Cancellation: @unchecked Sendable {
+        private let work: Task<Void, Never>
+        private let timer: DispatchWorkItem
+
+        init(work: Task<Void, Never>, timer: DispatchWorkItem) {
+            self.work = work
+            self.timer = timer
+        }
+
+        func cancel() {
+            work.cancel()
+            timer.cancel()
         }
     }
 
@@ -113,6 +133,7 @@ enum ProviderDeadline {
         timeout: Duration,
         operation: @escaping @Sendable () async -> Value
     ) async -> Outcome<Value> {
+        if Task.isCancelled { return .cancelled }
         let gate = Gate<Value>()
         let work = Task.detached(priority: .userInitiated) {
             guard !Task.isCancelled else { return }
@@ -122,9 +143,14 @@ enum ProviderDeadline {
         let timer = scheduleTimeout(timeout) {
             gate.finish(.timedOut)
         }
-        let outcome = await gate.wait()
-        work.cancel()
-        timer.cancel()
+        let cancellation = Cancellation(work: work, timer: timer)
+        let outcome = await withTaskCancellationHandler {
+            await gate.wait()
+        } onCancel: {
+            cancellation.cancel()
+            gate.finish(.cancelled)
+        }
+        cancellation.cancel()
         return outcome
     }
 }
@@ -466,6 +492,8 @@ public final class ProviderRegistry: @unchecked Sendable {
                             return (index, items, diagnostic, false)
                         case .timedOut:
                             return (index, [], nil, true)
+                        case .cancelled:
+                            return (index, [], nil, false)
                         }
                     }
                 }
@@ -672,6 +700,12 @@ public final class ProviderRegistry: @unchecked Sendable {
                 diagnostics: result.diagnostic.map { [$0] } ?? [],
                 parsed: parsed
             )
+        case .cancelled:
+            return RegistrySearchResult(
+                items: [],
+                diagnostics: [],
+                parsed: parsed
+            )
         case .timedOut:
             return RegistrySearchResult(
                 items: [],
@@ -704,7 +738,7 @@ public final class ProviderRegistry: @unchecked Sendable {
     /// background task; a provider that has nothing to warm up is a no-op, and
     /// one that is missing its tool skips itself.
     public func prewarm() async {
-        let alreadyStarted = prewarmLock.withLock {
+        let alreadyStarted = withPrewarmLock {
             let already = didPrewarm
             didPrewarm = true
             return already
@@ -715,6 +749,12 @@ public final class ProviderRegistry: @unchecked Sendable {
                 group.addTask { await provider.prewarm() }
             }
         }
+    }
+
+    private func withPrewarmLock<T>(_ body: () -> T) -> T {
+        prewarmLock.lock()
+        defer { prewarmLock.unlock() }
+        return body()
     }
 
     private func message(for error: Error, provider: String) -> String {

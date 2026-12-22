@@ -233,6 +233,13 @@ public final class AppPaletteSocketBackend: PaletteSocketBackend, @unchecked Sen
             chosen = primary
         }
 
+        guard Self.isAllowedSocketAction(chosen) else {
+            return PaletteActionResult(
+                ok: false,
+                message: "Action '\(chosen.id)' is not available over the socket"
+            )
+        }
+
         do {
             return try await deps.executeAction(resolved, chosen)
         } catch is CancellationError {
@@ -246,28 +253,48 @@ public final class AppPaletteSocketBackend: PaletteSocketBackend, @unchecked Sen
         }
     }
 
+    /// Resolves request-supplied item input only against host-known state.
+    /// Caller-supplied row objects may name a stable id but their actions and
+    /// other fields are never trusted or executed.
     private func resolveItem(_ raw: JSONValue, runtime: PaletteSearchRuntime?) async -> PaletteItem? {
         switch raw {
         case .string(let stableID):
             if let cached = cache.item(for: stableID) { return cached }
             return await panelItem(stableID: stableID)
         case .object:
-            let known = runtime?.registry.providers.map(\.descriptor.id) ?? []
-            let decoded = PaletteSocketRowCodec.decodeItem(from: raw, knownProviderIDs: known)
-            let rawID = raw["id"]?.stringValue
             var cached: PaletteItem?
-            if let rawID { cached = cache.item(for: rawID) }
-            if cached == nil, let decoded { cached = cache.item(for: decoded.stableID) }
-            if cached == nil, let decoded {
-                cached = await panelItem(stableID: decoded.stableID)
+            if let rawID = raw["id"]?.stringValue {
+                cached = cache.item(for: rawID)
             }
-            if let decoded {
-                if decoded.actions.isEmpty, let cached { return cached }
-                return decoded
+            if cached == nil {
+                let known = runtime?.registry.providers.map(\.descriptor.id) ?? []
+                if let stableID = PaletteSocketRowCodec.stableID(from: raw, knownProviderIDs: known) {
+                    cached = cache.item(for: stableID)
+                    if cached == nil {
+                        cached = await panelItem(stableID: stableID)
+                    }
+                }
             }
             return cached
         default:
             return nil
+        }
+    }
+
+    private static let shellCustomActionIDs: Set<String> = [
+        "run", "cmd-run-panel", "term-open", "term-here", "connect-panel",
+    ]
+
+    private static func isAllowedSocketAction(_ action: PaletteAction) -> Bool {
+        switch action.kind {
+        case .run:
+            return false
+        case .openPathWith:
+            return action.value.object?["create"] != "true"
+        case .custom:
+            return !shellCustomActionIDs.contains(action.id)
+        default:
+            return true
         }
     }
 

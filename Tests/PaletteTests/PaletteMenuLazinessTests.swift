@@ -20,7 +20,6 @@ final class PaletteMenuLazinessTests: XCTestCase {
             model: model,
             theme: Theme(),
             select: { _ in },
-            onCommand: { _ in true },
             onQuery: { _ in },
             onRowBuilt: { built.append($0) }
         ))

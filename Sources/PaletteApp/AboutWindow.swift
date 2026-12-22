@@ -52,9 +52,15 @@ struct AboutInfo {
         return lines.joined(separator: "\n")
     }
 
-    static func copyDiagnostics() {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(diagnostics, forType: .string)
+    /// Copies the diagnostics block and records the write so Palette's own
+    /// clipboard history does not capture its diagnostics as a user copy.
+    @discardableResult
+    static func copyDiagnostics() -> Bool {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        guard pasteboard.setString(diagnostics, forType: .string) else { return false }
+        ClipboardMonitor.notePaletteWrite(pasteboard.changeCount)
+        return true
     }
 
     /// The bundle's .icns keeps every size; the window renders whichever
@@ -82,6 +88,8 @@ struct AboutView: View {
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var copied = false
+    @State private var copyFailed = false
+    @State private var linkError: String?
 
     private var theme: Theme { themeManager.theme }
     private var muted: Color { theme.color(theme.palette.fgMuted) }
@@ -145,15 +153,32 @@ struct AboutView: View {
             }
             .font(theme.font(size: 10))
 
+            if let linkError {
+                Text(linkError)
+                    .font(theme.font(size: 10))
+                    .foregroundStyle(theme.color(theme.palette.danger))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if copyFailed {
+                Text("Could not copy diagnostics to the clipboard.")
+                    .font(theme.font(size: 10))
+                    .foregroundStyle(theme.color(theme.palette.danger))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             Spacer(minLength: 0)
 
             HStack(spacing: 8) {
                 Button(copied ? "Copied" : "Copy Diagnostics") {
-                    AboutInfo.copyDiagnostics()
-                    copied = true
-                    Task {
-                        try? await Task.sleep(for: .seconds(1.5))
-                        copied = false
+                    if AboutInfo.copyDiagnostics() {
+                        copied = true
+                        copyFailed = false
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.5))
+                            copied = false
+                        }
+                    } else {
+                        copyFailed = true
                     }
                 }
                 .controlSize(.small)
@@ -176,9 +201,15 @@ struct AboutView: View {
     }
 
     private func linkButton(_ title: String, _ url: URL) -> some View {
-        Button(title) { NSWorkspace.shared.open(url) }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+        Button(title) {
+            if LauncherService().openURL(url.absoluteString) {
+                linkError = nil
+            } else {
+                linkError = "Could not open \(url.absoluteString)."
+            }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
     }
 }
 

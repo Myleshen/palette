@@ -296,6 +296,7 @@ public struct GlobRule: Equatable {
     }
 
     public func matches(_ path: String, isDirectory: Bool) -> Bool {
+        if directoryOnly && !isDirectory { return false }
         guard let regex else { return false }
         let range = NSRange(path.startIndex..<path.endIndex, in: path)
         return regex.firstMatch(in: path, options: [], range: range) != nil

@@ -1,5 +1,55 @@
 # Changelog
 
+## 3.0.0 — 2026-12-22
+
+Includes every feature in 3.0.0-beta.1 below, plus the hardening and fixes here.
+
+### Added
+
+- **Release channel setting and switching.** Settings → General → **Updates**
+  has a Stable / Beta **Release channel** picker persisted as
+  `[updates] channel` (unset follows the installed build). The selected channel
+  drives update checks and commands; when a target exists on the other channel,
+  Palette offers **Switch to Beta** / **Switch to Stable**, running Homebrew's
+  uninstall-then-install command in a detached background script that survives
+  the cask quit and reopens Palette, with no `--zap`. Stable checks reject
+  prereleases, and changing channel drops stale in-flight checks and cached
+  answers before re-checking.
+- **Bundled agent skills and plugin authoring guide.** The app ships `palette`
+  and `palette-plugin` skills under `Resources/Skills/`; `palette skills list`,
+  `palette skills path` and `palette skills install <name>... --dir <dir>
+  --force` (default `~/.agents/skills`) list, locate and copy them. README adds
+  a copy-paste **Create a plugin** tutorial and MCP server setup for agents.
+
+### Changed
+
+- **Web apps use the browser's normal profile.** `WebAppLauncher` no longer
+  passes `--user-data-dir` and the `profileRoot` helper is removed, so web apps
+  share the browser's logins and extensions instead of a Palette-managed
+  profile directory.
+
+### Fixed
+
+- **Release and CI hardening.** CI detects changed files fail-closed from
+  quoted environment variables, treats `packaging/` changes as code, and runs
+  the update/settings/menu/plugin smoke tests on pull requests. The release
+  workflow validates semantic versions, refuses to downgrade the stable or beta
+  Homebrew cask or GitHub's latest release from an older track, syncs the beta
+  cask on stable promotion, fails fast when `TAP_DEPLOY_KEY` is missing, pins
+  GitHub's SSH host keys, and verifies signatures, versions and build
+  provenance after publishing. Both casks declare the conflict in both
+  directions, and `release-check.sh` verifies the pinned OpenSpec tarball
+  integrity before running it.
+- **Runtime audit hardening.** Plugin secrets are sealed with AES-GCM using a
+  `0600` key beside `plugins.db` (legacy plaintext rows migrate on read);
+  plugin `run`/`openPathWith` actions require the `terminal` grant; socket
+  actions resolve only host-cached rows and refuse executing actions; clipboard
+  history ignores 1Password, Bitwarden desktop, Apple Passwords and Keychain
+  Access by default; invalid config types report diagnostics instead of
+  crashing; and Ask/web URL and image handling uses cancellable, bounded,
+  safe-URL checks. Update and channel-switch commands run in a detached
+  background script that survives Homebrew's cask quit and reopens Palette.
+
 ## 3.0.0-beta.1 — 2026-12-22
 
 > **Beta release.** 3.0.0 is on the beta channel: install it with

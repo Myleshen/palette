@@ -38,37 +38,48 @@ private final class WatchState: @unchecked Sendable {
         self.onUpdate = onUpdate
     }
 
-    var isCompleted: Bool {
+    private func withLock<T>(_ body: () -> T) -> T {
         lock.lock()
         defer { lock.unlock() }
-        return completed
+        return body()
+    }
+
+    var isCompleted: Bool {
+        withLock { completed }
     }
 
     func complete(_ result: Result<Void, Error>) {
-        lock.lock()
-        if completed {
-            lock.unlock()
-            return
+        let pendingWaiter = withLock { () -> CheckedContinuation<Void, Error>? in
+            guard !completed else { return nil }
+            completed = true
+            completion = result
+            let pending = waiter
+            waiter = nil
+            return pending
         }
-        completed = true
-        completion = result
-        let pendingWaiter = waiter
-        waiter = nil
-        lock.unlock()
         pendingWaiter?.resume(with: result)
     }
 
     func wait() async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            lock.lock()
-            if completed {
-                let result = completion ?? .success(())
-                lock.unlock()
-                continuation.resume(with: result)
-                return
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let immediate = withLock { () -> Result<Void, Error>? in
+                    if completed { return completion ?? .success(()) }
+                    if Task.isCancelled { return .failure(CancellationError()) }
+                    waiter = continuation
+                    return nil
+                }
+                if let immediate {
+                    continuation.resume(with: immediate)
+                }
             }
-            waiter = continuation
-            lock.unlock()
+        } onCancel: {
+            let pending = withLock { () -> CheckedContinuation<Void, Error>? in
+                let pending = waiter
+                waiter = nil
+                return pending
+            }
+            pending?.resume(throwing: CancellationError())
         }
     }
 }
@@ -152,6 +163,12 @@ public final class PaletteSocketClient: @unchecked Sendable {
         close()
     }
 
+    private func withLock<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
+    }
+
     // MARK: Connect
 
     /// Connects to the socket. Throws `.notRunning` when the socket is missing
@@ -228,31 +245,39 @@ public final class PaletteSocketClient: @unchecked Sendable {
 
     private func request(id: JSONRPCID, method: String, params: JSONValue?, timeout: TimeInterval? = nil) async throws -> JSONValue {
         let data = try JSONRPCCodec.encode(JSONRPCRequest(id: id, method: method, params: params))
-        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<JSONValue, Error>) in
-            lock.lock()
-            if closed {
-                lock.unlock()
-                continuation.resume(throwing: PaletteSocketClientError.connectionClosed)
-                return
-            }
-            pending[id] = PendingRequest(continuation: continuation)
-            lock.unlock()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<JSONValue, Error>) in
+                let outcome = withLock { () -> (accepted: Bool, closed: Bool) in
+                    if closed { return (false, true) }
+                    if Task.isCancelled { return (false, false) }
+                    pending[id] = PendingRequest(continuation: continuation)
+                    return (true, false)
+                }
+                guard outcome.accepted else {
+                    continuation.resume(
+                        throwing: outcome.closed ? PaletteSocketClientError.connectionClosed : CancellationError()
+                    )
+                    return
+                }
 
-            do {
-                try writeFrame(data)
-            } catch {
-                resolvePending(id: id, result: .failure(error))
-                return
-            }
+                do {
+                    try writeFrame(data)
+                } catch {
+                    resolvePending(id: id, result: .failure(error))
+                    return
+                }
 
-            let limit = timeout ?? self.timeout
-            DispatchQueue.global().asyncAfter(deadline: .now() + limit) { [weak self] in
-                guard let self else { return }
-                self.resolvePending(
-                    id: id,
-                    result: .failure(JSONRPCError(code: .timeout, message: "Request timed out: \(method)"))
-                )
+                let limit = timeout ?? self.timeout
+                DispatchQueue.global().asyncAfter(deadline: .now() + limit) { [weak self] in
+                    guard let self else { return }
+                    self.resolvePending(
+                        id: id,
+                        result: .failure(JSONRPCError(code: .timeout, message: "Request timed out: \(method)"))
+                    )
+                }
             }
+        } onCancel: {
+            resolvePending(id: id, result: .failure(CancellationError()))
         }
     }
 
@@ -267,14 +292,12 @@ public final class PaletteSocketClient: @unchecked Sendable {
         let id = nextRequestID()
         let state = WatchState(watchId: id.description, onUpdate: onUpdate)
 
-        lock.lock()
-        if closed {
-            lock.unlock()
-            throw PaletteSocketClientError.connectionClosed
+        let previous = try withLock { () -> WatchState? in
+            if closed { throw PaletteSocketClientError.connectionClosed }
+            let previous = activeWatch
+            activeWatch = state
+            return previous
         }
-        let previous = activeWatch
-        activeWatch = state
-        lock.unlock()
 
         if let previous {
             previous.complete(.failure(JSONRPCError(code: .cancelled, message: "Replaced by a newer watch")))
@@ -293,11 +316,11 @@ public final class PaletteSocketClient: @unchecked Sendable {
             let watchId = object["watchId"]?.stringValue ?? id.description
             return PaletteSocketWatchHandle(client: self, watchId: watchId, state: state)
         } catch {
-            lock.lock()
-            if activeWatch === state {
-                activeWatch = nil
+            withLock {
+                if activeWatch === state {
+                    activeWatch = nil
+                }
             }
-            lock.unlock()
             state.complete(.failure(error))
             throw error
         }

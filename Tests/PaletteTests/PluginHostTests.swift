@@ -493,6 +493,38 @@ final class PluginHostTests: XCTestCase {
         return try XCTUnwrap(provider, "missing provider \(id); have \(host.providers.map { $0.descriptor.id })")
     }
 
+    // MARK: - Status labels and notifications
+
+    func testStatusLabelsDistinguishOnDemandDisabledAndWarnings() {
+        XCTAssertEqual(PluginStatus.notStarted.label, "on demand")
+        XCTAssertEqual(PluginStatus.ready.label, "ready")
+        XCTAssertEqual(PluginStatus.disabled.label, "disabled")
+        XCTAssertEqual(PluginStatus.degraded("slow").label, "degraded: slow")
+        XCTAssertEqual(PluginStatus.invalid("bad").label, "invalid: bad")
+        XCTAssertEqual(PluginStatus.incompatible("v2").label, "incompatible: v2")
+        XCTAssertEqual(PluginStatus.failed("boom").label, "error: boom")
+        XCTAssertTrue(PluginStatus.notStarted.isUsable)
+        XCTAssertTrue(PluginStatus.ready.isUsable)
+        XCTAssertFalse(PluginStatus.disabled.isUsable)
+    }
+
+    @MainActor
+    func testStatusChangePostsCoalescedNotificationWhenPluginStarts() async throws {
+        let root = makeRoot()
+        let paths = try makePaths(root)
+        let store = try makeStore(root)
+        try writePlugin(directory: paths.pluginsDir.appendingPathComponent("notify"), id: "notify")
+        let host = makeHost(paths: paths, store: store, bridge: PluginTestBridge())
+        addTeardownBlock { await host.shutdownAll() }
+        let plugin = try provider(host, id: "notify")
+
+        let changed = expectation(forNotification: PluginHost.statusChangedNotification, object: nil)
+        XCTAssertEqual(host.status(for: "notify"), .notStarted)
+        _ = try await plugin.search(SearchRequest(text: "hi", limit: 5, isBound: true))
+        XCTAssertEqual(host.status(for: "notify"), .ready)
+        await fulfillment(of: [changed], timeout: 2)
+    }
+
     // MARK: - Handshake
 
     func testHandshakeAndBasicSearch() async throws {

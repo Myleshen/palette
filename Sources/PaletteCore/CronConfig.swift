@@ -67,7 +67,7 @@ public struct CronScript: Identifiable, Equatable, Sendable {
         return CronScript(
             id: uniqueID(for: name, existing: existingIDs),
             name: name,
-            command: "echo hello",
+            command: "",
             schedule: "0 9 * * *",
             shell: shell,
             cwd: "",
@@ -97,21 +97,29 @@ public struct CronConfigLoadResult: Sendable {
     public var parseError: String?
 }
 
+public struct CronShellSnapshot: Equatable, Sendable {
+    public var shells: [String]
+    public var defaultShell: String
+}
+
 public enum CronShellDiscovery {
     public static let defaultEtcShellsPath = "/etc/shells"
+    public static let commonShellNames = ["bash", "zsh", "fish", "sh", "dash", "ksh", "tcsh", "csh"]
 
-    /// Installed shells from `/etc/shells` (comments ignored) plus `$SHELL`,
-    /// in first-seen order without duplicates.
+    /// Installed executable shells from `/etc/shells` (comments ignored),
+    /// `$SHELL`, and common shell names on `PATH`, in first-seen order without
+    /// duplicates.
     public static func discover(
         environment: [String: String] = ProcessInfo.processInfo.environment,
         etcShellsPath: String = defaultEtcShellsPath,
-        etcShells: String? = nil
+        etcShells: String? = nil,
+        executable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
     ) -> [String] {
         var shells: [String] = []
         var seen = Set<String>()
         func add(_ raw: String) {
             let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !value.isEmpty, value.hasPrefix("/"), seen.insert(value).inserted else { return }
+            guard value.hasPrefix("/"), executable(value), seen.insert(value).inserted else { return }
             shells.append(value)
         }
 
@@ -124,23 +132,79 @@ public enum CronShellDiscovery {
         if let current = environment["SHELL"] {
             add(current)
         }
+        if let path = environment["PATH"] {
+            for rawDirectory in path.split(separator: ":") where rawDirectory.hasPrefix("/") {
+                let directory = rawDirectory.hasSuffix("/")
+                    ? rawDirectory.dropLast()
+                    : rawDirectory
+                for name in commonShellNames {
+                    add("\(directory)/\(name)")
+                }
+            }
+        }
         return shells
+    }
+
+    public static func snapshot(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        etcShellsPath: String = defaultEtcShellsPath,
+        etcShells: String? = nil,
+        executable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
+    ) -> CronShellSnapshot {
+        let shells = discover(
+            environment: environment,
+            etcShellsPath: etcShellsPath,
+            etcShells: etcShells,
+            executable: executable
+        )
+        let current = environment["SHELL"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let preferred = shells.contains(current) ? current : (shells.first ?? "/bin/zsh")
+        return CronShellSnapshot(shells: shells, defaultShell: preferred)
     }
 
     public static func defaultShell(
         environment: [String: String] = ProcessInfo.processInfo.environment,
         etcShellsPath: String = defaultEtcShellsPath,
-        etcShells: String? = nil
+        etcShells: String? = nil,
+        executable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }
     ) -> String {
-        if let current = environment["SHELL"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-           current.hasPrefix("/") {
-            return current
-        }
-        return discover(
+        snapshot(
             environment: environment,
             etcShellsPath: etcShellsPath,
-            etcShells: etcShells
-        ).first ?? "/bin/zsh"
+            etcShells: etcShells,
+            executable: executable
+        ).defaultShell
+    }
+}
+
+/// Discovered shells are cached for the life of the app and the filesystem
+/// probing runs off the main thread, so opening Settings or re-rendering the
+/// Scheduled scripts pane never blocks on PATH lookups.
+public actor CronShellCache {
+    public static let shared = CronShellCache()
+
+    private let load: @Sendable () -> CronShellSnapshot
+    private var cached: CronShellSnapshot?
+    private var inFlight: Task<CronShellSnapshot, Never>?
+
+    public init(load: @escaping @Sendable () -> CronShellSnapshot = { CronShellDiscovery.snapshot() }) {
+        self.load = load
+    }
+
+    public func snapshot(refresh: Bool = false) async -> CronShellSnapshot {
+        if !refresh, let cached { return cached }
+        if let inFlight { return await inFlight.value }
+        let load = self.load
+        let task = Task.detached(priority: .utility) { load() }
+        inFlight = task
+        let snapshot = await task.value
+        cached = snapshot
+        inFlight = nil
+        return snapshot
+    }
+
+    public func invalidate() {
+        cached = nil
     }
 }
 
@@ -159,7 +223,7 @@ public enum CronScriptValidator {
             problems.append("name is required")
         }
         if script.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            problems.append("command is required")
+            problems.append("script path is required")
         }
         do {
             _ = try CronSchedule.parse(script.schedule)
@@ -214,8 +278,16 @@ public enum CronConfigLoader {
             )
         }
 
-        guard let rows = table["scripts"]?.array else {
+        guard let rawScripts = table["scripts"] else {
             return CronConfigLoadResult(config: CronConfig(), diagnostics: [], parseError: nil)
+        }
+        guard let rows = rawScripts.array else {
+            let message = "cron.toml: scripts must be an array of tables."
+            return CronConfigLoadResult(
+                config: CronConfig(),
+                diagnostics: [Diagnostic(.error, message, source: "cron")],
+                parseError: message
+            )
         }
 
         var diagnostics: [Diagnostic] = []
@@ -353,24 +425,6 @@ public enum CronConfigStore {
     }
 
     private static func quote(_ value: String) -> String {
-        var escaped = ""
-        for scalar in value.unicodeScalars {
-            switch scalar {
-            case "\\": escaped += "\\\\"
-            case "\"": escaped += "\\\""
-            case "\n": escaped += "\\n"
-            case "\r": escaped += "\\r"
-            case "\t": escaped += "\\t"
-            case "\u{08}": escaped += "\\b"
-            case "\u{0C}": escaped += "\\f"
-            default:
-                if scalar.value < 0x20 || scalar.value == 0x7F {
-                    escaped += String(format: "\\u%04X", scalar.value)
-                } else {
-                    escaped.unicodeScalars.append(scalar)
-                }
-            }
-        }
-        return "\"\(escaped)\""
+        TOMLQuoting.quote(value)
     }
 }

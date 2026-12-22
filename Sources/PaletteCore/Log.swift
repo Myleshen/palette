@@ -4,6 +4,8 @@ public final class Log: @unchecked Sendable {
     public static let shared = Log()
 
     private let queue = DispatchQueue(label: "dev.myleshen.palette.log")
+    private let formatterLock = NSLock()
+    private let timestampFormatter = ISO8601DateFormatter()
     private var url: URL?
 
     public func configure(url: URL) {
@@ -21,11 +23,26 @@ public final class Log: @unchecked Sendable {
     }
 
     public func write(_ level: String, _ message: String, source: String? = nil) {
-        let timestamp = ISO8601DateFormatter().string(from: Date())
+        let timestamp: String
+        formatterLock.lock()
+        timestamp = timestampFormatter.string(from: Date())
+        formatterLock.unlock()
         let prefix = source.map { "[\($0)] " } ?? ""
         let line = "\(timestamp) \(level.uppercased()) \(prefix)\(message)\n"
-        queue.async {
-            guard let url = self.url else { return }
+        let normalized = level.lowercased()
+        if normalized == "error" || normalized == "fatal" {
+            // Never drop a visible failure behind an async queue on exit.
+            queue.sync { self.writeLine(line) }
+        } else {
+            // File and stderr writes share one serial queue, so hot paths do
+            // not block on stderr and line order is preserved.
+            queue.async { self.writeLine(line) }
+        }
+    }
+
+    private func writeLine(_ line: String) {
+        let data = Data(line.utf8)
+        if let url {
             if let size = try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber,
                size.intValue > 5_000_000 {
                 try? FileManager.default.removeItem(at: url)
@@ -34,20 +51,20 @@ public final class Log: @unchecked Sendable {
                 // Rotation deletes the file, so recreate it owner-only too.
                 FileManager.default.createFile(
                     atPath: url.path,
-                    contents: Data(line.utf8),
+                    contents: data,
                     attributes: [.posixPermissions: 0o600]
                 )
             } else if let handle = try? FileHandle(forWritingTo: url) {
                 defer { try? handle.close() }
                 _ = try? handle.seekToEnd()
-                try? handle.write(contentsOf: Data(line.utf8))
+                try? handle.write(contentsOf: data)
             }
         }
-        FileHandle.standardError.write(Data(line.utf8))
+        FileHandle.standardError.write(data)
     }
 
-    /// Waits for queued lines to reach disk; `exit(0)` in script mode would
-    /// otherwise drop the final "Script finished" line.
+    /// Waits for queued lines to reach disk and stderr; `exit(0)` in script
+    /// mode would otherwise drop the final "Script finished" line.
     public func flush() {
         queue.sync {}
     }
