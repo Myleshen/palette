@@ -52,7 +52,8 @@ jobs:
   build:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: macos-26
+    # arm64 macOS runners are capacity-constrained; smoke on Intel.
+    runs-on: macos-26-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,10 +73,10 @@ jobs:
           path: |
             .build
             ~/.cache/org.swift.swiftpm
-          key: ${{ runner.os }}-smoke-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
+          key: ${{ runner.os }}-${{ runner.arch }}-smoke-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-smoke-${{ steps.swift.outputs.version }}-
-            ${{ runner.os }}-build-${{ steps.swift.outputs.version }}-
+            ${{ runner.os }}-${{ runner.arch }}-smoke-${{ steps.swift.outputs.version }}-
+            ${{ runner.os }}-${{ runner.arch }}-build-${{ steps.swift.outputs.version }}-
 
       # See Scripts/restore-build-timestamps.sh: without this a restored cache
       # still rebuilds everything, because checkout stamps sources with "now".
