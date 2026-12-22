@@ -185,6 +185,9 @@ final class PaletteMenuController: NSWindowController {
             onQuery: { [weak self] text in self?.applyQuery(text) }
         )
         hostingView = PaletteMenuHostingView(rootView: view)
+        hostingView.onRowClick = { [weak self] event in
+            self?.handleRowClick(event) ?? false
+        }
 
         backdrop.material = .menu
         backdrop.blendingMode = .behindWindow
@@ -496,6 +499,31 @@ final class PaletteMenuController: NSWindowController {
         select?(item.id)
     }
 
+    /// Rows live in a SwiftUI hosting view, which does not reliably receive
+    /// synthetic clicks from a non-key panel in a headless test process. Handle
+    /// left clicks in AppKit so a first click on a row selects it in production
+    /// and in CI.
+    private func handleRowClick(_ event: NSEvent) -> Bool {
+        guard let hostingView, let window, window.isVisible else { return false }
+        let point = hostingView.convert(event.locationInWindow, from: nil)
+        let yFromTop = hostingView.isFlipped ? point.y : hostingView.bounds.height - point.y
+        let searchHeight = model.searchable ? PaletteMenuMetrics.searchBarHeight : 0
+        guard yFromTop >= searchHeight else { return false }
+        let scrollOffset = max(0, hostScrollView?.contentView.bounds.minY ?? 0)
+        var y = yFromTop - searchHeight + scrollOffset - PaletteMenuMetrics.verticalPadding / 2
+        guard y >= 0 else { return false }
+        for item in model.items {
+            let height = PaletteMenuMetrics.rowHeight(of: item)
+            if y < height {
+                guard item.isSelectable else { return false }
+                activate(item)
+                return true
+            }
+            y -= height
+        }
+        return false
+    }
+
     private func handleKey(_ event: NSEvent) -> Bool {
         switch event.keyCode {
         case 53: // Esc
@@ -647,7 +675,14 @@ private final class PaletteMenuPanel: NSPanel {
 
 /// First click selects a row even though the panel is not key.
 final class PaletteMenuHostingView<Content: View>: NSHostingView<Content> {
+    var onRowClick: ((NSEvent) -> Bool)?
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        if onRowClick?(event) == true { return }
+        super.mouseDown(with: event)
+    }
 }
 
 /// A key the panel understands.
