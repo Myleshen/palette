@@ -33,6 +33,23 @@ public enum PaletteSocketProtocol {
     public static let themeCurrentMethod = "theme.current"
     public static let themeListMethod = "theme.list"
     public static let themeApplyMethod = "theme.apply"
+    public static let snippetsListMethod = "snippets.list"
+    public static let snippetsGetMethod = "snippets.get"
+    public static let snippetsSaveMethod = "snippets.save"
+    public static let snippetsDeleteMethod = "snippets.delete"
+    public static let bookmarksListMethod = "bookmarks.list"
+    public static let bookmarksAddMethod = "bookmarks.add"
+    public static let bookmarksRemoveMethod = "bookmarks.remove"
+    public static let webappsListMethod = "webapps.list"
+    public static let webappsAddMethod = "webapps.add"
+    public static let webappsRemoveMethod = "webapps.remove"
+    public static let cronListMethod = "cron.list"
+    public static let cronRunMethod = "cron.run"
+    public static let cronEnableMethod = "cron.enable"
+    public static let cronDisableMethod = "cron.disable"
+    public static let cronRemoveMethod = "cron.remove"
+    public static let agentListMethod = "agent.list"
+    public static let agentAuditMethod = "agent.audit"
 }
 
 public enum PaletteJSON {
@@ -417,4 +434,14 @@ public protocol PaletteSocketBackend: Sendable {
     func themeCurrent() async throws -> String?
     func themeList() async throws -> [String]
     func themeApply(id: String) async throws -> Bool
+}
+
+/// Optional extension for backends that serve the agent tool methods
+/// (`snippets.*`, `bookmarks.*`, `webapps.*`, `cron.*`, `agent.*`).
+public protocol PaletteAgentSocketBackend: Sendable {
+    func handleAgentMethod(
+        _ method: String,
+        params: JSONValue,
+        client: PaletteClientInfo?
+    ) async throws -> JSONValue
 }

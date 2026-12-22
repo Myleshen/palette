@@ -1,15 +1,17 @@
 ---
 name: palette
-description: Use Palette, the macOS launcher, from an AI agent. Covers the bundled `palette` helper (search, action, watch, plugins, skills), the stdio MCP server (`palette mcp` with `palette_search`, `palette_action`, `palette_clipboard`, `palette_theme`), config snippets for OpenCode, Claude Code, Codex and generic MCP clients, safety rules and troubleshooting. Use when asked to find, open, copy or act on something through Palette, query Palette results, or connect an agent to Palette.
+description: Use Palette, the macOS launcher, from an AI agent. Covers the bundled `palette` helper (search, action, watch, snippets, bookmarks, webapps, cron, agent policy/audit, plugins, skills), the agent operations approval and audit rules, the stdio MCP server (`palette mcp` with `palette_search`, `palette_action`, `palette_clipboard`, `palette_theme`, `palette_snippets`, `palette_bookmarks`, `palette_webapps`, `palette_cron`, read-only `palette_agent`), config snippets for OpenCode, Claude Code, Codex and generic MCP clients, safety rules and troubleshooting. Use when asked to find, open, copy or act on something through Palette, manage Palette snippets/bookmarks/web apps/cron, inspect agent policy or audit, query Palette results, or connect an agent to Palette.
 ---
 
 # Palette agent skill
 
 Palette is a macOS launcher. The app exposes a local Unix-socket JSON-RPC API;
 the bundled `palette` helper and MCP server are thin adapters over it. Palette
-must be running for `search`, `action`, `watch`, `plugins list|enable|disable`
-and `mcp`. `plugins validate`, `plugins install` and the `skills` commands work
-locally without the app.
+must be running for `search`, `action`, `watch`, `snippets`, `bookmarks`,
+`webapps`, `cron`, `agent list/audit`, `plugins list|enable|disable` and `mcp`.
+`plugins validate`, `plugins install`, `plugins new`, `plugins test`, the local
+policy mutation commands (`agent allow|deny|revoke`) and the `skills` commands
+work locally without the app.
 
 ## Locate the helper
 
@@ -34,6 +36,22 @@ $HELPER plugins validate [path]
 $HELPER plugins enable <id>
 $HELPER plugins disable <id>
 $HELPER plugins install git+<url> [--ref <branch|tag>] [--force]
+$HELPER plugins new <id> [--name NAME] [--template python|swift] [--dir PARENT_DIR] [--force]
+$HELPER plugins test <path> [--query TEXT] [--action ID] [--allow PERM]... [--timeout SECONDS]
+$HELPER snippets list [--json]
+$HELPER snippets get <id>
+$HELPER snippets save [--id ID] --title TITLE (--text TEXT | --text-file PATH) [--keywords CSV] [--language LANG] [--json]
+$HELPER snippets delete <id>
+$HELPER bookmarks list
+$HELPER bookmarks add <name> <url> [--browser B] [--keywords CSV]
+$HELPER bookmarks remove <url>
+$HELPER webapps list
+$HELPER webapps add <url> [--name NAME] [--shortcut SHORTCUT]
+$HELPER webapps remove <id>
+$HELPER cron list | run <id> | enable <id> | disable <id> | remove <id>
+$HELPER agent list [--json]
+$HELPER agent allow|deny|revoke <capability>...
+$HELPER agent audit [--limit N] [--json]
 $HELPER skills list
 $HELPER skills path
 $HELPER skills install <name>... [--dir <target-dir>] [--force]
@@ -55,6 +73,18 @@ $HELPER mcp
 - `plugins validate` and `plugins install` run locally. `plugins list`,
   `enable` and `disable` need the running app; `enable`/`disable` write
   `[plugins] disabled` and take effect without restart.
+- `plugins new` and `plugins test` run locally. `plugins new` scaffolds a
+  plugin directory with a valid `plugin.toml`, executable entry and README
+  (default parent: plugins directory), validates the manifest and never
+  installs or launches it. `plugins test` validates the manifest, runs the
+  handshake plus search/invoke, reports declared versus granted permissions,
+  denies host service calls by default (`-32001`), uses a temporary
+  `PALETTE_CONFIG_DIR` without touching `plugins.db`, real config or secrets,
+  and bounds output and runtime.
+- `snippets`, `bookmarks`, `webapps` and `cron` edit `snippets.toml`,
+  `bookmarks.toml`, web apps in SQLite and `cron.toml` through the running app.
+  Each prints its `--json` option in usage; `snippets save` takes either
+  `--text` or `--text-file`.
 - `skills list` lists bundled skills (`name - description`), `skills path`
   prints the bundled `Resources/Skills` directory, and `skills install
   <name>... [--dir <target-dir>] [--force]` copies the named skills into a
@@ -66,12 +96,35 @@ $HELPER mcp
 - Environment overrides (same for app and helper): `XDG_CONFIG_HOME`,
   `XDG_STATE_HOME`, `PALETTE_HOME`, `PALETTE_CONFIG_DIR`, `PALETTE_STATE_DIR`.
 
+## Agent operations policy and audit
+
+Palette gates agent tool calls with a local policy. Capabilities are
+`snippets.read`, `snippets.write`, `bookmarks.read`, `bookmarks.write`,
+`webapps.read`, `webapps.write`, `cron.read`, `cron.write` and `cron.run`.
+Read-only capabilities are allowed by default; mutating and `cron.run`
+capabilities require explicit approval (Allow Once / Always Allow / Deny /
+Always Deny) in the app unless granted locally with
+`palette agent allow <capability>`. `deny` forces denial and `revoke` clears a
+grant or deny; `palette agent list [--json]` shows current decisions and
+`palette agent audit [--limit N] [--json]` shows the log.
+
+- Policy and audit files live under the Palette state directory as
+  `agent-policy.json` and `agent-audit.jsonl` (0600 in a 0700 directory; the
+  audit rotates at 1 MiB to `.1`).
+- Policy mutation is local CLI only and is never exposed over the socket or
+  MCP, preventing an agent from escalating its own permissions.
+- Every tool call is audited with the self-reported client label and version
+  (an audit label, not identity), method, capability, decision, outcome and
+  target or error. Approval prompts show the client label and a warning.
+- Denied calls return JSON-RPC `-32001`. On `-32001`, stop and ask the user to
+  approve in the app or run local `palette agent allow <capability>`; never
+  edit `agent-policy.json`, disable the policy or retry through another route.
+
 ## MCP server
 
 `$HELPER mcp` runs an MCP server on stdio (newline-delimited JSON-RPC 2.0)
 against the running Palette app. It supports MCP protocol versions
-`2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`, and exposes four
-tools:
+`2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`, and exposes:
 
 - `palette_search` — `query` (required), `limit` (positive integer),
   `bound` (provider trigger). Returns the same rows in the same order as the
@@ -86,10 +139,17 @@ tools:
     and `clearAfterMs` (non-negative integer).
 - `palette_theme` — `op` (`current`, `list` or `apply`); `id` required for
   `apply`.
+- `palette_snippets`, `palette_bookmarks`, `palette_webapps` and
+  `palette_cron` — operations matching the CLI (`list`, `get`, `save`,
+  `delete` for snippets; `list`, `add`, `remove` for bookmarks and web apps;
+  `list`, `run`, `enable`, `disable`, `remove` for cron).
+- `palette_agent` — read-only `op` (`list` or `audit`), optional `limit` for
+  `audit`. Policy mutation is not an MCP tool.
 
 Tool failures come back as MCP tool results with `isError: true`; an unknown
-tool is an invalid-params JSON-RPC error. Only protocol frames go to stdout;
-diagnostics go to stderr.
+tool is an invalid-params JSON-RPC error. Denied operations return JSON-RPC
+`-32001` after the policy denies or the user declines approval. Only protocol
+frames go to stdout; diagnostics go to stderr.
 
 ### Add the MCP server to agent configs
 
@@ -168,9 +228,15 @@ Keep the folder names `palette` and `palette-plugin`.
   asks for concealed content, and never print the value back unless asked.
 - **Confirm destructive or state-changing actions** with the user before
   running them: clipboard writes that overwrite the user's clipboard,
-  `run`/`openPathWith` actions, deleting or clearing data, installing,
-  enabling or disabling plugins, or changing config. Respect the answer; do
-  not retry a denied action through another route.
+  `run`/`openPathWith` actions, snippet/bookmark/web-app/cron edits or
+  removals, cron runs, deleting or clearing data, installing, enabling or
+  disabling plugins, or changing config. Respect the answer; do not retry a
+  denied action through another route.
+- **Respect the agent operations policy.** A `-32001` denial means the policy
+  or user refused; report it and ask the user to approve or run local
+  `palette agent allow <capability>`. Never edit `agent-policy.json` or the
+  audit log, never claim an audit label proves identity, and never try to
+  mutate policy over the socket or MCP.
 - **Respect consent and permissions.** Do not bypass Palette's permission
   prompts, edit `plugins.db`, or seed secrets unless the user asked. Plugins
   are child processes with the user's privileges, not sandboxed.
@@ -184,7 +250,13 @@ Keep the folder names `palette` and `palette-plugin`.
 
 - `Palette is not running` (exit 2): launch Palette and retry; the helper and
   MCP server never auto-launch the GUI. `palette mcp` also needs the app
-  running before it starts serving.
+  running before it starts serving. Socket-backed `snippets`, `bookmarks`,
+  `webapps`, `cron` and `agent list/audit` commands also need the app.
+- JSON-RPC `-32001` (permission denied): the agent policy or user denied the
+  capability. Ask the user to approve in the app or run local
+  `palette agent allow <capability>`, then retry once if they agree. Check
+  `palette agent list` and `palette agent audit --limit 20` for the decision
+  and recorded client label/version (an audit label, not identity).
 - Socket path: default `~/.local/state/palette/palette.sock`
   (`$XDG_STATE_HOME/palette/palette.sock`), overridden by
   `PALETTE_STATE_DIR`; mode 0600 in a 0700 directory. The app and helper must

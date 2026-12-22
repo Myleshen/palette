@@ -72,6 +72,13 @@ palette` or `palette@beta`, and copy variants omit `brew update && `.
 
 ## Publishing a release
 
+Prerelease tags (`-beta.N`) may be published automatically without prior
+approval so the maintainer can test them. Stable releases, and stable cask
+updates, happen only with Myleshen's explicit approval in that turn — never
+publish or promote stable without it, even for a bug fix. New features and
+major rewrites always go through beta first, then stable only after explicit
+approval; bug fixes may go straight to stable only after explicit approval.
+
 1. Bump `CFBundleShortVersionString` and `CFBundleVersion` in
    `Resources/Info.plist`.
 2. Add the release to `CHANGELOG.md`.

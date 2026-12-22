@@ -25,13 +25,18 @@ public struct MCPToolDefinition: Equatable, Sendable {
     public var name: String
     public var description: String
     public var inputSchema: JSONValue
+    public var annotations: JSONValue? = nil
 
     public var jsonValue: JSONValue {
-        .object([
+        var object: [String: JSONValue] = [
             "name": .string(name),
             "description": .string(description),
             "inputSchema": inputSchema,
-        ])
+        ]
+        if let annotations {
+            object["annotations"] = annotations
+        }
+        return .object(object)
     }
 }
 
@@ -60,7 +65,7 @@ public final class MCPHandler: @unchecked Sendable {
     public init(
         invoker: @escaping MCPToolInvoker,
         serverName: String = "palette",
-        serverVersion: String = "3.0.0",
+        serverVersion: String = "3.1.0-beta.1",
         supportedProtocolVersions: [String] = MCPHandler.supportedProtocolVersions,
         log: (@Sendable (String) -> Void)? = nil
     ) {
@@ -182,6 +187,171 @@ public final class MCPHandler: @unchecked Sendable {
                 "additionalProperties": .bool(false),
             ])
         ),
+        MCPToolDefinition(
+            name: "palette_snippets",
+            description: "List, read, save or delete Palette snippets (snippets.toml). list/get need snippets.read; save/delete need snippets.write. A -32001 error means the user has not approved the capability: ask the user to approve in Palette or run `palette agent allow <capability>` locally; never change policy via MCP.",
+            inputSchema: .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "op": .object([
+                        "type": .string("string"),
+                        "enum": .array([.string("list"), .string("get"), .string("save"), .string("delete")]),
+                        "description": .string("Snippet operation"),
+                    ]),
+                    "id": .object([
+                        "type": .string("string"),
+                        "description": .string("Snippet id (required for get and delete; optional for save)"),
+                    ]),
+                    "title": .object([
+                        "type": .string("string"),
+                        "description": .string("Snippet title (required for save)"),
+                    ]),
+                    "text": .object([
+                        "type": .string("string"),
+                        "description": .string("Snippet text (save)"),
+                    ]),
+                    "keywords": .object([
+                        "type": .string("array"),
+                        "items": .object(["type": .string("string")]),
+                        "description": .string("Snippet keywords (save)"),
+                    ]),
+                    "language": .object([
+                        "type": .string("string"),
+                        "description": .string("Snippet language (save)"),
+                    ]),
+                ]),
+                "required": .array([.string("op")]),
+                "additionalProperties": .bool(false),
+            ]),
+            annotations: .object([
+                "readOnlyHint": .bool(false),
+                "destructiveHint": .bool(true),
+            ])
+        ),
+        MCPToolDefinition(
+            name: "palette_bookmarks",
+            description: "List, add or remove Palette bookmarks (bookmarks.toml). list needs bookmarks.read; add/remove need bookmarks.write. A -32001 error means the user has not approved the capability: ask the user to approve in Palette or run `palette agent allow <capability>` locally; never change policy via MCP.",
+            inputSchema: .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "op": .object([
+                        "type": .string("string"),
+                        "enum": .array([.string("list"), .string("add"), .string("remove")]),
+                        "description": .string("Bookmark operation"),
+                    ]),
+                    "name": .object([
+                        "type": .string("string"),
+                        "description": .string("Bookmark name (required for add)"),
+                    ]),
+                    "url": .object([
+                        "type": .string("string"),
+                        "description": .string("Bookmark URL (required for add and remove)"),
+                    ]),
+                    "browser": .object([
+                        "type": .string("string"),
+                        "description": .string("Browser override (add)"),
+                    ]),
+                    "keywords": .object([
+                        "type": .string("array"),
+                        "items": .object(["type": .string("string")]),
+                        "description": .string("Bookmark keywords (add)"),
+                    ]),
+                ]),
+                "required": .array([.string("op")]),
+                "additionalProperties": .bool(false),
+            ]),
+            annotations: .object([
+                "readOnlyHint": .bool(false),
+                "destructiveHint": .bool(true),
+            ])
+        ),
+        MCPToolDefinition(
+            name: "palette_webapps",
+            description: "List, add or remove Palette web apps. list needs webapps.read; add/remove need webapps.write. A -32001 error means the user has not approved the capability: ask the user to approve in Palette or run `palette agent allow <capability>` locally; never change policy via MCP.",
+            inputSchema: .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "op": .object([
+                        "type": .string("string"),
+                        "enum": .array([.string("list"), .string("add"), .string("remove")]),
+                        "description": .string("Web app operation"),
+                    ]),
+                    "id": .object([
+                        "type": .string("string"),
+                        "description": .string("Web app id (required for remove)"),
+                    ]),
+                    "name": .object([
+                        "type": .string("string"),
+                        "description": .string("Web app name (add)"),
+                    ]),
+                    "url": .object([
+                        "type": .string("string"),
+                        "description": .string("Web app URL (required for add)"),
+                    ]),
+                    "shortcut": .object([
+                        "type": .string("string"),
+                        "description": .string("Keyboard shortcut (add)"),
+                    ]),
+                ]),
+                "required": .array([.string("op")]),
+                "additionalProperties": .bool(false),
+            ]),
+            annotations: .object([
+                "readOnlyHint": .bool(false),
+                "destructiveHint": .bool(true),
+            ])
+        ),
+        MCPToolDefinition(
+            name: "palette_cron",
+            description: "List, run, enable, disable or remove Palette scheduled scripts (cron.toml). list needs cron.read; enable/disable/remove need cron.write; run needs cron.run. A -32001 error means the user has not approved the capability: ask the user to approve in Palette or run `palette agent allow <capability>` locally; never change policy via MCP.",
+            inputSchema: .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "op": .object([
+                        "type": .string("string"),
+                        "enum": .array([
+                            .string("list"), .string("run"), .string("enable"), .string("disable"), .string("remove"),
+                        ]),
+                        "description": .string("Scheduled script operation"),
+                    ]),
+                    "id": .object([
+                        "type": .string("string"),
+                        "description": .string("Scheduled script id (required for run, enable, disable and remove)"),
+                    ]),
+                ]),
+                "required": .array([.string("op")]),
+                "additionalProperties": .bool(false),
+            ]),
+            annotations: .object([
+                "readOnlyHint": .bool(false),
+                "destructiveHint": .bool(true),
+            ])
+        ),
+        MCPToolDefinition(
+            name: "palette_agent",
+            description: "Read-only Palette agent policy and audit inspection: list capabilities and their policy status, or read audit entries. Policy mutation (allow, deny, revoke) is local CLI only and is never exposed over MCP. A -32001 error means the user has not approved a capability: ask the user to approve in Palette or run `palette agent allow <capability>` locally; never change policy via MCP.",
+            inputSchema: .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "op": .object([
+                        "type": .string("string"),
+                        "enum": .array([.string("list"), .string("audit")]),
+                        "description": .string("Agent inspection operation"),
+                    ]),
+                    "limit": .object([
+                        "type": .string("integer"),
+                        "minimum": .int(1),
+                        "description": .string("Maximum audit entries to return (audit)"),
+                    ]),
+                ]),
+                "required": .array([.string("op")]),
+                "additionalProperties": .bool(false),
+            ]),
+            annotations: .object([
+                "readOnlyHint": .bool(true),
+                "destructiveHint": .bool(false),
+            ])
+        ),
     ]
 
     // MARK: Frame entry points
@@ -288,6 +458,16 @@ public final class MCPHandler: @unchecked Sendable {
             return await callClipboard(arguments)
         case "palette_theme":
             return await callTheme(arguments)
+        case "palette_snippets":
+            return await callSnippets(arguments)
+        case "palette_bookmarks":
+            return await callBookmarks(arguments)
+        case "palette_webapps":
+            return await callWebapps(arguments)
+        case "palette_cron":
+            return await callCron(arguments)
+        case "palette_agent":
+            return await callAgent(arguments)
         default:
             throw JSONRPCError(code: .invalidParams, message: "Unknown tool: \(name)")
         }
@@ -436,7 +616,206 @@ public final class MCPHandler: @unchecked Sendable {
         }
     }
 
+    private func callSnippets(_ arguments: [String: JSONValue]) async -> MCPToolResult {
+        do {
+            let op = try requireString(arguments, "op")
+            switch op {
+            case "list":
+                let result = try await invoker(PaletteSocketProtocol.snippetsListMethod, .object([:]))
+                return MCPToolResult(text: PaletteJSON.string(result, sortedKeys: true))
+
+            case "get":
+                let id = try requireString(arguments, "id")
+                let result = try await invoker(PaletteSocketProtocol.snippetsGetMethod, .object(["id": .string(id)]))
+                return MCPToolResult(text: PaletteJSON.string(result, sortedKeys: true))
+
+            case "delete":
+                let id = try requireString(arguments, "id")
+                let result = try await invoker(PaletteSocketProtocol.snippetsDeleteMethod, .object(["id": .string(id)]))
+                return MCPToolResult(text: PaletteJSON.string(result, sortedKeys: true))
+
+            case "save":
+                let title = try requireString(arguments, "title")
+                var params: [String: JSONValue] = ["title": .string(title)]
+                if let raw = arguments["id"] {
+                    guard let value = raw.stringValue, !value.isEmpty else {
+                        throw MCPToolError.invalid("id must be a non-empty string")
+                    }
+                    params["id"] = .string(value)
+                }
+                if let raw = arguments["text"] {
+                    guard let value = raw.stringValue else {
+                        throw MCPToolError.invalid("text must be a string")
+                    }
+                    params["text"] = .string(value)
+                }
+                if let keywords = try optionalStringArray(arguments, "keywords") {
+                    params["keywords"] = .array(keywords)
+                }
+                if let language = try optionalString(arguments, "language") {
+                    params["language"] = .string(language)
+                }
+                let result = try await invoker(PaletteSocketProtocol.snippetsSaveMethod, .object(params))
+                return MCPToolResult(text: PaletteJSON.string(result, sortedKeys: true))
+
+            default:
+                throw MCPToolError.invalid("op must be \"list\", \"get\", \"save\" or \"delete\"")
+            }
+        } catch {
+            return toolError(error)
+        }
+    }
+
+    private func callBookmarks(_ arguments: [String: JSONValue]) async -> MCPToolResult {
+        do {
+            let op = try requireString(arguments, "op")
+            switch op {
+            case "list":
+                let result = try await invoker(PaletteSocketProtocol.bookmarksListMethod, .object([:]))
+                return MCPToolResult(text: PaletteJSON.string(result, sortedKeys: true))
+
+            case "add":
+                let name = try requireString(arguments, "name")
+                let url = try requireString(arguments, "url")
+                var params: [String: JSONValue] = [
+                    "name": .string(name),
+                    "url": .string(url),
+                ]
+                if let browser = try optionalString(arguments, "browser") {
+                    params["browser"] = .string(browser)
+                }
+                if let keywords = try optionalStringArray(arguments, "keywords") {
+                    params["keywords"] = .array(keywords)
+                }
+                let result = try await invoker(PaletteSocketProtocol.bookmarksAddMethod, .object(params))
+                return MCPToolResult(text: PaletteJSON.string(result, sortedKeys: true))
+
+            case "remove":
+                let url = try requireString(arguments, "url")
+                let result = try await invoker(PaletteSocketProtocol.bookmarksRemoveMethod, .object(["url": .string(url)]))
+                return MCPToolResult(text: PaletteJSON.string(result, sortedKeys: true))
+
+            default:
+                throw MCPToolError.invalid("op must be \"list\", \"add\" or \"remove\"")
+            }
+        } catch {
+            return toolError(error)
+        }
+    }
+
+    private func callWebapps(_ arguments: [String: JSONValue]) async -> MCPToolResult {
+        do {
+            let op = try requireString(arguments, "op")
+            switch op {
+            case "list":
+                let result = try await invoker(PaletteSocketProtocol.webappsListMethod, .object([:]))
+                return MCPToolResult(text: PaletteJSON.string(result, sortedKeys: true))
+
+            case "add":
+                let url = try requireString(arguments, "url")
+                var params: [String: JSONValue] = ["url": .string(url)]
+                if let name = try optionalString(arguments, "name") {
+                    params["name"] = .string(name)
+                }
+                if let shortcut = try optionalString(arguments, "shortcut") {
+                    params["shortcut"] = .string(shortcut)
+                }
+                let result = try await invoker(PaletteSocketProtocol.webappsAddMethod, .object(params))
+                return MCPToolResult(text: PaletteJSON.string(result, sortedKeys: true))
+
+            case "remove":
+                let id = try requireString(arguments, "id")
+                let result = try await invoker(PaletteSocketProtocol.webappsRemoveMethod, .object(["id": .string(id)]))
+                return MCPToolResult(text: PaletteJSON.string(result, sortedKeys: true))
+
+            default:
+                throw MCPToolError.invalid("op must be \"list\", \"add\" or \"remove\"")
+            }
+        } catch {
+            return toolError(error)
+        }
+    }
+
+    private func callCron(_ arguments: [String: JSONValue]) async -> MCPToolResult {
+        do {
+            let op = try requireString(arguments, "op")
+            switch op {
+            case "list":
+                let result = try await invoker(PaletteSocketProtocol.cronListMethod, .object([:]))
+                return MCPToolResult(text: PaletteJSON.string(result, sortedKeys: true))
+
+            case "run":
+                let id = try requireString(arguments, "id")
+                let result = try await invoker(PaletteSocketProtocol.cronRunMethod, .object(["id": .string(id)]))
+                return MCPToolResult(text: PaletteJSON.string(result, sortedKeys: true))
+
+            case "enable":
+                let id = try requireString(arguments, "id")
+                let result = try await invoker(PaletteSocketProtocol.cronEnableMethod, .object(["id": .string(id)]))
+                return MCPToolResult(text: PaletteJSON.string(result, sortedKeys: true))
+
+            case "disable":
+                let id = try requireString(arguments, "id")
+                let result = try await invoker(PaletteSocketProtocol.cronDisableMethod, .object(["id": .string(id)]))
+                return MCPToolResult(text: PaletteJSON.string(result, sortedKeys: true))
+
+            case "remove":
+                let id = try requireString(arguments, "id")
+                let result = try await invoker(PaletteSocketProtocol.cronRemoveMethod, .object(["id": .string(id)]))
+                return MCPToolResult(text: PaletteJSON.string(result, sortedKeys: true))
+
+            default:
+                throw MCPToolError.invalid("op must be \"list\", \"run\", \"enable\", \"disable\" or \"remove\"")
+            }
+        } catch {
+            return toolError(error)
+        }
+    }
+
+    private func callAgent(_ arguments: [String: JSONValue]) async -> MCPToolResult {
+        do {
+            let op = try requireString(arguments, "op")
+            switch op {
+            case "list":
+                let result = try await invoker(PaletteSocketProtocol.agentListMethod, .object([:]))
+                return MCPToolResult(text: PaletteJSON.string(result, sortedKeys: true))
+
+            case "audit":
+                var params: [String: JSONValue] = [:]
+                if let raw = arguments["limit"] {
+                    guard let value = raw.intValue, value >= 1 else {
+                        throw MCPToolError.invalid("limit must be a positive integer")
+                    }
+                    params["limit"] = .int(value)
+                }
+                let result = try await invoker(PaletteSocketProtocol.agentAuditMethod, .object(params))
+                return MCPToolResult(text: PaletteJSON.string(result, sortedKeys: true))
+
+            default:
+                throw MCPToolError.invalid("op must be \"list\" or \"audit\"")
+            }
+        } catch {
+            return toolError(error)
+        }
+    }
+
     // MARK: Helpers
+
+    private func optionalString(_ arguments: [String: JSONValue], _ key: String) throws -> String? {
+        guard let raw = arguments[key] else { return nil }
+        guard let value = raw.stringValue, !value.isEmpty else {
+            throw MCPToolError.invalid("\(key) must be a non-empty string")
+        }
+        return value
+    }
+
+    private func optionalStringArray(_ arguments: [String: JSONValue], _ key: String) throws -> [JSONValue]? {
+        guard let raw = arguments[key] else { return nil }
+        guard let array = raw.arrayValue, array.allSatisfy({ $0.stringValue != nil }) else {
+            throw MCPToolError.invalid("\(key) must be an array of strings")
+        }
+        return array
+    }
 
     private func paramsObject(_ params: JSONValue?) throws -> [String: JSONValue] {
         guard let params else { return [:] }

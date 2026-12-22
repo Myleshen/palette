@@ -2,6 +2,107 @@ import XCTest
 import Foundation
 import PaletteCore
 
+private struct AgentBackendCall: Equatable {
+    var method: String
+    var params: JSONValue
+    var clientName: String?
+}
+
+/// Minimal socket backend for CLI agent/app-command tests. Only the generic
+/// agent methods are exercised; legacy protocol methods return tiny dummies.
+private final class AgentCommandBackend: PaletteSocketBackend, PaletteAgentSocketBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls: [AgentBackendCall] = []
+    private var responses: [String: JSONValue] = [:]
+    private var errors: [String: JSONRPCError] = [:]
+
+    func setResponse(_ value: JSONValue, for method: String) {
+        lock.lock()
+        responses[method] = value
+        lock.unlock()
+    }
+
+    func setError(_ error: JSONRPCError, for method: String) {
+        lock.lock()
+        errors[method] = error
+        lock.unlock()
+    }
+
+    var recordedCalls: [AgentBackendCall] {
+        lock.lock()
+        defer { lock.unlock() }
+        return calls
+    }
+
+    var lastCall: AgentBackendCall? {
+        recordedCalls.last
+    }
+
+    func handleAgentMethod(
+        _ method: String,
+        params: JSONValue,
+        client: PaletteClientInfo?
+    ) async throws -> JSONValue {
+        lock.lock()
+        calls.append(AgentBackendCall(method: method, params: params, clientName: client?.name))
+        let error = errors[method]
+        let response = responses[method]
+        lock.unlock()
+        if let error {
+            throw error
+        }
+        return response ?? .object(["ok": .bool(true)])
+    }
+
+    // MARK: PaletteSocketBackend dummies
+
+    func initialize(client: PaletteClientInfo) async throws -> PaletteSocketInitializeResult {
+        PaletteSocketInitializeResult(
+            protocolVersion: PaletteSocketProtocol.version,
+            version: "3.1.0-beta.1-test",
+            capabilities: ["snippets", "bookmarks", "webapps", "cron", "agent"]
+        )
+    }
+
+    func search(_ request: PaletteSearchRequest) async throws -> PaletteSearchResponse {
+        PaletteSearchResponse(items: [], parsed: PaletteParsedQuery(scope: "global", text: request.query))
+    }
+
+    func watch(_ request: PaletteSearchRequest, emit: @escaping @Sendable (PaletteWatchUpdate) -> Void) async throws {}
+
+    func action(item: JSONValue, action: String?) async throws -> PaletteActionResult {
+        PaletteActionResult(ok: true, message: "ok")
+    }
+
+    func pluginsList() async throws -> PalettePluginsListResponse {
+        PalettePluginsListResponse(plugins: [], diagnostics: [])
+    }
+
+    func pluginsEnable(id: String) async throws -> PalettePluginMutationResponse {
+        PalettePluginMutationResponse(ok: true)
+    }
+
+    func pluginsDisable(id: String) async throws -> PalettePluginMutationResponse {
+        PalettePluginMutationResponse(ok: true)
+    }
+
+    func pluginsValidate(path: String?) async throws -> PalettePluginValidationResponse {
+        PalettePluginValidationResponse(diagnostics: [])
+    }
+
+    func clipboardRead(kind: String?, concealedOk: Bool) async throws -> ClipboardReadResult {
+        ClipboardReadResult(text: nil, base64: nil, concealed: false)
+    }
+
+    func clipboardWrite(text: String?, base64: String?, concealed: Bool, clearAfterMs: Int?) async throws {}
+
+    func themeCurrent() async throws -> String? { nil }
+
+    func themeList() async throws -> [String] { [] }
+
+    func themeApply(id: String) async throws -> Bool { true }
+}
+
 final class PaletteCLITests: XCTestCase {
     // MARK: Helpers
 
@@ -35,6 +136,26 @@ final class PaletteCLITests: XCTestCase {
         try server.start()
         addTeardownBlock { server.stop() }
         return (server, socket)
+    }
+
+    private func startAgentServer(
+        backend: AgentCommandBackend
+    ) throws -> (server: PaletteSocketServer, socket: URL) {
+        let name = String(UUID().uuidString.prefix(8)).lowercased()
+        let directory = URL(fileURLWithPath: "/tmp/palette-cli-agent-\(name)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let socket = directory.appendingPathComponent("palette.sock")
+        let server = PaletteSocketServer(path: socket, backend: backend)
+        try server.start()
+        addTeardownBlock { server.stop() }
+        return (server, socket)
+    }
+
+    private func createdPluginPath(from result: CLIResult) -> String? {
+        guard let line = result.stdout.first(where: { $0.hasPrefix("Created ") }),
+              let range = line.range(of: " at ") else { return nil }
+        return String(line[range.upperBound...])
     }
 
     private struct CLIResult {
@@ -149,6 +270,99 @@ final class PaletteCLITests: XCTestCase {
         )
         XCTAssertEqual(try PaletteCLI.parse(arguments: ["skills", "--help"]), .help)
         XCTAssertEqual(try PaletteCLI.parse(arguments: ["skills", "install", "--help"]), .help)
+
+        XCTAssertEqual(try PaletteCLI.parse(arguments: ["agent", "--help"]), .help)
+        XCTAssertEqual(try PaletteCLI.parse(arguments: ["agent", "list"]), .agentList(json: false))
+        XCTAssertEqual(try PaletteCLI.parse(arguments: ["agent", "list", "--json"]), .agentList(json: true))
+        XCTAssertEqual(
+            try PaletteCLI.parse(arguments: ["agent", "allow", "snippets.write", "cron.run"]),
+            .agentAllow(capabilities: [.snippetsWrite, .cronRun])
+        )
+        XCTAssertEqual(
+            try PaletteCLI.parse(arguments: ["agent", "deny", "bookmarks.write"]),
+            .agentDeny(capabilities: [.bookmarksWrite])
+        )
+        XCTAssertEqual(
+            try PaletteCLI.parse(arguments: ["agent", "revoke", "webapps.write"]),
+            .agentRevoke(capabilities: [.webappsWrite])
+        )
+        XCTAssertEqual(
+            try PaletteCLI.parse(arguments: ["agent", "audit", "--limit", "10", "--json"]),
+            .agentAudit(limit: 10, json: true)
+        )
+        XCTAssertEqual(try PaletteCLI.parse(arguments: ["agent", "audit"]), .agentAudit(limit: nil, json: false))
+
+        XCTAssertEqual(try PaletteCLI.parse(arguments: ["snippets", "--help"]), .help)
+        XCTAssertEqual(try PaletteCLI.parse(arguments: ["snippets", "list"]), .snippetsList(json: false))
+        XCTAssertEqual(try PaletteCLI.parse(arguments: ["snippets", "list", "--json"]), .snippetsList(json: true))
+        XCTAssertEqual(try PaletteCLI.parse(arguments: ["snippets", "get", "0-Deploy", "--json"]), .snippetsGet(id: "0-Deploy", json: true))
+        XCTAssertEqual(
+            try PaletteCLI.parse(arguments: ["snippets", "save", "--title", "Deploy", "--text", "make deploy"]),
+            .snippetsSave(id: nil, title: "Deploy", text: "make deploy", textFile: nil, keywords: [], language: nil, json: false)
+        )
+        XCTAssertEqual(
+            try PaletteCLI.parse(arguments: [
+                "snippets", "save", "--id", "0-Deploy", "--title", "Deploy", "--text-file", "/tmp/snippet.txt",
+                "--keywords", "ci, deploy ,,ops", "--language", "sh", "--json",
+            ]),
+            .snippetsSave(
+                id: "0-Deploy",
+                title: "Deploy",
+                text: nil,
+                textFile: "/tmp/snippet.txt",
+                keywords: ["ci", "deploy", "ops"],
+                language: "sh",
+                json: true
+            )
+        )
+        XCTAssertEqual(
+            try PaletteCLI.parse(arguments: ["snippets", "save", "--title", "T", "--text="]),
+            .snippetsSave(id: nil, title: "T", text: "", textFile: nil, keywords: [], language: nil, json: false)
+        )
+        XCTAssertEqual(try PaletteCLI.parse(arguments: ["snippets", "delete", "0-Deploy"]), .snippetsDelete(id: "0-Deploy", json: false))
+
+        XCTAssertEqual(try PaletteCLI.parse(arguments: ["bookmarks", "list"]), .bookmarksList(json: false))
+        XCTAssertEqual(
+            try PaletteCLI.parse(arguments: ["bookmarks", "add", "Docs", "https://example.com", "--browser", "safari", "--keywords", "docs,ref", "--json"]),
+            .bookmarksAdd(name: "Docs", url: "https://example.com", browser: "safari", keywords: ["docs", "ref"], json: true)
+        )
+        XCTAssertEqual(
+            try PaletteCLI.parse(arguments: ["bookmarks", "remove", "https://example.com"]),
+            .bookmarksRemove(url: "https://example.com", json: false)
+        )
+
+        XCTAssertEqual(try PaletteCLI.parse(arguments: ["webapps", "list", "--json"]), .webappsList(json: true))
+        XCTAssertEqual(
+            try PaletteCLI.parse(arguments: ["webapps", "add", "https://example.com", "--name", "Example", "--shortcut", "ctrl+alt+e"]),
+            .webappsAdd(url: "https://example.com", name: "Example", shortcut: "ctrl+alt+e", json: false)
+        )
+        XCTAssertEqual(try PaletteCLI.parse(arguments: ["webapps", "remove", "w1"]), .webappsRemove(id: "w1", json: false))
+
+        XCTAssertEqual(try PaletteCLI.parse(arguments: ["cron", "list"]), .cronList(json: false))
+        XCTAssertEqual(try PaletteCLI.parse(arguments: ["cron", "run", "backup", "--json"]), .cronRun(id: "backup", json: true))
+        XCTAssertEqual(try PaletteCLI.parse(arguments: ["cron", "enable", "backup"]), .cronEnable(id: "backup", json: false))
+        XCTAssertEqual(try PaletteCLI.parse(arguments: ["cron", "disable", "backup"]), .cronDisable(id: "backup", json: false))
+        XCTAssertEqual(try PaletteCLI.parse(arguments: ["cron", "remove", "backup"]), .cronRemove(id: "backup", json: false))
+
+        XCTAssertEqual(
+            try PaletteCLI.parse(arguments: ["plugins", "new", "com.example.demo", "--name", "Demo", "--template", "swift", "--dir", "/tmp", "--force"]),
+            .pluginsNew(id: "com.example.demo", name: "Demo", template: .swift, parentDirectory: "/tmp", force: true)
+        )
+        XCTAssertEqual(
+            try PaletteCLI.parse(arguments: ["plugins", "new", "com.example.demo"]),
+            .pluginsNew(id: "com.example.demo", name: nil, template: .python, parentDirectory: nil, force: false)
+        )
+        XCTAssertEqual(
+            try PaletteCLI.parse(arguments: [
+                "plugins", "test", "./demo", "--query", "hello", "--action", "open",
+                "--allow", "clipboard", "--allow=files", "--timeout", "2.5",
+            ]),
+            .pluginsTest(path: "./demo", query: "hello", actionID: "open", allow: ["clipboard", "files"], timeout: 2.5)
+        )
+        XCTAssertEqual(
+            try PaletteCLI.parse(arguments: ["plugins", "test", "./demo"]),
+            .pluginsTest(path: "./demo", query: "test", actionID: nil, allow: [], timeout: 5)
+        )
     }
 
     func testParseInvalidCommands() {
@@ -201,6 +415,59 @@ final class PaletteCLITests: XCTestCase {
         assertUsageError(["skills", "install", "../evil"], contains: "Invalid skill name")
         assertUsageError(["skills", "install", "a/b"], contains: "Invalid skill name")
         assertUsageError(["skills", "install", "--", "-bad"], contains: "Invalid skill name")
+        assertUsageError(["agent"], contains: "Missing agent subcommand")
+        assertUsageError(["agent", "bogus"], contains: "Unknown command: agent bogus")
+        assertUsageError(["agent", "list", "extra"], contains: "Too many arguments")
+        assertUsageError(["agent", "list", "--bogus"], contains: "Unknown option: --bogus")
+        assertUsageError(["agent", "audit", "--limit", "0"], contains: "Invalid limit")
+        assertUsageError(["agent", "audit", "--limit", "abc"], contains: "Invalid limit")
+        assertUsageError(["agent", "audit", "--limit"], contains: "Missing value for --limit")
+        assertUsageError(["agent", "allow"], contains: "Missing capability")
+        assertUsageError(["agent", "allow", "nope"], contains: "Unknown capability: nope")
+        assertUsageError(["agent", "deny", "snippets.write", "nope"], contains: "Unknown capability: nope")
+        assertUsageError(["agent", "revoke", "--bogus"], contains: "Unknown option: --bogus")
+        assertUsageError(["snippets"], contains: "Missing snippets subcommand")
+        assertUsageError(["snippets", "bogus"], contains: "Unknown command: snippets bogus")
+        assertUsageError(["snippets", "list", "extra"], contains: "Too many arguments")
+        assertUsageError(["snippets", "get"], contains: "Missing snippet id")
+        assertUsageError(["snippets", "get", "a", "b"], contains: "Too many arguments")
+        assertUsageError(["snippets", "delete"], contains: "Missing snippet id")
+        assertUsageError(["snippets", "save", "--text", "x"], contains: "Missing value for --title")
+        assertUsageError(["snippets", "save", "--title", "", "--text", "x"], contains: "Missing value for --title")
+        assertUsageError(["snippets", "save", "--title", "T"], contains: "exactly one of --text or --text-file")
+        assertUsageError(["snippets", "save", "--title", "T", "--text", "a", "--text-file", "b"], contains: "exactly one of --text or --text-file")
+        assertUsageError(["snippets", "save", "--title", "T", "--text-file"], contains: "Missing value for --text-file")
+        assertUsageError(["snippets", "save", "--title", "T", "--text", "x", "--bogus"], contains: "Unknown option: --bogus")
+        assertUsageError(["bookmarks"], contains: "Missing bookmarks subcommand")
+        assertUsageError(["bookmarks", "bogus"], contains: "Unknown command: bookmarks bogus")
+        assertUsageError(["bookmarks", "list", "extra"], contains: "Too many arguments")
+        assertUsageError(["bookmarks", "add", "Docs"], contains: "Missing bookmark name or URL")
+        assertUsageError(["bookmarks", "add", "Docs", "https://example.com", "extra"], contains: "Too many arguments")
+        assertUsageError(["bookmarks", "add", "", "https://example.com"], contains: "Missing bookmark name")
+        assertUsageError(["bookmarks", "add", "Docs", ""], contains: "Missing bookmark URL")
+        assertUsageError(["bookmarks", "remove"], contains: "Missing bookmark URL")
+        assertUsageError(["webapps"], contains: "Missing webapps subcommand")
+        assertUsageError(["webapps", "bogus"], contains: "Unknown command: webapps bogus")
+        assertUsageError(["webapps", "add"], contains: "Missing web app URL")
+        assertUsageError(["webapps", "add", "https://example.com", "--name"], contains: "Missing value for --name")
+        assertUsageError(["webapps", "remove"], contains: "Missing web app id")
+        assertUsageError(["cron"], contains: "Missing cron subcommand")
+        assertUsageError(["cron", "bogus"], contains: "Unknown command: cron bogus")
+        assertUsageError(["cron", "list", "extra"], contains: "Too many arguments")
+        assertUsageError(["cron", "run"], contains: "Missing cron id")
+        assertUsageError(["cron", "enable", "a", "b"], contains: "Too many arguments")
+        assertUsageError(["plugins", "new"], contains: "Missing plugin id")
+        assertUsageError(["plugins", "new", "id", "--template", "ruby"], contains: "Invalid template: ruby")
+        assertUsageError(["plugins", "new", "id", "--name"], contains: "Missing value for --name")
+        assertUsageError(["plugins", "new", "id", "extra"], contains: "Too many arguments")
+        assertUsageError(["plugins", "new", "id", "--bogus"], contains: "Unknown option: --bogus")
+        assertUsageError(["plugins", "test"], contains: "Missing plugin path")
+        assertUsageError(["plugins", "test", "a", "b"], contains: "Too many arguments")
+        assertUsageError(["plugins", "test", "./demo", "--timeout", "0"], contains: "Invalid timeout")
+        assertUsageError(["plugins", "test", "./demo", "--timeout", "abc"], contains: "Invalid timeout")
+        assertUsageError(["plugins", "test", "./demo", "--timeout"], contains: "Missing value for --timeout")
+        assertUsageError(["plugins", "test", "./demo", "--allow="], contains: "Missing value for --allow")
+        assertUsageError(["plugins", "test", "./demo", "--bogus"], contains: "Unknown option: --bogus")
     }
 
     // MARK: Skills
@@ -394,6 +661,23 @@ final class PaletteCLITests: XCTestCase {
         let invalidLimit = runCLI(["search", "q", "--limit", "nope"])
         XCTAssertEqual(invalidLimit.code, 2)
         XCTAssertTrue(invalidLimit.stderr.joined(separator: "\n").contains("Invalid limit"))
+
+        let helpText = help.stdout.joined(separator: "\n")
+        XCTAssertTrue(helpText.contains("3.1.0-beta.1"))
+        for expected in [
+            "palette agent list",
+            "palette agent allow",
+            "palette agent audit",
+            "palette snippets save",
+            "palette snippets get",
+            "palette bookmarks add",
+            "palette webapps add",
+            "palette cron run",
+            "palette plugins new",
+            "palette plugins test",
+        ] {
+            XCTAssertTrue(helpText.contains(expected), "usage missing \(expected)")
+        }
     }
 
     // MARK: Socket commands
@@ -471,6 +755,21 @@ final class PaletteCLITests: XCTestCase {
             ["plugins", "enable", "id"],
             ["plugins", "disable", "id"],
             ["mcp"],
+            ["snippets", "list"],
+            ["snippets", "get", "0-Deploy"],
+            ["snippets", "save", "--title", "Deploy", "--text", "x"],
+            ["snippets", "delete", "0-Deploy"],
+            ["bookmarks", "list"],
+            ["bookmarks", "add", "Docs", "https://example.com"],
+            ["bookmarks", "remove", "https://example.com"],
+            ["webapps", "list"],
+            ["webapps", "add", "https://example.com"],
+            ["webapps", "remove", "w1"],
+            ["cron", "list"],
+            ["cron", "run", "backup"],
+            ["cron", "enable", "backup"],
+            ["cron", "disable", "backup"],
+            ["cron", "remove", "backup"],
         ]
         for arguments in commands {
             let result = runCLI(arguments, socketPath: missing)
@@ -595,6 +894,461 @@ final class PaletteCLITests: XCTestCase {
         let absent = runCLI(["plugins", "validate", root.appendingPathComponent("nope").path], socketPath: missingSocket)
         XCTAssertEqual(absent.code, 1)
         XCTAssertTrue(absent.stderr.joined(separator: "\n").contains("path does not exist"))
+    }
+
+    // MARK: Agent policy (local)
+
+    func testAgentListPolicyMutationsAndAudit() throws {
+        let root = try makeTempDirectory("palette-cli-agent")
+        let paths = makePaths(root: root)
+        let missing = URL(fileURLWithPath: "/tmp/palette-missing-\(UUID().uuidString).sock")
+
+        let initial = runCLI(["agent", "list"], socketPath: missing, paths: paths)
+        XCTAssertEqual(initial.code, 0, "stderr: \(initial.stderr)")
+        XCTAssertTrue(initial.stderr.isEmpty)
+        XCTAssertEqual(initial.stdout.count, AgentCapability.allCases.count)
+        XCTAssertTrue(initial.stdout.contains("snippets.read  read  read"))
+        XCTAssertTrue(initial.stdout.contains("snippets.write  write  ask"))
+        XCTAssertTrue(initial.stdout.contains("cron.run  write  ask"))
+
+        let listJSON = runCLI(["agent", "list", "--json"], socketPath: missing, paths: paths)
+        XCTAssertEqual(listJSON.code, 0)
+        XCTAssertEqual(listJSON.stdout.count, 1)
+        let decodedList = try JSONDecoder().decode(JSONValue.self, from: Data(listJSON.stdout[0].utf8))
+        let capabilities = try XCTUnwrap(decodedList["capabilities"]?.arrayValue)
+        XCTAssertEqual(capabilities.count, AgentCapability.allCases.count)
+        let snippetWrite = try XCTUnwrap(capabilities.first { $0["capability"]?.stringValue == "snippets.write" })
+        XCTAssertEqual(snippetWrite["readOnly"], .bool(false))
+        XCTAssertEqual(snippetWrite["status"], .string("ask"))
+
+        let store = AgentPolicyStore(directory: paths.stateDir)
+        XCTAssertTrue(store.auditEntries().isEmpty, "agent list must not append audit entries")
+
+        let allow = runCLI(["agent", "allow", "snippets.write", "cron.run"], paths: paths)
+        XCTAssertEqual(allow.code, 0, "stderr: \(allow.stderr)")
+        XCTAssertEqual(allow.stdout, ["Allowed snippets.write", "Allowed cron.run"])
+        XCTAssertTrue(runCLI(["agent", "list"], paths: paths).stdout.contains("snippets.write  write  allowed"))
+        XCTAssertTrue(runCLI(["agent", "list", "--json"], paths: paths).stdout.joined().contains("snippets.write"))
+
+        let policyFile = paths.stateDir.appendingPathComponent("agent-policy.json")
+        let attributes = try FileManager.default.attributesOfItem(atPath: policyFile.path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+
+        let deny = runCLI(["agent", "deny", "snippets.write"], paths: paths)
+        XCTAssertEqual(deny.code, 0, "stderr: \(deny.stderr)")
+        XCTAssertEqual(deny.stdout, ["Denied snippets.write"])
+        XCTAssertTrue(runCLI(["agent", "list"], paths: paths).stdout.contains("snippets.write  write  denied"))
+
+        let revoke = runCLI(["agent", "revoke", "snippets.write", "cron.run"], paths: paths)
+        XCTAssertEqual(revoke.code, 0, "stderr: \(revoke.stderr)")
+        XCTAssertEqual(revoke.stdout, ["Revoked snippets.write", "Revoked cron.run"])
+        let revokedList = runCLI(["agent", "list"], paths: paths).stdout
+        XCTAssertTrue(revokedList.contains("snippets.write  write  ask"))
+        XCTAssertTrue(revokedList.contains("cron.run  write  ask"))
+
+        let entries = store.auditEntries()
+        XCTAssertEqual(entries.map(\.method), [
+            "agent.allow", "agent.allow", "agent.deny", "agent.revoke", "agent.revoke",
+        ])
+        XCTAssertEqual(entries.map(\.capability), [
+            "snippets.write", "cron.run", "snippets.write", "snippets.write", "cron.run",
+        ])
+        for entry in entries {
+            XCTAssertEqual(entry.clientName, "palette-cli")
+            XCTAssertEqual(entry.clientVersion, PaletteCLI.version)
+            XCTAssertEqual(entry.decision, "policy")
+            XCTAssertEqual(entry.outcome, "ok")
+            XCTAssertNil(entry.error)
+            XCTAssertFalse(entry.timestamp.isEmpty)
+        }
+
+        let audit = runCLI(["agent", "audit"], paths: paths)
+        XCTAssertEqual(audit.code, 0, "stderr: \(audit.stderr)")
+        XCTAssertEqual(audit.stdout.count, 5)
+        XCTAssertTrue(audit.stdout.last?.contains("agent.revoke") ?? false)
+        XCTAssertTrue(audit.stdout.last?.contains("cron.run") ?? false)
+        XCTAssertTrue(audit.stdout.last?.contains("palette-cli/\(PaletteCLI.version)") ?? false)
+
+        let auditJSON = runCLI(["agent", "audit", "--limit", "2", "--json"], paths: paths)
+        XCTAssertEqual(auditJSON.code, 0)
+        XCTAssertEqual(auditJSON.stdout.count, 1)
+        let decodedAudit = try JSONDecoder().decode(JSONValue.self, from: Data(auditJSON.stdout[0].utf8))
+        let auditEntries = try XCTUnwrap(decodedAudit["entries"]?.arrayValue)
+        XCTAssertEqual(auditEntries.count, 2)
+        XCTAssertEqual(auditEntries.map { $0["method"]?.stringValue }, ["agent.revoke", "agent.revoke"])
+        XCTAssertEqual(auditEntries.map { $0["capability"]?.stringValue }, ["snippets.write", "cron.run"])
+
+        let countBefore = store.auditEntries().count
+        let badCapability = runCLI(["agent", "allow", "not.a.capability"], paths: paths)
+        XCTAssertEqual(badCapability.code, 1)
+        XCTAssertTrue(badCapability.stderr.joined(separator: "\n").contains("Unknown capability: not.a.capability"))
+        let badMixed = runCLI(["agent", "deny", "cron.run", "not.a.capability"], paths: paths)
+        XCTAssertEqual(badMixed.code, 1)
+        XCTAssertTrue(badMixed.stderr.joined().contains("Unknown capability: not.a.capability"))
+        XCTAssertEqual(store.auditEntries().count, countBefore, "invalid capabilities must not be audited or persisted")
+        XCTAssertFalse(runCLI(["agent", "list"], paths: paths).stdout.contains("cron.run  write  denied"))
+
+        let badLimit = runCLI(["agent", "audit", "--limit", "0"], paths: paths)
+        XCTAssertEqual(badLimit.code, 2)
+        XCTAssertTrue(badLimit.stderr.joined(separator: "\n").contains("Invalid limit"))
+    }
+
+    // MARK: Plugin authoring (local)
+
+    func testPluginsNewScaffoldsAndRefusesExisting() throws {
+        let root = try makeTempDirectory("palette-cli-plugins-new")
+        let paths = makePaths(root: root)
+        let parent = root.appendingPathComponent("dev", isDirectory: true)
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        let missing = URL(fileURLWithPath: "/tmp/palette-missing-\(UUID().uuidString).sock")
+
+        let python = runCLI(
+            ["plugins", "new", "com.example.python", "--name", "Demo", "--template", "python", "--dir", parent.path],
+            socketPath: missing,
+            paths: paths
+        )
+        XCTAssertEqual(python.code, 0, "stderr: \(python.stderr)")
+        XCTAssertTrue(python.stderr.isEmpty)
+        let pythonPath = try XCTUnwrap(createdPluginPath(from: python))
+        XCTAssertTrue(pythonPath.hasPrefix(parent.standardizedFileURL.path), "created at \(pythonPath)")
+        XCTAssertTrue(python.stdout[0].hasPrefix("Created python plugin com.example.python at "))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: URL(fileURLWithPath: pythonPath).appendingPathComponent("plugin.toml").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: URL(fileURLWithPath: pythonPath).appendingPathComponent("main.py").path))
+        let nextSteps = python.stdout.joined(separator: "\n")
+        XCTAssertTrue(nextSteps.contains("palette plugins validate \(pythonPath)"))
+        XCTAssertTrue(nextSteps.contains("palette plugins test \(pythonPath)"))
+        XCTAssertTrue(nextSteps.contains("palette plugins install"))
+
+        let validated = runCLI(["plugins", "validate", pythonPath], socketPath: missing)
+        XCTAssertEqual(validated.code, 0, "stdout: \(validated.stdout) stderr: \(validated.stderr)")
+        XCTAssertTrue(validated.stderr.isEmpty)
+
+        let swift = runCLI(
+            ["plugins", "new", "com.example.swift", "--template", "swift"],
+            socketPath: missing,
+            paths: paths
+        )
+        XCTAssertEqual(swift.code, 0, "stderr: \(swift.stderr)")
+        let swiftPath = try XCTUnwrap(createdPluginPath(from: swift))
+        XCTAssertTrue(swiftPath.hasPrefix(paths.pluginsDir.standardizedFileURL.path), "default parent should be pluginsDir: \(swiftPath)")
+        XCTAssertEqual(runCLI(["plugins", "validate", swiftPath], socketPath: missing).code, 0)
+
+        let refused = runCLI(
+            ["plugins", "new", "com.example.swift", "--template", "swift"],
+            socketPath: missing,
+            paths: paths
+        )
+        XCTAssertEqual(refused.code, 1)
+        XCTAssertFalse(refused.stderr.isEmpty)
+        XCTAssertFalse(refused.stdout.contains { $0.hasPrefix("Created ") })
+
+        let forced = runCLI(
+            ["plugins", "new", "com.example.swift", "--template", "swift", "--force"],
+            socketPath: missing,
+            paths: paths
+        )
+        XCTAssertEqual(forced.code, 0, "stderr: \(forced.stderr)")
+
+        let invalid = runCLI(["plugins", "new", "bad/id"], socketPath: missing, paths: paths)
+        XCTAssertEqual(invalid.code, 1)
+        XCTAssertFalse(invalid.stderr.isEmpty)
+    }
+
+    func testPluginsTestValidationAndScaffoldedRun() throws {
+        let root = try makeTempDirectory("palette-cli-plugins-test")
+        let paths = makePaths(root: root)
+        let missing = URL(fileURLWithPath: "/tmp/palette-missing-\(UUID().uuidString).sock")
+
+        let absent = runCLI(
+            ["plugins", "test", root.appendingPathComponent("missing").path],
+            socketPath: missing,
+            paths: paths
+        )
+        XCTAssertEqual(absent.code, 1)
+        XCTAssertTrue(absent.stderr.joined(separator: "\n").contains("path does not exist"))
+
+        let parent = root.appendingPathComponent("many", isDirectory: true)
+        for name in ["one", "two"] {
+            let dir = parent.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try "id = \"\(name)\"\n".write(to: dir.appendingPathComponent("plugin.toml"), atomically: true, encoding: .utf8)
+        }
+        let multiple = runCLI(["plugins", "test", parent.path], socketPath: missing, paths: paths)
+        XCTAssertEqual(multiple.code, 1)
+        XCTAssertTrue(multiple.stderr.joined(separator: "\n").contains("Expected exactly one plugin directory"))
+
+        let invalidTimeout = runCLI(["plugins", "test", parent.path, "--timeout", "0"], paths: paths)
+        XCTAssertEqual(invalidTimeout.code, 2)
+        XCTAssertTrue(invalidTimeout.stderr.joined(separator: "\n").contains("Invalid timeout"))
+
+        let created = runCLI(["plugins", "new", "com.example.tested", "--dir", root.path], paths: paths)
+        XCTAssertEqual(created.code, 0, "stderr: \(created.stderr)")
+        let pluginPath = try XCTUnwrap(createdPluginPath(from: created))
+        let tested = runCLI(
+            ["plugins", "test", pluginPath, "--query", "hello", "--timeout", "10"],
+            socketPath: missing,
+            paths: paths
+        )
+        XCTAssertEqual(tested.code, 0, "stderr: \(tested.stderr)")
+        XCTAssertTrue(tested.stderr.isEmpty)
+        let output = tested.stdout.joined(separator: "\n")
+        XCTAssertTrue(output.contains("Plugin test:"))
+        XCTAssertTrue(output.contains("initialized=yes"))
+    }
+
+    // MARK: Agent app commands (socket)
+
+    func testAgentAppCommandsForwardAndFormat() throws {
+        let backend = AgentCommandBackend()
+        let (_, socket) = try startAgentServer(backend: backend)
+
+        backend.setResponse(
+            .object(["snippets": .array([
+                .object([
+                    "id": .string("0-Deploy"),
+                    "title": .string("Deploy"),
+                    "keywords": .array([.string("ci")]),
+                    "text": .string("make deploy"),
+                ]),
+            ])]),
+            for: "snippets.list"
+        )
+        let snippetsList = runCLI(["snippets", "list"], socketPath: socket)
+        XCTAssertEqual(snippetsList.code, 0, "stderr: \(snippetsList.stderr)")
+        XCTAssertEqual(snippetsList.stdout, ["0-Deploy — Deploy"])
+        XCTAssertEqual(backend.lastCall?.method, "snippets.list")
+        XCTAssertEqual(backend.lastCall?.params, .object([:]))
+        XCTAssertEqual(backend.lastCall?.clientName, "palette-cli")
+
+        let snippetsListJSON = runCLI(["snippets", "list", "--json"], socketPath: socket)
+        XCTAssertEqual(snippetsListJSON.code, 0)
+        let decodedList = try JSONDecoder().decode(JSONValue.self, from: Data(snippetsListJSON.stdout[0].utf8))
+        XCTAssertEqual(decodedList["snippets"]?.arrayValue?.count, 1)
+
+        let snippetDetail: JSONValue = .object(["snippet": .object([
+            "id": .string("0-Deploy"),
+            "title": .string("Deploy"),
+            "keywords": .array([.string("ci"), .string("ops")]),
+            "language": .string("sh"),
+            "text": .string("make deploy"),
+        ])])
+        backend.setResponse(snippetDetail, for: "snippets.get")
+        let get = runCLI(["snippets", "get", "0-Deploy"], socketPath: socket)
+        XCTAssertEqual(get.code, 0)
+        XCTAssertEqual(get.stdout, [
+            "Title: Deploy",
+            "Keywords: ci, ops",
+            "Language: sh",
+            "make deploy",
+        ])
+        XCTAssertEqual(backend.lastCall?.method, "snippets.get")
+        XCTAssertEqual(backend.lastCall?.params, .object(["id": .string("0-Deploy")]))
+
+        let getJSON = runCLI(["snippets", "get", "0-Deploy", "--json"], socketPath: socket)
+        XCTAssertEqual(getJSON.code, 0)
+        XCTAssertEqual(try JSONDecoder().decode(JSONValue.self, from: Data(getJSON.stdout[0].utf8)), snippetDetail)
+
+        backend.setResponse(
+            .object(["snippet": .object(["id": .string("0-Deploy"), "title": .string("Deploy")])]),
+            for: "snippets.save"
+        )
+        let save = runCLI([
+            "snippets", "save", "--id", "0-Deploy", "--title", "Deploy", "--text", "make deploy",
+            "--keywords", "ci, deploy ,,ops", "--language", "sh",
+        ], socketPath: socket)
+        XCTAssertEqual(save.code, 0, "stderr: \(save.stderr)")
+        XCTAssertEqual(save.stdout, ["Saved snippet 0-Deploy"])
+        XCTAssertEqual(backend.lastCall?.method, "snippets.save")
+        XCTAssertEqual(backend.lastCall?.params, .object([
+            "id": .string("0-Deploy"),
+            "title": .string("Deploy"),
+            "text": .string("make deploy"),
+            "keywords": .array([.string("ci"), .string("deploy"), .string("ops")]),
+            "language": .string("sh"),
+        ]))
+
+        let textFile = rootTempFile("palette-cli-snippet", contents: "echo from file\n")
+        let saveFile = runCLI([
+            "snippets", "save", "--title", "From file", "--text-file", textFile.path, "--json",
+        ], socketPath: socket)
+        XCTAssertEqual(saveFile.code, 0, "stderr: \(saveFile.stderr)")
+        XCTAssertEqual(backend.lastCall?.params, .object([
+            "title": .string("From file"),
+            "text": .string("echo from file\n"),
+            "keywords": .array([]),
+        ]))
+        XCTAssertEqual(
+            try JSONDecoder().decode(JSONValue.self, from: Data(saveFile.stdout[0].utf8)),
+            .object(["snippet": .object(["id": .string("0-Deploy"), "title": .string("Deploy")])])
+        )
+
+        let callsBeforeLarge = backend.recordedCalls.count
+        let largeFile = rootTempFile(
+            "palette-cli-snippet-large",
+            data: Data(repeating: UInt8(ascii: "a"), count: 1_048_577)
+        )
+        let tooLarge = runCLI([
+            "snippets", "save", "--title", "Too big", "--text-file", largeFile.path,
+        ], socketPath: socket)
+        XCTAssertEqual(tooLarge.code, 1)
+        XCTAssertTrue(tooLarge.stderr.joined(separator: "\n").contains("larger than 1 MiB"))
+        XCTAssertEqual(backend.recordedCalls.count, callsBeforeLarge)
+
+        let missingFile = runCLI([
+            "snippets", "save", "--title", "Missing", "--text-file", "/tmp/palette-no-such-\(UUID().uuidString).txt",
+        ], socketPath: socket)
+        XCTAssertEqual(missingFile.code, 1)
+        XCTAssertTrue(missingFile.stderr.joined(separator: "\n").contains("file does not exist"))
+        XCTAssertEqual(backend.recordedCalls.count, callsBeforeLarge)
+
+        backend.setResponse(.object(["id": .string("0-Deploy"), "deleted": .bool(true)]), for: "snippets.delete")
+        let delete = runCLI(["snippets", "delete", "0-Deploy"], socketPath: socket)
+        XCTAssertEqual(delete.code, 0)
+        XCTAssertEqual(delete.stdout, ["Deleted snippet 0-Deploy"])
+        XCTAssertEqual(backend.lastCall?.method, "snippets.delete")
+        XCTAssertEqual(backend.lastCall?.params, .object(["id": .string("0-Deploy")]))
+
+        backend.setResponse(
+            .object(["bookmarks": .array([
+                .object(["name": .string("Docs"), "url": .string("https://example.com")]),
+            ])]),
+            for: "bookmarks.list"
+        )
+        let bookmarksList = runCLI(["bookmarks", "list"], socketPath: socket)
+        XCTAssertEqual(bookmarksList.code, 0)
+        XCTAssertEqual(bookmarksList.stdout, ["Docs — https://example.com"])
+
+        backend.setResponse(.object(["bookmark": .object(["name": .string("Docs"), "url": .string("https://example.com")])]), for: "bookmarks.add")
+        let bookmarkAdd = runCLI([
+            "bookmarks", "add", "Docs", "https://example.com", "--browser", "safari", "--keywords", "docs, ref",
+        ], socketPath: socket)
+        XCTAssertEqual(bookmarkAdd.code, 0, "stderr: \(bookmarkAdd.stderr)")
+        XCTAssertEqual(bookmarkAdd.stdout, ["Saved bookmark Docs — https://example.com"])
+        XCTAssertEqual(backend.lastCall?.method, "bookmarks.add")
+        XCTAssertEqual(backend.lastCall?.params, .object([
+            "name": .string("Docs"),
+            "url": .string("https://example.com"),
+            "browser": .string("safari"),
+            "keywords": .array([.string("docs"), .string("ref")]),
+        ]))
+
+        backend.setResponse(.object(["removed": .int(1)]), for: "bookmarks.remove")
+        let bookmarkRemove = runCLI(["bookmarks", "remove", "https://example.com"], socketPath: socket)
+        XCTAssertEqual(bookmarkRemove.code, 0)
+        XCTAssertEqual(bookmarkRemove.stdout, ["Removed bookmark https://example.com"])
+        XCTAssertEqual(backend.lastCall?.params, .object(["url": .string("https://example.com")]))
+
+        backend.setResponse(
+            .object(["webapps": .array([
+                .object(["id": .string("w1"), "name": .string("Example"), "url": .string("https://example.com")]),
+            ])]),
+            for: "webapps.list"
+        )
+        let webappsList = runCLI(["webapps", "list"], socketPath: socket)
+        XCTAssertEqual(webappsList.code, 0)
+        XCTAssertEqual(webappsList.stdout, ["w1 — Example — https://example.com"])
+
+        backend.setResponse(.object(["webapp": .object(["id": .string("w1"), "name": .string("Example"), "url": .string("https://example.com")])]), for: "webapps.add")
+        let webappAdd = runCLI([
+            "webapps", "add", "https://example.com", "--name", "Example", "--shortcut", "ctrl+alt+e",
+        ], socketPath: socket)
+        XCTAssertEqual(webappAdd.code, 0, "stderr: \(webappAdd.stderr)")
+        XCTAssertEqual(webappAdd.stdout, ["Saved web app w1"])
+        XCTAssertEqual(backend.lastCall?.method, "webapps.add")
+        XCTAssertEqual(backend.lastCall?.params, .object([
+            "url": .string("https://example.com"),
+            "name": .string("Example"),
+            "shortcut": .string("ctrl+alt+e"),
+        ]))
+
+        backend.setResponse(.object(["deleted": .bool(true), "id": .string("w1")]), for: "webapps.remove")
+        let webappRemove = runCLI(["webapps", "remove", "w1"], socketPath: socket)
+        XCTAssertEqual(webappRemove.code, 0)
+        XCTAssertEqual(webappRemove.stdout, ["Removed web app w1"])
+        XCTAssertEqual(backend.lastCall?.params, .object(["id": .string("w1")]))
+
+        backend.setResponse(
+            .object(["scripts": .array([
+                .object([
+                    "id": .string("backup"),
+                    "name": .string("Backup"),
+                    "schedule": .string("0 3 * * *"),
+                    "enabled": .bool(true),
+                ]),
+            ])]),
+            for: "cron.list"
+        )
+        let cronList = runCLI(["cron", "list"], socketPath: socket)
+        XCTAssertEqual(cronList.code, 0)
+        XCTAssertEqual(cronList.stdout, ["backup — Backup — 0 3 * * * — enabled"])
+
+        backend.setResponse(
+            .object(["status": .string("ran"), "run": .object([
+                "status": .string("ok"),
+                "output": .string("backup finished"),
+                "exitCode": .int(0),
+            ])]),
+            for: "cron.run"
+        )
+        let cronRun = runCLI(["cron", "run", "backup"], socketPath: socket)
+        XCTAssertEqual(cronRun.code, 0)
+        XCTAssertEqual(cronRun.stdout, ["Ran cron backup", "status: ok (exit 0)", "backup finished"])
+        XCTAssertEqual(backend.lastCall?.method, "cron.run")
+        XCTAssertEqual(backend.lastCall?.params, .object(["id": .string("backup")]))
+
+        let cronRunJSON = runCLI(["cron", "run", "backup", "--json"], socketPath: socket)
+        XCTAssertEqual(cronRunJSON.code, 0)
+        XCTAssertEqual(
+            try JSONDecoder().decode(JSONValue.self, from: Data(cronRunJSON.stdout[0].utf8))["status"],
+            .string("ran")
+        )
+
+        backend.setResponse(.object(["script": .object(["id": .string("backup")])]), for: "cron.enable")
+        let cronEnable = runCLI(["cron", "enable", "backup"], socketPath: socket)
+        XCTAssertEqual(cronEnable.code, 0)
+        XCTAssertEqual(cronEnable.stdout, ["Enabled cron backup"])
+        XCTAssertEqual(backend.lastCall?.method, "cron.enable")
+        XCTAssertEqual(backend.lastCall?.params, .object(["id": .string("backup")]))
+
+        backend.setResponse(.object(["script": .object(["id": .string("backup")])]), for: "cron.disable")
+        let cronDisable = runCLI(["cron", "disable", "backup"], socketPath: socket)
+        XCTAssertEqual(cronDisable.code, 0)
+        XCTAssertEqual(cronDisable.stdout, ["Disabled cron backup"])
+        XCTAssertEqual(backend.lastCall?.method, "cron.disable")
+
+        backend.setResponse(.object(["deleted": .bool(true), "id": .string("backup")]), for: "cron.remove")
+        let cronRemove = runCLI(["cron", "remove", "backup", "--json"], socketPath: socket)
+        XCTAssertEqual(cronRemove.code, 0)
+        XCTAssertEqual(
+            try JSONDecoder().decode(JSONValue.self, from: Data(cronRemove.stdout[0].utf8)),
+            .object(["deleted": .bool(true), "id": .string("backup")])
+        )
+        XCTAssertEqual(backend.lastCall?.method, "cron.remove")
+
+        backend.setError(
+            JSONRPCError(code: .permissionDenied, message: "Permission denied; run `palette agent allow snippets.write`"),
+            for: "snippets.delete"
+        )
+        let denied = runCLI(["snippets", "delete", "0-Deploy"], socketPath: socket)
+        XCTAssertEqual(denied.code, 1)
+        let deniedError = denied.stderr.joined(separator: "\n")
+        XCTAssertTrue(deniedError.contains("-32001"))
+        XCTAssertTrue(deniedError.contains("palette agent allow snippets.write"))
+        XCTAssertTrue(denied.stdout.isEmpty)
+    }
+
+    private func rootTempFile(_ label: String, contents: String) -> URL {
+        let directory = (try? makeTempDirectory(label)) ?? FileManager.default.temporaryDirectory
+        let url = directory.appendingPathComponent("file.txt")
+        try? contents.write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
+    private func rootTempFile(_ label: String, data: Data) -> URL {
+        let directory = (try? makeTempDirectory(label)) ?? FileManager.default.temporaryDirectory
+        let url = directory.appendingPathComponent("file.txt")
+        try? data.write(to: url)
+        return url
     }
 
     // MARK: Git install
