@@ -1,6 +1,6 @@
 ---
 name: palette-plugin
-description: Create, validate, test and install Palette v3 plugins. Covers the `plugin.toml` manifest, permissions and secrets, the NDJSON JSON-RPC 2.0 stdio handshake and host/client methods, capability contracts, row and action shape, local validation (`palette plugins validate`), git install (`palette plugins install git+<url>`), and security rules. Use when asked to write or fix a Palette plugin/provider, add a capability implementation, or install one.
+description: Scaffold, test, create, validate and install Palette v3 plugins. Covers `palette plugins new` scaffolding and `palette plugins test` local harness, the `plugin.toml` manifest, permissions and secrets, the NDJSON JSON-RPC 2.0 stdio handshake and host/client methods, capability contracts, row and action shape, local validation (`palette plugins validate`), git install (`palette plugins install git+<url>`), and security rules. Use when asked to write or fix a Palette plugin/provider, add a capability implementation, or install one.
 ---
 
 # Palette plugin skill
@@ -285,8 +285,17 @@ their row extras and bundled examples are the reference. `clipboard` and
 
 ## Local dev loop
 
-1. Create a directory whose name equals `id` with `plugin.toml` and an
-   executable entry (`chmod +x`, shebang).
+1. Scaffold a plugin directory whose name equals `id` (or create it manually):
+
+   ```sh
+   Palette.app/Contents/Helpers/palette plugins new com.example.hello \
+     --name "Hello Plugin" --template python
+   # --template swift, --dir PARENT_DIR (default: plugins dir), --force to replace
+   ```
+
+   `plugins new` writes a valid `plugin.toml`, executable `main.py` or Swift
+   template wrapper and README, validates the manifest, defaults to the plugins
+   directory and never installs or launches the plugin.
 2. Validate locally (no app needed):
 
    ```sh
@@ -298,11 +307,23 @@ their row extras and bundled examples are the reference. `clipboard` and
    `validate` accepts a plugin directory, a `plugin.toml`, or a parent
    directory containing plugin directories. It prints one diagnostic per line
    with the field path and exits non-zero on any error.
-3. Smoke-test the wire protocol directly: run the entry, send the plugin
-   `initialize` notification, answer the host `initialize` request, then send a
-   `search` request and check the response. Keep stdout free of anything except
-   protocol lines.
-4. Install:
+3. Exercise the plugin with the local harness (no app needed):
+
+   ```sh
+   Palette.app/Contents/Helpers/palette plugins test ~/dev/my-plugin \
+     --query "hello" [--action ID] [--allow clipboard]... [--timeout 5]
+   ```
+
+   `plugins test` validates the manifest, runs the handshake plus `search` and
+   `invoke`, and reports declared versus granted permissions. Host service
+   calls are denied by default (`-32001`); grant one for the run with
+   `--allow PERM`. It uses a temporary `PALETTE_CONFIG_DIR` and never touches
+   `plugins.db`, real config or secrets, with bounded output and timeout.
+4. Smoke-test the wire protocol directly when needed: run the entry, send the
+   plugin `initialize` notification, answer the host `initialize` request, then
+   send a `search` request and check the response. Keep stdout free of anything
+   except protocol lines.
+5. Install:
    - Copy the directory to `$XDG_CONFIG_HOME/palette/plugins/<id>/` (default
      `~/.config/palette/plugins/<id>/`), keeping the directory name equal to
      `id`; or
@@ -312,14 +333,14 @@ their row extras and bundled examples are the reference. `clipboard` and
      executable bits, drops `.git`, atomically moves the tree to
      `plugins/<id>/`, and refuses an existing id unless `--force` is passed. It
      never launches the plugin.
-5. Run Palette. The app watches the plugins directory, reloads manifests after
+6. Run Palette. The app watches the plugins directory, reloads manifests after
    a 300 ms debounce (sending `reload`), restarts only when `entry` or
    `version` changed, and discovers new plugins without a restart. Test the
    trigger (for example `/hello`), Settings → Plugins for status, permissions
    and diagnostics, `palette plugins list`, and
    `palette plugins enable|disable <id>` (requires the app; writes
    `[plugins] disabled` and takes effect without restart).
-6. In the repo, run relevant tests such as
+7. In the repo, run relevant tests such as
    `swift test --filter OnePasswordExamplePluginTests`,
    `swift test --filter PluginHostTests` and
    `swift test --filter PluginManifestTests`. Use

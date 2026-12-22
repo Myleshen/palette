@@ -78,7 +78,16 @@ default = "Personal"
 - Validation runs on every manifest before anything starts. Errors are
   diagnostics and the plugin never runs; warnings still load.
   `palette plugins validate [path]` prints `error`/`warning` lines with the
-  field path and exits non-zero on any error.
+  field path and exits non-zero on any error. `palette plugins new <id>
+  [--name NAME] [--template python|swift] [--dir PARENT_DIR] [--force]`
+  scaffolds a plugin directory with a valid manifest, executable `main.py` or
+  Swift template wrapper and README; it validates the manifest, defaults to the
+  plugins directory and never installs or launches the plugin. `palette plugins
+  test <path> [--query TEXT] [--action ID] [--allow PERM]... [--timeout
+  SECONDS]` runs the local handshake plus `search`/`invoke` harness, reports
+  declared versus granted permissions, denies host service calls by default
+  (`-32001`), uses a temporary `PALETTE_CONFIG_DIR` without touching
+  `plugins.db`, real config or secrets, and bounds output and runtime.
 
 `trigger` tie-breaking: an explicit `[plugins] prefer` keyed by trigger or
 capability wins, then higher `priority`, then the lexicographically smaller
@@ -485,8 +494,14 @@ in the kernel.
 ### Installing and managing
 
 Copy a plugin directory into `~/.config/palette/plugins/` so the directory name
-equals its `id`, or install from git with the CLI. The app watches the plugins
-directory, reloads manifests, and asks for declared permissions on first use
+equals its `id`, install from git with the CLI, or scaffold a new plugin locally
+with `palette plugins new <id> [--name NAME] [--template python|swift] [--dir
+PARENT_DIR] [--force]` (validates the manifest and never installs or launches
+it). Use `palette plugins test <path> [--query TEXT] [--action ID] [--allow
+PERM]... [--timeout SECONDS]` for a local handshake/search/invoke check with
+isolated temporary config and default-denied host calls (`-32001`). The app
+watches the plugins directory, reloads manifests, and asks for declared
+permissions on first use
 (Allow / Allow once / Deny, stored per plugin version). Settings → Plugins
 shows capability pickers, live plugin status (**on demand**, **ready**,
 **disabled**, or a reason when degraded/invalid), enable/disable toggles, each
@@ -518,6 +533,22 @@ Palette.app/Contents/Helpers/palette plugins validate [path]  # runs locally, no
 Palette.app/Contents/Helpers/palette plugins enable <id>
 Palette.app/Contents/Helpers/palette plugins disable <id>
 Palette.app/Contents/Helpers/palette plugins install git+<url> [--ref <branch|tag>] [--force]  # local
+Palette.app/Contents/Helpers/palette plugins new <id> [--name NAME] [--template python|swift] [--dir PARENT_DIR] [--force]  # local
+Palette.app/Contents/Helpers/palette plugins test <path> [--query TEXT] [--action ID] [--allow PERM]... [--timeout SECONDS]  # local
+Palette.app/Contents/Helpers/palette snippets list [--json]
+Palette.app/Contents/Helpers/palette snippets get <id>
+Palette.app/Contents/Helpers/palette snippets save [--id ID] --title TITLE (--text TEXT | --text-file PATH) [--keywords CSV] [--language LANG] [--json]
+Palette.app/Contents/Helpers/palette snippets delete <id>
+Palette.app/Contents/Helpers/palette bookmarks list
+Palette.app/Contents/Helpers/palette bookmarks add <name> <url> [--browser B] [--keywords CSV]
+Palette.app/Contents/Helpers/palette bookmarks remove <url>
+Palette.app/Contents/Helpers/palette webapps list
+Palette.app/Contents/Helpers/palette webapps add <url> [--name NAME] [--shortcut SHORTCUT]
+Palette.app/Contents/Helpers/palette webapps remove <id>
+Palette.app/Contents/Helpers/palette cron list | run <id> | enable <id> | disable <id> | remove <id>
+Palette.app/Contents/Helpers/palette agent list [--json]
+Palette.app/Contents/Helpers/palette agent allow|deny|revoke <capability>...
+Palette.app/Contents/Helpers/palette agent audit [--limit N] [--json]
 Palette.app/Contents/Helpers/palette skills list
 Palette.app/Contents/Helpers/palette skills path
 Palette.app/Contents/Helpers/palette skills install <name>... [--dir <dir>] [--force]
@@ -533,8 +564,17 @@ refused over the socket. `palette watch` prints each `search` notification as a
 JSON line (`partial: true` rows followed by `partial: false`) until the final
 update or Ctrl-C, which sends the `cancel` notification.
 
-`palette plugins validate`, `palette plugins install` and the `skills` commands
-run locally without the app. `palette plugins install` shallow-clones
+`palette plugins validate`, `palette plugins install`, `palette plugins new`,
+`palette plugins test` and the `skills` commands run locally without the app.
+`palette plugins new` scaffolds a plugin directory (defaulting to the plugins
+directory, `--dir PARENT_DIR` to choose the parent) with a valid `plugin.toml`,
+executable `main.py` or Swift template wrapper and README, validates the
+manifest, refuses an existing directory unless `--force` is passed, and never
+installs or launches the plugin. `palette plugins test` validates the manifest,
+runs the handshake plus search/invoke, reports declared versus granted
+permissions, denies host service calls by default (`-32001`), uses a temporary
+`PALETTE_CONFIG_DIR` without touching `plugins.db`, real config or secrets, and
+bounds output and runtime. `palette plugins install` shallow-clones
 `git+<url>` (for example
 `git+https://host/plugin.git`, or `git+file:///path/to/repo` for a local repo)
 into a temp directory, requires `plugin.toml` at the repo root, validates it
@@ -550,20 +590,45 @@ set.
 
 If the app is not running, socket commands exit 2 with `Palette is not running`
 and never auto-launch the GUI. `palette plugins validate`, `palette plugins
-install` and the `skills` commands run locally without the app. `palette
-plugins list` reads the live host's installed plugins, status, triggers,
-permissions and diagnostics; `enable`/`disable` mutate `[plugins] disabled` in
-config and take effect without restarting. `palette mcp` serves MCP on stdio;
-its four tools `palette_search`, `palette_action`, `palette_clipboard` and
-`palette_theme` map directly onto the socket methods `search`, `action`,
-`clipboard.read`/`clipboard.write` and
-`theme.current`/`theme.list`/`theme.apply`.
+install`, `palette plugins new`, `palette plugins test` and the `skills`
+commands run locally without the app. `palette plugins list` reads the live
+host's installed plugins, status, triggers, permissions and diagnostics;
+`enable`/`disable` mutate `[plugins] disabled` in config and take effect
+without restarting. The `snippets`, `bookmarks`, `webapps` and `cron` commands
+edit `snippets.toml`, `bookmarks.toml`, web apps in SQLite and `cron.toml`
+through the running app, and each command prints its `--json` option in usage.
+
+`palette agent list [--json]`, `palette agent allow|deny|revoke <capability>...`
+and `palette agent audit [--limit N] [--json]` manage the local agent
+operations policy for capabilities `snippets.read/write`,
+`bookmarks.read/write`, `webapps.read/write`, `cron.read/write` and `cron.run`.
+Read-only capabilities are allowed by default; mutating and run capabilities
+require explicit approval (Allow Once / Always Allow / Deny / Always Deny) in
+the app unless granted locally with `palette agent allow <capability>`. `deny`
+forces denial and `revoke` clears a grant or deny. Policy and audit files live
+under the Palette state directory as `agent-policy.json` and
+`agent-audit.jsonl` (0600 in a 0700 directory; the audit rotates at 1 MiB to
+`.1`). Every tool call is audited with the self-reported client label and
+version (an audit label, not identity), method, capability, decision, outcome
+and target or error; denied calls return JSON-RPC `-32001`, and approval
+prompts show the client label and a warning. Policy mutation is local CLI only
+and is never exposed over the socket or MCP, preventing self-escalation.
+
+`palette mcp` serves MCP on stdio; its tools `palette_search`, `palette_action`,
+`palette_clipboard` and `palette_theme` map directly onto the socket methods
+`search`, `action`, `clipboard.read`/`clipboard.write` and
+`theme.current`/`theme.list`/`theme.apply`. `palette_snippets`,
+`palette_bookmarks`, `palette_webapps` and `palette_cron` expose the matching
+snippet, bookmark, web app and cron operations, and read-only `palette_agent`
+supports `op: list|audit` with an optional `limit`. Policy mutation is not an
+MCP tool.
 
 ### Agent skills
 
 Palette bundles two agent skills in `Resources/Skills/` (packaged in the app at
-`Palette.app/Contents/Resources/Skills/`): `palette` (CLI, socket and MCP
-usage) and `palette-plugin` (plugin authoring, validation and installation).
+`Palette.app/Contents/Resources/Skills/`): `palette` (CLI, socket, MCP usage and
+agent operations policy) and `palette-plugin` (plugin scaffolding, testing,
+authoring, validation and installation).
 `palette skills list` lists them with descriptions, `palette skills path` prints
 the bundled skills directory, and `palette skills install <name>... [--dir
 <dir>] [--force]` copies the named skills to `--dir`, defaulting to

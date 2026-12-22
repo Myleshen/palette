@@ -2194,7 +2194,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Socket server
 
     private func socketDependencies() -> AppPaletteSocketDependencies {
-        AppPaletteSocketDependencies(
+        let agentPolicyStore = AgentPolicyStore(directory: paths.stateDir)
+        let agentOperations = AppAgentOperations(
+            paths: paths,
+            store: store,
+            cronScheduler: cronScheduler,
+            policyStore: agentPolicyStore,
+            approve: { request in
+                await AgentConsentPrompt.authorizeAgent(request: request)
+            },
+            refreshHotKeys: { [weak self] in
+                guard let self else { return }
+                let apps = (try? await self.store.webApps()) ?? []
+                self.applyHotKeys(webApps: apps)
+            }
+        )
+        return AppPaletteSocketDependencies(
             hostVersion: AppPaletteSocketDependencies.defaultHostVersion,
             searchRuntime: { [weak self] in
                 guard let self else { return nil }
@@ -2270,6 +2285,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             applyTheme: { [weak self] id in
                 guard let self else { return false }
                 return await self.socketApplyTheme(id)
+            },
+            agentMethodHandler: { method, params, client in
+                try await agentOperations.handle(method: method, params: params, client: client)
             }
         )
     }

@@ -53,7 +53,7 @@ final class PaletteMCPTests: XCTestCase {
                 .object(["method": .string(method), "ok": .bool(true)])
             }
         }
-        return MCPHandler(invoker: invoker, serverVersion: "3.0.0-test", log: log)
+        return MCPHandler(invoker: invoker, serverVersion: "3.1.0-beta.1-test", log: log)
     }
 
     private func request(
@@ -98,7 +98,7 @@ final class PaletteMCPTests: XCTestCase {
         XCTAssertEqual(known.result?["protocolVersion"]?.stringValue, "2025-06-18")
         XCTAssertEqual(known.result?["capabilities"], .object(["tools": .object([:])]))
         XCTAssertEqual(known.result?["serverInfo"]?["name"]?.stringValue, "palette")
-        XCTAssertEqual(known.result?["serverInfo"]?["version"]?.stringValue, "3.0.0-test")
+        XCTAssertEqual(known.result?["serverInfo"]?["version"]?.stringValue, "3.1.0-beta.1-test")
 
         let legacy = try await decodeResponse(await handler.handle(frame: try request(
             id: "m2",
@@ -160,6 +160,11 @@ final class PaletteMCPTests: XCTestCase {
             "palette_action",
             "palette_clipboard",
             "palette_theme",
+            "palette_snippets",
+            "palette_bookmarks",
+            "palette_webapps",
+            "palette_cron",
+            "palette_agent",
         ])
 
         for tool in tools {
@@ -197,6 +202,71 @@ final class PaletteMCPTests: XCTestCase {
         let themeProps = try XCTUnwrap(theme["inputSchema"]?["properties"]?.objectValue)
         XCTAssertEqual(themeProps["op"]?["enum"], .array([.string("current"), .string("list"), .string("apply")]))
         XCTAssertEqual(themeProps["id"]?["type"]?.stringValue, "string")
+
+        let snippets = try XCTUnwrap(tools.first { $0["name"]?.stringValue == "palette_snippets" })
+        XCTAssertEqual(snippets["inputSchema"]?["required"], .array([.string("op")]))
+        let snippetProps = try XCTUnwrap(snippets["inputSchema"]?["properties"]?.objectValue)
+        XCTAssertEqual(snippetProps["op"]?["enum"], .array([.string("list"), .string("get"), .string("save"), .string("delete")]))
+        for key in ["id", "title", "text", "keywords", "language"] {
+            XCTAssertNotNil(snippetProps[key], "missing snippet property \(key)")
+        }
+        XCTAssertEqual(snippetProps["keywords"]?["type"]?.stringValue, "array")
+        XCTAssertEqual(snippets["annotations"]?["readOnlyHint"]?.boolValue, false)
+        XCTAssertEqual(snippets["annotations"]?["destructiveHint"]?.boolValue, true)
+
+        let bookmarks = try XCTUnwrap(tools.first { $0["name"]?.stringValue == "palette_bookmarks" })
+        XCTAssertEqual(bookmarks["inputSchema"]?["required"], .array([.string("op")]))
+        let bookmarkProps = try XCTUnwrap(bookmarks["inputSchema"]?["properties"]?.objectValue)
+        XCTAssertEqual(bookmarkProps["op"]?["enum"], .array([.string("list"), .string("add"), .string("remove")]))
+        for key in ["name", "url", "browser", "keywords"] {
+            XCTAssertNotNil(bookmarkProps[key], "missing bookmark property \(key)")
+        }
+        XCTAssertEqual(bookmarks["annotations"]?["readOnlyHint"]?.boolValue, false)
+        XCTAssertEqual(bookmarks["annotations"]?["destructiveHint"]?.boolValue, true)
+
+        let webapps = try XCTUnwrap(tools.first { $0["name"]?.stringValue == "palette_webapps" })
+        XCTAssertEqual(webapps["inputSchema"]?["required"], .array([.string("op")]))
+        let webappProps = try XCTUnwrap(webapps["inputSchema"]?["properties"]?.objectValue)
+        XCTAssertEqual(webappProps["op"]?["enum"], .array([.string("list"), .string("add"), .string("remove")]))
+        for key in ["id", "name", "url", "shortcut"] {
+            XCTAssertNotNil(webappProps[key], "missing webapp property \(key)")
+        }
+        XCTAssertEqual(webapps["annotations"]?["readOnlyHint"]?.boolValue, false)
+        XCTAssertEqual(webapps["annotations"]?["destructiveHint"]?.boolValue, true)
+
+        let cron = try XCTUnwrap(tools.first { $0["name"]?.stringValue == "palette_cron" })
+        XCTAssertEqual(cron["inputSchema"]?["required"], .array([.string("op")]))
+        let cronProps = try XCTUnwrap(cron["inputSchema"]?["properties"]?.objectValue)
+        XCTAssertEqual(cronProps["op"]?["enum"], .array([
+            .string("list"), .string("run"), .string("enable"), .string("disable"), .string("remove"),
+        ]))
+        XCTAssertEqual(cronProps["id"]?["type"]?.stringValue, "string")
+        XCTAssertEqual(cron["annotations"]?["readOnlyHint"]?.boolValue, false)
+        XCTAssertEqual(cron["annotations"]?["destructiveHint"]?.boolValue, true)
+
+        let agent = try XCTUnwrap(tools.first { $0["name"]?.stringValue == "palette_agent" })
+        XCTAssertEqual(agent["inputSchema"]?["required"], .array([.string("op")]))
+        let agentProps = try XCTUnwrap(agent["inputSchema"]?["properties"]?.objectValue)
+        XCTAssertEqual(agentProps["op"]?["enum"], .array([.string("list"), .string("audit")]))
+        XCTAssertEqual(agentProps["limit"]?["type"]?.stringValue, "integer")
+        XCTAssertEqual(agentProps["limit"]?["minimum"]?.intValue, 1)
+        XCTAssertEqual(agent["annotations"]?["readOnlyHint"]?.boolValue, true)
+        XCTAssertEqual(agent["annotations"]?["destructiveHint"]?.boolValue, false)
+        // Policy mutation is never exposed over MCP.
+        for tool in tools {
+            let name = tool["name"]?.stringValue ?? ""
+            XCTAssertFalse(name.contains("allow") || name.contains("deny") || name.contains("revoke"))
+            let enumValues = (tool["inputSchema"]?["properties"]?["op"]?["enum"]?.arrayValue ?? []).compactMap(\.stringValue)
+            for value in enumValues {
+                XCTAssertFalse(["allow", "deny", "revoke"].contains(value), "\(name) exposes policy mutation op \(value)")
+            }
+        }
+        for tool in tools where ["palette_snippets", "palette_bookmarks", "palette_webapps", "palette_cron", "palette_agent"].contains(tool["name"]?.stringValue ?? "") {
+            let description = try XCTUnwrap(tool["description"]?.stringValue)
+            XCTAssertTrue(description.contains("-32001"), "\(tool["name"]?.stringValue ?? "") should explain -32001")
+            XCTAssertTrue(description.contains("palette agent allow"), "\(tool["name"]?.stringValue ?? "") should name local CLI recovery")
+            XCTAssertTrue(description.lowercased().contains("never change policy") || description.lowercased().contains("never expose"))
+        }
     }
 
     // MARK: tools/call mapping
@@ -302,6 +372,158 @@ final class PaletteMCPTests: XCTestCase {
             method: "theme.apply",
             params: .object(["id": .string("solarized")])
         )
+        try await check(
+            "palette_snippets",
+            .object(["op": .string("list")]),
+            method: "snippets.list",
+            params: .object([:])
+        )
+        try await check(
+            "palette_snippets",
+            .object(["op": .string("get"), "id": .string("0-Deploy")]),
+            method: "snippets.get",
+            params: .object(["id": .string("0-Deploy")])
+        )
+        try await check(
+            "palette_snippets",
+            .object([
+                "op": .string("save"),
+                "title": .string("Deploy"),
+                "text": .string("make deploy"),
+                "keywords": .array([.string("ci"), .string("ops")]),
+            ]),
+            method: "snippets.save",
+            params: .object([
+                "title": .string("Deploy"),
+                "text": .string("make deploy"),
+                "keywords": .array([.string("ci"), .string("ops")]),
+            ])
+        )
+        try await check(
+            "palette_snippets",
+            .object([
+                "op": .string("save"),
+                "id": .string("0-Deploy"),
+                "title": .string("Deploy"),
+                "language": .string("sh"),
+            ]),
+            method: "snippets.save",
+            params: .object([
+                "id": .string("0-Deploy"),
+                "title": .string("Deploy"),
+                "language": .string("sh"),
+            ])
+        )
+        try await check(
+            "palette_snippets",
+            .object(["op": .string("delete"), "id": .string("0-Deploy")]),
+            method: "snippets.delete",
+            params: .object(["id": .string("0-Deploy")])
+        )
+        try await check(
+            "palette_bookmarks",
+            .object(["op": .string("list")]),
+            method: "bookmarks.list",
+            params: .object([:])
+        )
+        try await check(
+            "palette_bookmarks",
+            .object([
+                "op": .string("add"),
+                "name": .string("Docs"),
+                "url": .string("https://example.com"),
+                "browser": .string("safari"),
+                "keywords": .array([.string("docs")]),
+            ]),
+            method: "bookmarks.add",
+            params: .object([
+                "name": .string("Docs"),
+                "url": .string("https://example.com"),
+                "browser": .string("safari"),
+                "keywords": .array([.string("docs")]),
+            ])
+        )
+        try await check(
+            "palette_bookmarks",
+            .object(["op": .string("remove"), "url": .string("https://example.com")]),
+            method: "bookmarks.remove",
+            params: .object(["url": .string("https://example.com")])
+        )
+        try await check(
+            "palette_webapps",
+            .object(["op": .string("list")]),
+            method: "webapps.list",
+            params: .object([:])
+        )
+        try await check(
+            "palette_webapps",
+            .object([
+                "op": .string("add"),
+                "url": .string("https://example.com"),
+                "name": .string("Example"),
+                "shortcut": .string("ctrl+alt+e"),
+            ]),
+            method: "webapps.add",
+            params: .object([
+                "url": .string("https://example.com"),
+                "name": .string("Example"),
+                "shortcut": .string("ctrl+alt+e"),
+            ])
+        )
+        try await check(
+            "palette_webapps",
+            .object(["op": .string("remove"), "id": .string("w1")]),
+            method: "webapps.remove",
+            params: .object(["id": .string("w1")])
+        )
+        try await check(
+            "palette_cron",
+            .object(["op": .string("list")]),
+            method: "cron.list",
+            params: .object([:])
+        )
+        try await check(
+            "palette_cron",
+            .object(["op": .string("run"), "id": .string("backup")]),
+            method: "cron.run",
+            params: .object(["id": .string("backup")])
+        )
+        try await check(
+            "palette_cron",
+            .object(["op": .string("enable"), "id": .string("backup")]),
+            method: "cron.enable",
+            params: .object(["id": .string("backup")])
+        )
+        try await check(
+            "palette_cron",
+            .object(["op": .string("disable"), "id": .string("backup")]),
+            method: "cron.disable",
+            params: .object(["id": .string("backup")])
+        )
+        try await check(
+            "palette_cron",
+            .object(["op": .string("remove"), "id": .string("backup")]),
+            method: "cron.remove",
+            params: .object(["id": .string("backup")])
+        )
+        try await check(
+            "palette_agent",
+            .object(["op": .string("list")]),
+            method: "agent.list",
+            params: .object([:])
+        )
+        try await check(
+            "palette_agent",
+            .object(["op": .string("audit"), "limit": .int(10)]),
+            method: "agent.audit",
+            params: .object(["limit": .int(10)])
+        )
+        try await check(
+            "palette_agent",
+            .object(["op": .string("audit")]),
+            method: "agent.audit",
+            params: .object([:])
+        )
     }
 
     func testToolErrorsReturnIsErrorContent() async throws {
@@ -355,6 +577,47 @@ final class PaletteMCPTests: XCTestCase {
             ("palette_theme", .object([:])),
             ("palette_theme", .object(["op": .string("bogus")])),
             ("palette_theme", .object(["op": .string("apply")])),
+            ("palette_snippets", .object([:])),
+            ("palette_snippets", .object(["op": .string("bogus")])),
+            ("palette_snippets", .object(["op": .string("get")])),
+            ("palette_snippets", .object(["op": .string("get"), "id": .int(1)])),
+            ("palette_snippets", .object(["op": .string("delete")])),
+            ("palette_snippets", .object(["op": .string("save")])),
+            ("palette_snippets", .object(["op": .string("save"), "title": .string("")])),
+            ("palette_snippets", .object(["op": .string("save"), "title": .string("T"), "id": .string("")])),
+            ("palette_snippets", .object(["op": .string("save"), "title": .string("T"), "text": .int(1)])),
+            ("palette_snippets", .object(["op": .string("save"), "title": .string("T"), "keywords": .string("a,b")])),
+            ("palette_snippets", .object(["op": .string("save"), "title": .string("T"), "keywords": .array([.int(1)])])),
+            ("palette_snippets", .object(["op": .string("save"), "title": .string("T"), "language": .int(1)])),
+            ("palette_bookmarks", .object([:])),
+            ("palette_bookmarks", .object(["op": .string("bogus")])),
+            ("palette_bookmarks", .object(["op": .string("add")])),
+            ("palette_bookmarks", .object(["op": .string("add"), "name": .string("Docs")])),
+            ("palette_bookmarks", .object(["op": .string("add"), "name": .string(""), "url": .string("https://example.com")])),
+            ("palette_bookmarks", .object(["op": .string("add"), "name": .string("Docs"), "url": .string("https://example.com"), "browser": .int(1)])),
+            ("palette_bookmarks", .object(["op": .string("add"), "name": .string("Docs"), "url": .string("https://example.com"), "keywords": .string("docs")])),
+            ("palette_bookmarks", .object(["op": .string("remove")])),
+            ("palette_bookmarks", .object(["op": .string("remove"), "url": .string("")])),
+            ("palette_webapps", .object([:])),
+            ("palette_webapps", .object(["op": .string("bogus")])),
+            ("palette_webapps", .object(["op": .string("add")])),
+            ("palette_webapps", .object(["op": .string("add"), "url": .string("https://example.com"), "name": .int(1)])),
+            ("palette_webapps", .object(["op": .string("add"), "url": .string("https://example.com"), "shortcut": .int(1)])),
+            ("palette_webapps", .object(["op": .string("remove")])),
+            ("palette_webapps", .object(["op": .string("remove"), "id": .string("")])),
+            ("palette_cron", .object([:])),
+            ("palette_cron", .object(["op": .string("bogus")])),
+            ("palette_cron", .object(["op": .string("run")])),
+            ("palette_cron", .object(["op": .string("enable")])),
+            ("palette_cron", .object(["op": .string("disable"), "id": .int(1)])),
+            ("palette_cron", .object(["op": .string("remove")])),
+            ("palette_agent", .object([:])),
+            ("palette_agent", .object(["op": .string("bogus")])),
+            ("palette_agent", .object(["op": .string("allow")])),
+            ("palette_agent", .object(["op": .string("deny"), "capability": .string("snippets.write")])),
+            ("palette_agent", .object(["op": .string("revoke"), "capability": .string("snippets.write")])),
+            ("palette_agent", .object(["op": .string("audit"), "limit": .int(0)])),
+            ("palette_agent", .object(["op": .string("audit"), "limit": .string("10")])),
         ]
         for (name, arguments) in invalidCalls {
             let response = try await callTool(invalidHandler, name: name, arguments: arguments)
@@ -363,6 +626,35 @@ final class PaletteMCPTests: XCTestCase {
             XCTAssertFalse(try toolText(response).isEmpty)
         }
         XCTAssertTrue(untouched.calls.isEmpty)
+    }
+
+    func testAgentToolDenialReturnsPermissionDeniedError() async throws {
+        let recorder = InvokerRecorder { _, _ in
+            throw JSONRPCError(
+                code: .permissionDenied,
+                message: "Permission denied; approve in Palette or run `palette agent allow cron.run`"
+            )
+        }
+        let handler = makeHandler(recorder: recorder)
+        let denied = try await callTool(
+            handler,
+            name: "palette_cron",
+            arguments: .object(["op": .string("run"), "id": .string("backup")])
+        )
+        XCTAssertNil(denied.error)
+        XCTAssertEqual(denied.result?["isError"]?.boolValue, true)
+        let text = try toolText(denied)
+        XCTAssertTrue(text.contains("-32001"))
+        XCTAssertTrue(text.contains("palette agent allow cron.run"))
+        XCTAssertEqual(recorder.calls.last?.method, "cron.run")
+
+        let snippetsDenied = try await callTool(
+            handler,
+            name: "palette_snippets",
+            arguments: .object(["op": .string("save"), "title": .string("T"), "text": .string("x")])
+        )
+        XCTAssertEqual(snippetsDenied.result?["isError"]?.boolValue, true)
+        XCTAssertTrue(try toolText(snippetsDenied).contains("-32001"))
     }
 
     func testUnknownToolMethodPingAndParseError() async throws {

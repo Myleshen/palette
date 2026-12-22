@@ -91,35 +91,49 @@ The release workflow SHALL refuse a tag whose commit is not an ancestor of
 - **WHEN** a `v*` tag is pushed on a feature branch
 - **THEN** the release job fails before building
 
-### Requirement: Release approval policy
+### Requirement: Prerelease publishing
 
-Prerelease and beta builds MAY be published automatically without prior
-approval so Myleshen can test them. A stable release SHALL NOT be published or
-promoted, even for a bug fix, without Myleshen's explicit approval in that
-turn. New features and major rewrites SHALL go through beta first and reach
-stable only after explicit approval. Bug fixes SHALL go straight to stable
-only after explicit approval.
+Prerelease builds SHALL be publishable automatically with no prior approval so
+the maintainer can test them. A prerelease tag SHALL carry a SemVer `-`
+prerelease part; publishing it SHALL create a GitHub prerelease and update only
+the `palette@beta` cask.
 
-#### Scenario: Prerelease publishes automatically
+#### Scenario: Automatic beta publish
 
-- **WHEN** a prerelease tag such as `v3.1.0-beta.1` is pushed
-- **THEN** the release workflow may publish it and update `palette@beta`
-  without prior approval
+- **WHEN** a prerelease tag is pushed
+- **THEN** the release publishes automatically as a GitHub prerelease to `palette@beta` without prior approval
 
-#### Scenario: Stable requires approval
+### Requirement: Stable release approval
 
-- **WHEN** a stable tag is pushed without Myleshen's explicit approval in that turn
-- **THEN** the release is not published or promoted to the stable cask
+Stable releases SHALL NOT be published or promoted without Myleshen's explicit
+approval in that same turn, including bug fixes. A stable tag SHALL NOT be
+pushed and a prerelease SHALL NOT be promoted to stable without that approval.
 
-#### Scenario: Feature or rewrite goes beta first
+#### Scenario: Stable without approval
 
-- **WHEN** a new feature or major rewrite is ready to ship
-- **THEN** it is published to beta first and reaches stable only after explicit approval
+- **WHEN** a stable release is proposed without Myleshen's approval in that turn
+- **THEN** it is not published or promoted
 
-#### Scenario: Bug fix goes to stable
+#### Scenario: Stable with approval
 
-- **WHEN** a bug fix is ready to ship to stable
-- **THEN** it may go straight to stable only after Myleshen's explicit approval in that turn
+- **WHEN** Myleshen gives explicit approval in that turn
+- **THEN** the stable release may be published
+
+### Requirement: Beta-first release sequencing
+
+New features and major rewrites SHALL always ship through a beta first, then
+stable only after explicit approval. Bug fixes MAY go straight to stable only
+after explicit approval; without it they SHALL go through beta first.
+
+#### Scenario: New feature or rewrite
+
+- **WHEN** a new feature or major rewrite is ready
+- **THEN** it ships as a prerelease first, and stable only after explicit approval
+
+#### Scenario: Bug fix
+
+- **WHEN** a bug fix is ready
+- **THEN** it goes to stable only with explicit approval in that turn, otherwise through beta
 
 ### Requirement: Incomplete changes block release
 

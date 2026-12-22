@@ -1,5 +1,76 @@
 # Changelog
 
+## 3.1.0-beta.1 — 2026-12-22
+
+> **Beta release.** 3.0.0 remains the stable channel. Install the beta with
+> `brew install --cask Myleshen/tap/palette@beta`; prerelease tags may now be
+> released from an unmerged pushed branch as well as `main`.
+
+### Added
+
+- **Agent operations policy, approvals and audit.** Local-only
+  `palette agent list [--json]`, `palette agent allow|deny|revoke <capability>...`
+  and `palette agent audit [--limit N] [--json]` manage the capabilities
+  `snippets.read`, `snippets.write`, `bookmarks.read`, `bookmarks.write`,
+  `webapps.read`, `webapps.write`, `cron.read`, `cron.write` and `cron.run`.
+  Read-only capabilities are allowed by default; mutating and run capabilities
+  require explicit approval (Allow Once / Always Allow / Deny / Always Deny)
+  unless granted with `palette agent allow <capability>`. `deny` forces denial
+  and `revoke` clears a grant or deny. Policy and audit files live in the
+  Palette state directory as `agent-policy.json` and `agent-audit.jsonl` (0600
+  in a 0700 directory; the audit log rotates at 1 MiB to `.1`). Policy mutation
+  is local CLI only and is never exposed over the socket or MCP, preventing
+  self-escalation. Every tool call is audited with the self-reported client
+  label and version (an audit label, not identity), method, capability,
+  decision, outcome and target or error. Denied calls return JSON-RPC `-32001`;
+  approval prompts also show the client label and a warning.
+- **App-surface CLI and MCP tools.** New socket-backed commands (Palette must
+  be running; `--json` is shown in each command's usage):
+  `palette snippets list [--json]`, `get <id>`,
+  `save [--id ID] --title TITLE (--text TEXT | --text-file PATH) [--keywords CSV] [--language LANG] [--json]`,
+  `delete <id>`; `palette bookmarks list`,
+  `add <name> <url> [--browser B] [--keywords CSV]`, `remove <url>`;
+  `palette webapps list`, `add <url> [--name NAME] [--shortcut SHORTCUT]`,
+  `remove <id>`; and `palette cron list|run <id>|enable <id>|disable <id>|remove <id>`.
+  They operate on `snippets.toml`, `bookmarks.toml`, web apps in SQLite and
+  `cron.toml`. MCP adds `palette_snippets`, `palette_bookmarks`,
+  `palette_webapps` and `palette_cron` with matching operations, plus read-only
+  `palette_agent` (`op: list|audit`, optional `limit`); policy mutation is not
+  an MCP tool.
+- **Plugin scaffolding and local test harness.** `palette plugins new <id>
+  [--name NAME] [--template python|swift] [--dir PARENT_DIR] [--force]`
+  scaffolds a plugin directory with a valid `plugin.toml`, executable
+  `main.py` or Swift template wrapper, and README, validates the manifest, uses
+  the plugins directory by default and never installs or launches the plugin.
+  `palette plugins test <path> [--query TEXT] [--action ID] [--allow PERM]...
+  [--timeout SECONDS]` validates the manifest, runs the handshake and
+  search/invoke, and reports declared versus granted permissions; host service
+  calls are denied by default (`-32001`), it never touches `plugins.db`, real
+  config or secrets, uses a temporary `PALETTE_CONFIG_DIR`, and bounds output
+  and runtime. Existing `palette plugins validate` and `install` are unchanged.
+- **Prerelease tags from pushed branches.** Prerelease tags (a `-` after
+  stripping `+build` metadata) may now be pushed from any branch that exists on
+  `origin`, so an unmerged beta PR branch can be tagged and released. Stable
+  tags still must be an ancestor of `origin/main` or `origin/release-2.x`.
+  Prereleases record track `beta`, update only `palette@beta` and never set
+  GitHub's latest release.
+
+### Changed
+
+- **Release and CI workflow.** The release ancestry step detects prerelease
+  tags before fetching branches, fetches all origin heads for prereleases and
+  only `main`/`release-2.x` for stable tags, and resolves track `beta`
+  separately from `main` and `release-2.x`; existing monotonic cask,
+  attestation, checksum and smoke checks are preserved. The PR smoke test
+  filter adds the agent policy, snippet store, plugin authoring, app agent
+  tools, CLI and MCP suites.
+- **Documentation and bundled agent skills.** README, PROVIDERS.md, the skills
+  README and the `palette` and `palette-plugin` skills document the agent
+  operations policy, approvals, audit log, `-32001` denial recovery, new CLI
+  commands, MCP tools and the `plugins new`/`plugins test` authoring loop.
+- **Version bump.** `CFBundleShortVersionString` is `3.1.0-beta.1` with
+  `CFBundleVersion` 105; the plugin host's default version fallback matches.
+
 ## 3.0.0 — 2026-12-22
 
 Includes every feature in 3.0.0-beta.1 below, plus the hardening and fixes here.

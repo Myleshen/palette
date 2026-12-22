@@ -66,6 +66,17 @@ full suite or e2e. Docs/OpenSpec-only PRs skip `build`; full `swift test` and
 
 ## Releasing
 
+**Release approval policy:**
+
+- Prerelease builds (`-beta.N` tags) may be published automatically without
+  prior approval, so Myleshen can test them.
+- Stable releases are never published or promoted without Myleshen's explicit
+  approval in that turn — not even for bug fixes. Do not push a stable tag, or
+  promote a prerelease to stable, without it.
+- New features and major rewrites always go through beta first, then stable
+  only after explicit approval.
+- Bug fixes may go straight to stable only after explicit approval.
+
 1. On `main` for 3.x releases, or on `release-2.x` for 2.x patches and minor
    releases, bump `CFBundleShortVersionString` in `Resources/Info.plist` (and
    `CFBundleVersion`, which Settings shows alongside it).
@@ -79,7 +90,9 @@ full suite or e2e. Docs/OpenSpec-only PRs skip `build`; full `swift test` and
    git push origin v3.0.0
    ```
 
-Tagging is the release. `.github/workflows/release.yml` refuses a tag that is
+Tagging is the release. A prerelease tag may be pushed automatically; a stable
+tag may be pushed only with Myleshen's explicit approval in that turn.
+`.github/workflows/release.yml` refuses a tag that is
 not a semantic version matching `Resources/Info.plist` and a `CHANGELOG.md`
 heading, or whose commit is not an ancestor of `origin/main` or
 `origin/release-2.x`. It runs the tests, builds the app, and publishes

@@ -364,6 +364,7 @@ private final class ClientConnection: @unchecked Sendable {
 
     private var closed = false
     private var handshaked = false
+    private var clientInfo: PaletteClientInfo?
     private var activeWriters = 0
     private var closePending = false
     private var watches: [String: WatchSubscription] = [:]
@@ -538,9 +539,10 @@ private final class ClientConnection: @unchecked Sendable {
         send(JSONRPCCodec.encodeError(id: id, error: error))
     }
 
-    private func markHandshaked() {
+    private func markHandshaked(client: PaletteClientInfo) {
         lock.lock()
         handshaked = true
+        clientInfo = client
         lock.unlock()
     }
 
@@ -548,6 +550,12 @@ private final class ClientConnection: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return handshaked && !closed
+    }
+
+    private func currentClient() -> PaletteClientInfo? {
+        lock.lock()
+        defer { lock.unlock() }
+        return clientInfo
     }
 
     // MARK: Dispatch
@@ -605,7 +613,7 @@ private final class ClientConnection: @unchecked Sendable {
                 }
             }
             let result = try await backend.initialize(client: client)
-            markHandshaked()
+            markHandshaked(client: client)
             respond(request.id, result: result.jsonValue)
         } catch {
             respondError(request.id, rpcError(error))
@@ -761,7 +769,15 @@ private final class ClientConnection: @unchecked Sendable {
             return .object(["ok": .bool(ok)])
 
         default:
-            throw JSONRPCError(code: .methodNotFound, message: "Method not found: \(request.method)")
+            guard let agentBackend = backend as? PaletteAgentSocketBackend else {
+                throw JSONRPCError(code: .methodNotFound, message: "Method not found: \(request.method)")
+            }
+            let object = try paramsObject(request.params)
+            return try await agentBackend.handleAgentMethod(
+                request.method,
+                params: .object(object),
+                client: currentClient()
+            )
         }
     }
 

@@ -12,10 +12,18 @@ Dock icon, no script layer holding the core together.
 
 ## Status
 
-v3.0.0 on the stable channel. `main` carries 3.x: stable tags publish to the
-`palette` Homebrew cask and prerelease tags to `palette@beta`. `release-2.x`
-is the maintenance branch for 2.x patches and minor releases, which update the
-stable cask. Built for macOS 14+ (developed on macOS 27), Apple silicon. Not
+v3.0.0 on the stable channel; v3.1.0-beta.1 is the current beta release.
+`main` carries 3.x: stable tags publish to the `palette` Homebrew cask and
+prerelease tags to `palette@beta`. Prerelease tags may be pushed from any
+branch that exists on `origin`, so an unmerged beta PR branch can be released
+without merging to `main`; stable tags must be on `main` or the `release-2.x`
+maintenance branch for 2.x patches and minor releases, which update the stable
+cask. Prerelease builds may be published automatically without prior approval
+so you can test them. Stable releases are never published or promoted without
+Myleshen's explicit approval in that turn — not even for bug fixes. New
+features and major rewrites always go through beta first, then stable only
+after explicit approval; bug fixes may go straight to stable only after
+explicit approval. Built for macOS 14+ (developed on macOS 27), Apple silicon. Not
 sandboxed and not distributed through the App Store, by design: a launcher
 needs to see your files and drive other apps.
 
@@ -50,6 +58,7 @@ Where each headline feature landed. Every fix, and everything before 1.8, is in
 
 | Feature | Version |
 |---|---|
+| Agent operations policy/approval/audit, app-surface CLI/MCP tools (snippets, bookmarks, web apps, cron, agent), plugin scaffolding/test harness, prerelease tags from pushed branches | 3.1.0-beta.1 |
 | Provider/plugin platform — JSON-RPC 2.0 plugins, capabilities, bundled Swift plugins, Settings → Plugins, `palette` CLI/socket/MCP | 3.0.0 |
 | Scheduled scripts (`/cron`), Linkwarden (`/lw`, `/lwc`, `/lwt`), GitHub branches (`/ghb`), auto wallpaper, one Appearance setting, port preview/search | 2.25.0 |
 | Glass recording UI, stale-while-revalidate caches, 1000-entry provider scale tests | 2.24.0 |
@@ -130,7 +139,7 @@ validation. Only run builds you made or downloaded from the release page.
 ### Homebrew
 
 Palette ships through a public tap with two casks: `palette` (stable) and
-`palette@beta` (prereleases from `main`). Both install the same `Palette.app`
+`palette@beta` (prereleases, including unmerged beta PR branches). Both install the same `Palette.app`
 and share its data, so install one or the other; the casks conflict. Homebrew
 treats third-party taps as untrusted, so the first install may ask you to
 approve it:
@@ -200,20 +209,24 @@ To publish a new version: bump `CFBundleShortVersionString` and
 `CFBundleVersion` in `Resources/Info.plist`, add a `CHANGELOG.md` entry, merge
 the PR, then push a `v<version>` tag. Tagging is the release: CI runs the tests,
 builds the zip, publishes it with the CHANGELOG entry as the notes, and updates
-the cask in `Myleshen/homebrew-tap`. A SemVer prerelease (for example
+the cask in `Myleshen/homebrew-tap`. A prerelease tag may be published
+automatically without prior approval so you can test it. A stable tag, or
+promoting a prerelease to stable, requires Myleshen's explicit approval in that
+turn — never publish or promote stable without it, even for a bug fix. New
+features and major rewrites always go through beta first, then stable only
+after explicit approval; bug fixes may go straight to stable only after
+explicit approval. A SemVer prerelease (for example
 `3.0.0-beta.1`; build metadata like `+build.1` does not make a prerelease)
 publishes a GitHub prerelease and updates `palette@beta`; a stable version
 updates `palette` and, on `main`, also moves an older `palette@beta` cask to the
 stable version. Both casks declare the conflict in both directions, an older
 track is marked `--latest=false` and never downgrades the stable cask, and the
-release job fails fast if `TAP_DEPLOY_KEY` is missing. Tags must be on `main`
-(3.x) or `release-2.x` (2.x patches and minor releases). Beta and prerelease
-builds may be published automatically without prior approval so they can be
-tested. Stable releases are never published or promoted without Myleshen's
-explicit approval in that turn, even for bug fixes. New features and major rewrites go
-through beta first and reach stable only after explicit approval; bug fixes
-may go straight to stable only after explicit approval. See `CONTRIBUTING.md`
-and `packaging/homebrew/README.md`.
+release job fails fast if `TAP_DEPLOY_KEY` is missing. Stable tags must be on
+`main` (3.x) or `release-2.x` (2.x patches and minor releases); prerelease tags
+may be pushed from any branch that exists on `origin`, so an unmerged beta PR
+branch can be tagged and released without merging. Prereleases record track
+`beta`, update only `palette@beta` and are never marked latest. See
+`CONTRIBUTING.md` and `packaging/homebrew/README.md`.
 
 ### Release integrity
 
@@ -1192,6 +1205,17 @@ equal `plugin.toml`'s `id`. This minimal plugin adds a `/hello` trigger with a
 copy action and a custom action. It uses the `snippets` capability only for the
 declared trigger; `/hello` calls the plugin's `search` and `invoke` methods.
 
+To start from a scaffold instead of writing the files by hand (the helper
+validates the manifest, writes into `~/.config/palette/plugins` by default and
+never installs or launches the plugin):
+
+```sh
+Palette.app/Contents/Helpers/palette plugins new com.example.hello --name "Hello Plugin" --template python
+# --template swift, --dir PARENT_DIR, --force to replace an existing directory
+```
+
+Then edit `plugin.toml` and `main.py`. The manual version is:
+
 1. Create the directory, manifest and executable entry:
 
 ```sh
@@ -1299,13 +1323,21 @@ matching request `id` and `result` or `error`. `cancel` is a notification and
 needs no response. Keep stdout for JSON-RPC frames only and log diagnostics to
 stderr.
 
-2. Validate locally (the app does not need to be running; use
+2. Validate and exercise locally (the app does not need to be running; use
 `build/Palette.app/Contents/Helpers/palette` for a local build or
 `swift run PaletteCLI ...` from source):
 
 ```sh
 Palette.app/Contents/Helpers/palette plugins validate ~/.config/palette/plugins/com.example.hello
+Palette.app/Contents/Helpers/palette plugins test ~/.config/palette/plugins/com.example.hello --query palette
 ```
+
+`plugins test` validates the manifest, runs the handshake plus `search` and
+`invoke`, and reports declared versus granted permissions. Host service calls
+are denied by default (`-32001`); it uses a temporary `PALETTE_CONFIG_DIR` and
+never touches `plugins.db`, real config or secrets, with bounded output and
+timeout. `--allow PERM` grants a permission for the run, `--action ID` invokes
+a specific action and `--timeout SECONDS` bounds runtime.
 
 3. Install another plugin by copying its directory (the directory name must
 equal `id`), or from git with the helper (also local; it validates before
@@ -1421,6 +1453,22 @@ $HELPER plugins enable <id>
 $HELPER plugins disable <id>
 $HELPER plugins validate [path]            # local, no app needed
 $HELPER plugins install git+<url> [--ref <branch|tag>] [--force]  # local
+$HELPER plugins new <id> [--name NAME] [--template python|swift] [--dir PARENT_DIR] [--force]
+$HELPER plugins test <path> [--query TEXT] [--action ID] [--allow PERM]... [--timeout SECONDS]
+$HELPER snippets list [--json]
+$HELPER snippets get <id>
+$HELPER snippets save [--id ID] --title TITLE (--text TEXT | --text-file PATH) [--keywords CSV] [--language LANG] [--json]
+$HELPER snippets delete <id>
+$HELPER bookmarks list
+$HELPER bookmarks add <name> <url> [--browser B] [--keywords CSV]
+$HELPER bookmarks remove <url>
+$HELPER webapps list
+$HELPER webapps add <url> [--name NAME] [--shortcut SHORTCUT]
+$HELPER webapps remove <id>
+$HELPER cron list | run <id> | enable <id> | disable <id> | remove <id>
+$HELPER agent list [--json]
+$HELPER agent allow|deny|revoke <capability>...
+$HELPER agent audit [--limit N] [--json]
 $HELPER mcp                                # MCP stdio server
 ```
 
@@ -1430,22 +1478,44 @@ streams `partial: true` JSON updates followed by `partial: false` and sends
 `cancel` on Ctrl-C. `action` accepts a stable item id or a full row object;
 row objects resolve only against rows in the host cache or panel, caller-supplied
 actions are ignored, and executing actions (`run`, or `openPathWith` with
-`create`) are refused over the socket. `plugins validate`, `plugins install`
-and the `skills` commands run locally; every other command requires Palette to
-be running, exits 2 with `Palette is not running` otherwise, and never
-auto-launches the GUI. Environment overrides
+`create`) are refused over the socket. `plugins validate`, `plugins install`,
+`plugins new`, `plugins test` and the `skills` commands run locally; every
+other command requires Palette to be running, exits 2 with `Palette is not
+running` otherwise, and never auto-launches the GUI. Environment overrides
 (`XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `PALETTE_HOME`, `PALETTE_CONFIG_DIR`,
-`PALETTE_STATE_DIR`) resolve paths the same way in app and helper. `palette
-mcp` runs the stdio MCP server exposing `palette_search`, `palette_action`,
-`palette_clipboard` and `palette_theme`; see
-[PROVIDERS.md](PROVIDERS.md#6-plugins-and-the-palette-cli-v3) for details.
+`PALETTE_STATE_DIR`) resolve paths the same way in app and helper.
+
+The app-surface commands edit `snippets.toml`, `bookmarks.toml`, web apps in
+SQLite and `cron.toml` through the running app; each prints its `--json`
+option in usage. `palette agent list|allow|deny|revoke|audit` manages the
+local agent operations policy: capabilities are `snippets.read/write`,
+`bookmarks.read/write`, `webapps.read/write`, `cron.read/write` and `cron.run`.
+Read-only capabilities are allowed by default; mutating and run capabilities
+require explicit approval in the app (Allow Once / Always Allow / Deny / Always
+Deny) unless granted with `palette agent allow <capability>`. `deny` forces
+denial and `revoke` clears a grant or deny. Policy and audit files live in the
+Palette state directory as `agent-policy.json` and `agent-audit.jsonl` (0600 in
+a 0700 directory; the audit rotates at 1 MiB to `.1`). Every tool call is
+audited with the client's self-reported label and version (an audit label, not
+identity), method, capability, decision, outcome and target or error; denied
+calls return JSON-RPC `-32001` and approval prompts show the client label and a
+warning. Policy mutation is local CLI only and is never exposed over the socket
+or MCP.
+
+`palette mcp` runs the stdio MCP server exposing `palette_search`,
+`palette_action`, `palette_clipboard`, `palette_theme`, `palette_snippets`,
+`palette_bookmarks`, `palette_webapps`, `palette_cron` and read-only
+`palette_agent` (`op: list|audit`, optional `limit`); policy mutation is not an
+MCP tool. See [PROVIDERS.md](PROVIDERS.md#6-plugins-and-the-palette-cli-v3)
+for details.
 
 ### Agent skills and MCP
 
 Palette bundles two agent skills under `Resources/Skills/` (also installed in
 the app bundle at `Palette.app/Contents/Resources/Skills/`): `palette` for the
-`palette` CLI, socket and MCP tools, and `palette-plugin` for creating,
-validating and installing plugins. Manage them with the helper:
+`palette` CLI, socket, MCP tools and agent operations policy, and
+`palette-plugin` for scaffolding, testing, validating and installing plugins.
+Manage them with the helper:
 
 ```sh
 HELPER=Palette.app/Contents/Helpers/palette
@@ -1510,9 +1580,12 @@ args = ["mcp"]
 A generic stdio MCP client uses command
 `/Applications/Palette.app/Contents/Helpers/palette`, args `["mcp"]` and
 newline-delimited JSON-RPC 2.0. The server exposes `palette_search`,
-`palette_action`, `palette_clipboard` and `palette_theme`; Palette must be
-running for socket-backed calls. Adjust the command path if Palette lives
-elsewhere (use `build/Palette.app/Contents/Helpers/palette` for a local build).
+`palette_action`, `palette_clipboard`, `palette_theme`, `palette_snippets`,
+`palette_bookmarks`, `palette_webapps`, `palette_cron` and read-only
+`palette_agent`; mutating calls need local approval and denied calls return
+`-32001`. Palette must be running for socket-backed calls. Adjust the command
+path if Palette lives elsewhere (use `build/Palette.app/Contents/Helpers/palette`
+for a local build).
 
 ### Legacy command providers
 
