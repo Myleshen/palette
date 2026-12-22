@@ -531,13 +531,18 @@ public final class ProviderRegistry: @unchecked Sendable {
             )
         }
 
-        let noticeRow = resolution.notice.map { noticeRow($0, resolution: resolution, providerID: effectiveID) }
+        let noticeItem: PaletteItem?
+        if let notice = resolution.notice {
+            noticeItem = noticeRow(notice, resolution: resolution, providerID: effectiveID)
+        } else {
+            noticeItem = nil
+        }
         let wrappedPartial: (@Sendable (RegistryPartialUpdate) -> Void)?
-        if let noticeRow, let onPartial {
+        if let noticeItem, let onPartial {
             wrappedPartial = { update in
                 onPartial(RegistryPartialUpdate(
                     providerID: update.providerID,
-                    items: [noticeRow] + update.items
+                    items: [noticeItem] + update.items
                 ))
             }
         } else {
@@ -551,8 +556,8 @@ public final class ProviderRegistry: @unchecked Sendable {
             onPartial: wrappedPartial,
             capability: resolution.effectivePluginID == nil ? nil : capability
         )
-        if let noticeRow {
-            result.items.insert(noticeRow, at: 0)
+        if let noticeItem {
+            result.items.insert(noticeItem, at: 0)
             if let notice = resolution.notice {
                 result.diagnostics.insert(Diagnostic(.warning, notice, source: "providers"), at: 0)
             }
