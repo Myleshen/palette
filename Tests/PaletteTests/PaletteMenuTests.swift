@@ -323,8 +323,10 @@ final class PaletteMenuControllerTests: XCTestCase {
             clickCount: 1,
             pressure: 0
         )!
-        NSApp.postEvent(down, atStart: false)
-        NSApp.postEvent(up, atStart: false)
+        // Route the click directly to the non-key panel: `NSApp.sendEvent`
+        // drops mouse events for an inactive test process on headless CI.
+        panel.sendEvent(down)
+        panel.sendEvent(up)
         pumpEvents(0.3)
         XCTAssertEqual(selected, "one")
         XCTAssertFalse(PaletteMenuController.shared.isOpen)
