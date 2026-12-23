@@ -129,9 +129,9 @@ Plugin lifecycle, permissions, secrets and the wire protocol are described in
 The bundled `Resources/Plugins/neo/plugin.toml` (`/edit`, kind `any`) and
 `Resources/Plugins/neof/plugin.toml` (`/editf`, kind `directories`) declare the
 `files` capability with the `edit` and `editf` triggers, priority 60, and the
-`files.read`, `terminal`, and `notify` permissions. `/neo`, `/editor`, `/neof`
-and `/folders` remain aliases, and `/files` is the kernel's generic `files`
-trigger (selection via `[capabilities] files = "neof"` or
+`files.read`, `files.write`, `terminal`, and `notify` permissions. `/neo`,
+`/editor`, `/neof` and `/folders` remain aliases, and `/files` is the kernel's
+generic `files` trigger (selection via `[capabilities] files = "neof"` or
 `[plugins] prefer`).
 
 The plugin has no external tool dependency. It walks each scope root with a
@@ -148,6 +148,15 @@ a timed-out walk keeps its partial results. A query with `freeform` offers
 exact absolute/`~/…`/relative paths, and a trailing `/` browses a directory
 breadth-first. Opening a row records a small persisted usage boost so recently
 chosen files rank first among equal matches (and at the top of an empty query).
+File and folder rows are selectable: Space toggles them and the plugin prepends
+a batch action row (Copy Paths, Move to…, Copy to…, Move to Trash…) while
+selection is non-empty. Row actions also expose Rename…, Duplicate, Move to…,
+Copy to… and Move to Trash… through the plugin's `invoke` handler; mutations
+validate absolute existing sources and existing destination folders, never
+overwrite (collisions become ` copy`/numbered names), require confirmation for
+Trash (via `FileManager.trashItem`), report every outcome with `notify`, and
+invalidate the snapshot for the existing background refresh. Existing file rows
+can also be dragged out to Finder or other apps.
 
 Settings come from the kernel through `initialize`/`reload`:
 

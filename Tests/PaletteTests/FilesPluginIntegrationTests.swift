@@ -12,13 +12,34 @@ private final class FilesIntegrationBridge: HostBridge, @unchecked Sendable {
     private var revealPathsStorage: [String] = []
     private var openResult = true
     private var revealResult = true
+    private var promptsStorage: [(title: String, placeholder: String?)] = []
+    private var promptAnswers: [String?] = []
+    private var confirmationsStorage: [(title: String, message: String?, confirmTitle: String?, destructive: Bool)] = []
+    private var confirmResult = false
+    private var notificationsStorage: [String] = []
 
     func setOpenResult(_ value: Bool) { lock.withLock { openResult = value } }
     func setRevealResult(_ value: Bool) { lock.withLock { revealResult = value } }
+    func setConfirmResult(_ value: Bool) { lock.withLock { confirmResult = value } }
+    func enqueuePrompt(_ value: String?) { lock.withLock { promptAnswers.append(value) } }
 
-    func prompt(kind: PromptKind, title: String, placeholder: String?) async -> String? { nil }
+    func prompt(kind: PromptKind, title: String, placeholder: String?) async -> String? {
+        lock.withLock {
+            promptsStorage.append((title, placeholder))
+            return promptAnswers.isEmpty ? nil : promptAnswers.removeFirst()
+        }
+    }
 
-    func notify(_ message: String) async {}
+    func notify(_ message: String) async {
+        lock.withLock { notificationsStorage.append(message) }
+    }
+
+    func confirm(title: String, message: String?, confirmTitle: String?, destructive: Bool) async -> Bool {
+        lock.withLock {
+            confirmationsStorage.append((title, message, confirmTitle, destructive))
+            return confirmResult
+        }
+    }
 
     func copyToClipboard(_ text: String, concealed: Bool, clearAfterMs: Int?) async {}
 
@@ -47,6 +68,12 @@ private final class FilesIntegrationBridge: HostBridge, @unchecked Sendable {
 
     var openPaths: [String] { lock.withLock { openPathsStorage } }
     var revealPaths: [String] { lock.withLock { revealPathsStorage } }
+    var prompts: [(title: String, placeholder: String?)] { lock.withLock { promptsStorage } }
+    var confirmations: [(title: String, message: String?, confirmTitle: String?, destructive: Bool)] {
+        lock.withLock { confirmationsStorage }
+    }
+    var notifications: [String] { lock.withLock { notificationsStorage } }
+    func clearNotifications() { lock.withLock { notificationsStorage.removeAll() } }
 }
 
 private actor FilesConsentLog {
@@ -352,7 +379,7 @@ final class FilesPluginIntegrationTests: XCTestCase {
             XCTAssertEqual(manifest.id, id)
             XCTAssertEqual(manifest.name, name)
             XCTAssertEqual(manifest.capabilities, ["files"])
-            XCTAssertEqual(manifest.permissions, ["files.read", "terminal", "notify"])
+            XCTAssertEqual(manifest.permissions, ["files.read", "files.write", "terminal", "notify"])
             XCTAssertEqual(manifest.priority, 60)
             XCTAssertEqual(manifest.triggers.map(\.trigger), [trigger])
             XCTAssertEqual(manifest.triggers.first?.capability, "files")
@@ -441,7 +468,10 @@ final class FilesPluginIntegrationTests: XCTestCase {
         XCTAssertEqual(fileRow.isDirectory, false)
         XCTAssertNotNil(fileRow.size)
         XCTAssertNotNil(fileRow.modified)
-        XCTAssertEqual(fileRow.actions.map(\.id), ["open", "reveal", "copy-extra", "term-here"])
+        XCTAssertEqual(fileRow.actions.map(\.id), [
+            "open", "reveal", "copy-extra", "term-here",
+            "rename", "duplicate", "move-to", "copy-to", "trash",
+        ])
         XCTAssertEqual(fileRow.actions[0].title, "Open with neovide")
         XCTAssertEqual(fileRow.actions[0].kind, .openPathWith)
         XCTAssertEqual(fileRow.actions[0].value, .object(["path": filePath, "app": "neovide"]))
@@ -451,6 +481,12 @@ final class FilesPluginIntegrationTests: XCTestCase {
         XCTAssertEqual(fileRow.actions[2].value, .text(filePath))
         XCTAssertEqual(fileRow.actions[3].kind, .custom)
         XCTAssertEqual(fileRow.actions[3].value, .object(["path": home.path]))
+        for action in fileRow.actions.dropFirst(4) {
+            XCTAssertEqual(action.kind, .custom)
+            XCTAssertEqual(action.value, .object(["path": filePath]))
+        }
+        XCTAssertEqual(fileRow.actions[8].title, "Move to Trash…")
+        XCTAssertTrue(fileRow.isSelectable)
 
         let dirPath = home.appendingPathComponent("Alpha").path
         let dirRow = try XCTUnwrap(result.items.first { $0.id == dirPath })
@@ -492,10 +528,10 @@ final class FilesPluginIntegrationTests: XCTestCase {
         XCTAssertEqual(requests.count, 2)
         XCTAssertEqual(Set(requests.map(\.pluginID)), ["neo", "neof"])
         for request in requests {
-            XCTAssertEqual(Set(request.permissions), ["files.read", "terminal", "notify"])
+            XCTAssertEqual(Set(request.permissions), ["files.read", "files.write", "terminal", "notify"])
             XCTAssertEqual(request.descriptions.count, request.permissions.count)
         }
-        for permission in ["files.read", "terminal", "notify"] {
+        for permission in ["files.read", "files.write", "terminal", "notify"] {
             let decision = try await ready.store.decision(
                 pluginID: "neo",
                 version: "3.0.0",
@@ -571,7 +607,7 @@ final class FilesPluginIntegrationTests: XCTestCase {
         XCTAssertTrue(ready.host.diagnostics.contains { $0.message.localizedCaseInsensitiveContains("denied") })
         let requests = await ready.consent.requests
         XCTAssertEqual(requests.count, 1)
-        XCTAssertEqual(Set(requests.first?.permissions ?? []), ["files.read", "terminal", "notify"])
+        XCTAssertEqual(Set(requests.first?.permissions ?? []), ["files.read", "files.write", "terminal", "notify"])
         let decision = try await ready.store.decision(
             pluginID: "neo",
             version: "3.0.0",
@@ -782,4 +818,184 @@ final class FilesPluginIntegrationTests: XCTestCase {
         }
         await ready.host.shutdownAll()
     }
+
+    // MARK: - File operations, drag payload and multi-select
+
+    private func action(_ id: String, on item: PaletteItem) throws -> PaletteAction {
+        try XCTUnwrap(item.actions.first { $0.id == id }, "missing action \(id) on \(item.title); have \(item.actions.map(\.id))")
+    }
+
+    private func waitForRow(
+        _ registry: ProviderRegistry,
+        raw: String,
+        id: String,
+        present: Bool = true,
+        timeout: TimeInterval = 10
+    ) async -> RegistrySearchResult? {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let result = await searchSettled(registry, raw: raw, timeout: max(1, deadline.timeIntervalSinceNow))
+            let has = result.items.contains { $0.id == id }
+            if has == present { return result }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        return nil
+    }
+
+    func testFileOperationsThroughPluginInvokeAndRefresh() async throws {
+        let ready = try await makeReadyFixture(ids: ["neo"])
+        let home = ready.home
+        let original = home.appendingPathComponent("notes.md")
+        try writeFixtureText("one", to: original)
+        let registry = registry(host: ready.host)
+        let provider = try provider(ready.host, id: "neo")
+
+        let initial = await searchSettled(registry, raw: "/edit")
+        let row = try XCTUnwrap(initial.items.first { $0.id == original.path })
+        XCTAssertEqual(row.actions.map(\.id), [
+            "open", "reveal", "copy-extra", "term-here",
+            "rename", "duplicate", "move-to", "copy-to", "trash",
+        ])
+        XCTAssertTrue(row.isSelectable)
+        XCTAssertEqual(FileDragPayload.path(for: row), original.path)
+
+        // Rename prompts, reports, and refreshes the index to the new path.
+        ready.bridge.enqueuePrompt("renamed.md")
+        let renamed = try await provider.invoke(item: row, action: try action("rename", on: row))
+        XCTAssertTrue(renamed.ok, renamed.message ?? "")
+        let renamedURL = home.appendingPathComponent("renamed.md")
+        XCTAssertEqual(try String(contentsOf: renamedURL, encoding: .utf8), "one")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: original.path))
+        XCTAssertEqual(ready.bridge.prompts.last?.title, "Rename “notes.md”")
+        XCTAssertTrue(ready.bridge.notifications.contains { $0.contains("Renamed “notes.md” to “renamed.md”") })
+        let afterRenameResult = await waitForRow(registry, raw: "/edit", id: renamedURL.path)
+        let renamedRow = try XCTUnwrap(afterRenameResult?.items.first { $0.id == renamedURL.path })
+
+        // Rename conflict fails loudly, leaves both files untouched, and reports an error.
+        let other = home.appendingPathComponent("other.md")
+        try writeFixtureText("other", to: other)
+        ready.bridge.enqueuePrompt("other.md")
+        let conflict = try await provider.invoke(item: renamedRow, action: try action("rename", on: renamedRow))
+        XCTAssertFalse(conflict.ok)
+        XCTAssertTrue(conflict.message?.contains("already exists") == true)
+        XCTAssertEqual(try String(contentsOf: renamedURL, encoding: .utf8), "one")
+        XCTAssertEqual(try String(contentsOf: other, encoding: .utf8), "other")
+        XCTAssertTrue(ready.bridge.notifications.contains { $0.contains("already exists") })
+
+        // Duplicate adds a “ copy” suffix and a second duplicate numbers it.
+        let dup1 = try await provider.invoke(item: renamedRow, action: try action("duplicate", on: renamedRow))
+        XCTAssertTrue(dup1.ok, dup1.message ?? "")
+        let copy1 = home.appendingPathComponent("renamed copy.md")
+        XCTAssertEqual(try String(contentsOf: copy1, encoding: .utf8), "one")
+        let dup2 = try await provider.invoke(item: renamedRow, action: try action("duplicate", on: renamedRow))
+        XCTAssertTrue(dup2.ok, dup2.message ?? "")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: home.appendingPathComponent("renamed copy 2.md").path))
+        XCTAssertTrue(ready.bridge.notifications.contains { $0.contains("Duplicated as “renamed copy.md”") })
+
+        // Copy to a folder is collision-safe and never overwrites.
+        let copyDest = home.appendingPathComponent("CopyDest", isDirectory: true)
+        try FileManager.default.createDirectory(at: copyDest, withIntermediateDirectories: true)
+        ready.bridge.enqueuePrompt(copyDest.path)
+        let copied = try await provider.invoke(item: renamedRow, action: try action("copy-to", on: renamedRow))
+        XCTAssertTrue(copied.ok, copied.message ?? "")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copyDest.appendingPathComponent("renamed.md").path))
+        ready.bridge.enqueuePrompt(copyDest.path)
+        let copiedAgain = try await provider.invoke(item: renamedRow, action: try action("copy-to", on: renamedRow))
+        XCTAssertTrue(copiedAgain.ok, copiedAgain.message ?? "")
+        XCTAssertEqual(try String(contentsOf: copyDest.appendingPathComponent("renamed.md"), encoding: .utf8), "one")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copyDest.appendingPathComponent("renamed copy.md").path))
+        XCTAssertTrue(ready.bridge.notifications.contains { $0.contains("Copied “renamed.md”") })
+
+        // A missing or non-directory destination fails visibly and leaves the source.
+        ready.bridge.enqueuePrompt(home.appendingPathComponent("MissingDir").path)
+        let badMove = try await provider.invoke(item: renamedRow, action: try action("move-to", on: renamedRow))
+        XCTAssertFalse(badMove.ok)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: renamedURL.path))
+        XCTAssertTrue(ready.bridge.notifications.contains { $0.contains("Not an existing folder") })
+
+        // Move to a folder removes the source and reports success.
+        let moveDest = home.appendingPathComponent("MoveDest", isDirectory: true)
+        try FileManager.default.createDirectory(at: moveDest, withIntermediateDirectories: true)
+        ready.bridge.enqueuePrompt(moveDest.path)
+        let moved = try await provider.invoke(item: renamedRow, action: try action("move-to", on: renamedRow))
+        XCTAssertTrue(moved.ok, moved.message ?? "")
+        let movedURL = moveDest.appendingPathComponent("renamed.md")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: renamedURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: movedURL.path))
+        XCTAssertTrue(ready.bridge.notifications.contains { $0.contains("Moved “renamed.md”") })
+        let afterMoveResult = await waitForRow(registry, raw: "/edit", id: movedURL.path)
+        let movedRow = try XCTUnwrap(afterMoveResult?.items.first { $0.id == movedURL.path })
+
+        // Trash requires confirmation; cancelling leaves the file in place.
+        ready.bridge.setConfirmResult(false)
+        let cancelled = try await provider.invoke(item: movedRow, action: try action("trash", on: movedRow))
+        XCTAssertTrue(cancelled.ok)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: movedURL.path))
+        let confirmation = try XCTUnwrap(ready.bridge.confirmations.last)
+        XCTAssertTrue(confirmation.destructive)
+        XCTAssertTrue(confirmation.title.contains("Move “renamed.md” to the Trash?"))
+        XCTAssertEqual(confirmation.confirmTitle, "Move to Trash")
+
+        // Rejecting a nonexistent path never prompts.
+        let promptCount = ready.bridge.prompts.count
+        let missing = PaletteAction(
+            id: "rename",
+            title: "Rename…",
+            kind: .custom,
+            value: .object(["path": home.appendingPathComponent("gone.md").path])
+        )
+        let missingResult = try await provider.invoke(item: movedRow, action: missing)
+        XCTAssertFalse(missingResult.ok)
+        XCTAssertEqual(ready.bridge.prompts.count, promptCount)
+        XCTAssertTrue(ready.bridge.notifications.contains { $0.contains("No longer exists") })
+        await ready.host.shutdownAll()
+    }
+
+    func testSelectedIDsRoundTripAndBatchActionsThroughPlugin() async throws {
+        let ready = try await makeReadyFixture(ids: ["neo"])
+        let home = ready.home
+        let alpha = home.appendingPathComponent("alpha.txt")
+        let beta = home.appendingPathComponent("beta.txt")
+        try writeFixtureText("alpha", to: alpha)
+        try writeFixtureText("beta", to: beta)
+        let registry = registry(host: ready.host)
+        let provider = try provider(ready.host, id: "neo")
+
+        let initial = await searchSettled(registry, raw: "/edit")
+        XCTAssertFalse(initial.items.contains { $0.id == "neo:selection" })
+
+        let selected = await registry.search(raw: "/edit", selectedIDs: [alpha.path, beta.path])
+        let batch = try XCTUnwrap(selected.items.first { $0.id == "neo:selection" })
+        XCTAssertEqual(batch.title, "2 items selected")
+        XCTAssertFalse(batch.isSelectable)
+        XCTAssertEqual(batch.actions.map(\.id), [
+            "copy-selected-paths", "move-selected", "copy-selected", "trash-selected",
+        ])
+        let copiedPaths = try XCTUnwrap(batch.primaryAction)
+        XCTAssertEqual(copiedPaths.kind, .copyText)
+        XCTAssertEqual(Set(copiedPaths.value.text?.split(separator: "\n").map(String.init) ?? []), [alpha.path, beta.path])
+        let copyAction = try XCTUnwrap(batch.actions.first { $0.id == "copy-selected" })
+        XCTAssertEqual(copyAction.kind, .custom)
+        XCTAssertEqual(Set(copyAction.value.list ?? []), [alpha.path, beta.path])
+        let moveAction = try XCTUnwrap(batch.actions.first { $0.id == "move-selected" })
+        XCTAssertEqual(moveAction.kind, .custom)
+        XCTAssertEqual(Set(moveAction.value.list ?? []), [alpha.path, beta.path])
+
+        let dest = home.appendingPathComponent("BatchDest", isDirectory: true)
+        try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+        ready.bridge.enqueuePrompt(dest.path)
+        let moved = try await provider.invoke(item: batch, action: moveAction)
+        XCTAssertTrue(moved.ok, moved.message ?? "")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: alpha.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: beta.path))
+        XCTAssertEqual(try String(contentsOf: dest.appendingPathComponent("alpha.txt"), encoding: .utf8), "alpha")
+        XCTAssertEqual(try String(contentsOf: dest.appendingPathComponent("beta.txt"), encoding: .utf8), "beta")
+        XCTAssertTrue(ready.bridge.notifications.contains { $0.contains("Moved 2 items") })
+
+        // Selected ids that vanish from the results do not keep a batch row.
+        let none = await registry.search(raw: "/edit", selectedIDs: ["/not/selected"])
+        XCTAssertFalse(none.items.contains { $0.id == "neo:selection" })
+        await ready.host.shutdownAll()
+    }
+
 }

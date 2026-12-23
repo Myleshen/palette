@@ -4,7 +4,7 @@ version = "3.0.0"
 protocol = 1
 entry = ["./files-plugin"]
 capabilities = ["files"]
-permissions = ["files.read", "terminal", "notify"]
+permissions = ["files.read", "files.write", "terminal", "notify"]
 priority = 60
 
 [[triggers]]

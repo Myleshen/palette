@@ -376,7 +376,11 @@ live in `~/Library/Caches/Palette`.
 | `⌘R` | reload config, themes, and providers after manual file edits |
 
 Application rows expose Open, Show in Finder, Copy Bundle ID, and Copy Path in
-`⌘K`; files and folders expose their own open/reveal/copy actions.
+`⌘K`; files and folders expose their own open/reveal/copy actions plus Rename…,
+Duplicate, Move to…, Copy to…, and Move to Trash… in `⌘K`. Space toggles
+selectable file rows and a selected-items row offers batch Copy Paths, Move to…,
+Copy to…, and Move to Trash…; existing file and folder rows can be dragged out
+to Finder or another app.
 
 ### Provider rail
 
