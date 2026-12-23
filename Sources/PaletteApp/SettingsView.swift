@@ -1471,7 +1471,7 @@ struct SettingsView: View {
             .init(title: "Screenshot shortcuts", tab: .shortcuts, anchor: "shortcuts-capture", keywords: "screenshot screen region window recording hotkey"),
             .init(title: "Screenshots and recording", tab: .shortcuts, anchor: "shortcuts-capture", keywords: "screenshot screen region window recording capture hotkey"),
             .init(title: "Providers & actions", tab: .shortcuts, anchor: "shortcuts-catalog", keywords: "providers actions catalog command shortcuts"),
-            .init(title: "Custom hotkeys", tab: .shortcuts, anchor: "shortcuts-bindings", keywords: "binding launch command provider url shortcut hotkey"),
+            .init(title: "Custom hotkeys", tab: .shortcuts, anchor: "shortcuts-bindings", keywords: "binding launch command provider url selection selected text universal actions shortcut hotkey"),
             .init(title: "Web search", tab: .search, anchor: "row-Show web results in search", keywords: "web search engine google duckduckgo github youtube"),
             .init(title: "Search engines", tab: .search, anchor: "search-engines", keywords: "engine url keyword bang !g"),
             .init(title: "Ask provider", tab: .ask, anchor: "row-Provider", keywords: "ask endpoint model"),
@@ -1674,7 +1674,8 @@ struct SettingsView: View {
         next.bindings = config.bindings.enumerated().compactMap { index, binding in
             let keys = binding.keys.trimmingCharacters(in: .whitespaces)
             let value = binding.value.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !keys.isEmpty, !value.isEmpty, bindingIssue(keys: keys, index: index) == nil else {
+            guard !keys.isEmpty, !value.isEmpty || binding.action == .selection,
+                  bindingIssue(keys: keys, index: index) == nil else {
                 return nil
             }
             return binding
@@ -3492,7 +3493,7 @@ struct SettingsView: View {
 
             card("Custom hotkeys", anchor: "shortcuts-bindings") {
                 if config.bindings.isEmpty {
-                    Text("Run an app, a shell command, a provider trigger, or a URL from a global key. Example: ctrl+alt+g → open Ghostty.")
+                    Text("Run an app, a shell command, a provider trigger, a URL, or the actions for your selected text from a global key. Example: ctrl+alt+g → open Ghostty.")
                         .font(.caption)
                         .foregroundStyle(muted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -3544,6 +3545,7 @@ struct SettingsView: View {
                     text: bindingValue(index: index, id: id)
                 )
                 .settingsField()
+                .disabled(config.bindings[index].action == .selection)
                 .focused($focusedBindingID, equals: id)
                 .onSubmit { commitBindingValue(id) }
                 Button {
@@ -3596,6 +3598,7 @@ struct SettingsView: View {
         case .command: return "Shell command"
         case .provider: return "Provider trigger, e.g. calc"
         case .url: return "https://…"
+        case .selection: return "Uses the selected text or Finder files"
         }
     }
 

@@ -109,7 +109,10 @@ public final class SearchController: ObservableObject, HostBridge {
     public var onBeginCapture: ((String, Bool) async -> Bool)?
     public var onStopCaptureRecording: (() async -> String?)?
     public var onRecognizeLastScreenshot: ((Bool) async -> String?)?
-
+    /// Captures the frontmost selection again for `/selection` retries.
+    public var onReadSelection: (() -> Void)?
+    /// Opens Ask with the selected text as the question.
+    public var onAskSelection: ((String) -> Void)?
     private(set) var registry: ProviderRegistry
     private(set) var configuration: PaletteConfig
     private let paths: PalettePaths
@@ -281,6 +284,31 @@ public final class SearchController: ObservableObject, HostBridge {
         actionItems = []
         selectedIDs = []
         query = "\(configuration.providerPrefix)clip "
+        panelDidShow()
+    }
+
+    /// The Actions-for-selection hotkey captures context first, then opens
+    /// straight into `/selection` with the compact list layout.
+    public func openSelection() {
+        if terminalActive { closeTerminalPanel() }
+        if scratchpadActive { closeScratchpad(save: true) }
+        previewEnabled = false
+        actionsMode = false
+        actionItems = []
+        selectedIDs = []
+        query = "\(configuration.providerPrefix)selection"
+        panelDidShow()
+    }
+
+    /// A `palette://` link opens the launcher pre-filled with a query.
+    public func openPalette(query newQuery: String) {
+        if terminalActive { closeTerminalPanel() }
+        if scratchpadActive { closeScratchpad(save: true) }
+        previewEnabled = false
+        actionsMode = false
+        actionItems = []
+        selectedIDs = []
+        query = newQuery
         panelDidShow()
     }
 
@@ -1490,6 +1518,55 @@ public final class SearchController: ObservableObject, HostBridge {
                         return PaletteActionResult(ok: false, message: "Clipboard action is missing an entry id")
                     }
                     query = registry.parser.prefix + "clip transform:" + entryID
+                } else if action.id == "selection-retry" {
+                    onReadSelection?()
+                } else if action.id == "selection-ask" {
+                    guard let question = action.value.text, !question.isEmpty else {
+                        return PaletteActionResult(ok: false, message: "Selection is missing")
+                    }
+                    guard let onAskSelection else {
+                        return PaletteActionResult(ok: false, message: "Ask is not available")
+                    }
+                    onAskSelection(question)
+                } else if action.id == "quicklink-prompt" {
+                    guard let template = action.value.object?["template"], !template.isEmpty else {
+                        return PaletteActionResult(ok: false, message: "Quicklink is missing its URL template")
+                    }
+                    let linkTitle = action.value.object?["title"] ?? "Quicklink"
+                    guard let input = await prompt(
+                        kind: .text,
+                        title: "Arguments for \(linkTitle)",
+                        placeholder: "Arguments"
+                    ) else {
+                        return PaletteActionResult(ok: false, message: "Cancelled")
+                    }
+                    let clipboardText = await readClipboard(kind: .text, concealedOk: false)?.text ?? ""
+                    let expanded = QuicklinkTemplate.expand(
+                        template,
+                        arguments: input,
+                        context: QuicklinkExpansion(clipboard: clipboardText)
+                    )
+                    guard let expanded,
+                          let url = URL(string: expanded),
+                          let scheme = url.scheme?.lowercased(),
+                          QuicklinkTemplate.allowedSchemes.contains(scheme) else {
+                        let message = "Quicklink URL is not valid"
+                        setStatus(message, duration: 6)
+                        return PaletteActionResult(ok: false, message: message)
+                    }
+                    let outcome = await launcher.openURL(expanded, with: nil)
+                    switch outcome {
+                    case .opened:
+                        panel?.hide(activatePrevious: false)
+                        return PaletteActionResult(ok: true)
+                    case .failed:
+                        let message = outcome.status ?? "Could not open the link"
+                        setStatus(message, duration: 8)
+                        return PaletteActionResult(ok: false, message: message)
+                    case .openedInDefault, .openedAsTab:
+                        if let message = outcome.status { setStatus(message, duration: 8) }
+                        return PaletteActionResult(ok: true, message: outcome.status)
+                    }
                 } else if action.id == "ask-settings" {
                     onOpenConfig?()
                     panel?.hide()
