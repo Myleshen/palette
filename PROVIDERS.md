@@ -541,8 +541,9 @@ as a visible error notification and a failed invoke result.
   (`<name>-extracted.pdf`), *Merge PDFs* (multi-select, natural filename order,
   `<first>-merged.pdf`), *Add Password* (`secure_text` twice, PDFKit encryption,
   `<name>-protected.pdf`), *Remove Password* (`secure_text`, unlocked and
-  rewritten via CoreGraphics so the copy is truly unencrypted,
-  `<name>-unlocked.pdf`), *Images to PDF* (PNG/JPEG/HEIC/TIFF/BMP/WebP,
+  redrawn through CoreGraphics so the copy is truly unencrypted,
+  `<name>-unlocked.pdf`; page rotation and media boxes are restored, while
+  interactive annotations/forms are flattened by the redraw), *Images to PDF* (PNG/JPEG/HEIC/TIFF/BMP/WebP,
   natural filename order, one page per image at its pixel size,
   `<first>-images.pdf`), *Rotate Pages* (90/180/270, optional range,
   `<name>-rotated.pdf`), *Delete Pages* (range, never all pages,
