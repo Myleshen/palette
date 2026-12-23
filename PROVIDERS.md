@@ -111,7 +111,7 @@ Settings → Providers:
 [providers]
 global = [
   "calc", "search", "web", "win", "zj",
-  "bookmark", "pins", "system", "timer", "awake", "cheat",
+  "bookmark", "quicklink", "pins", "system", "timer", "awake", "cheat",
 ]
 ```
 
@@ -409,6 +409,8 @@ chosen. Bundled groups come from `plugin.toml` (`group_order`); legacy
 | `web` | `web` | native | web apps with optional in-app global shortcuts, in the default allowlist |
 | `cron` | `cron` | native | unattended scheduled scripts from `~/.config/palette/cron.toml`: list/filter, add via prompts, run now, view last output, enable/disable, delete; runs are also managed in Settings → Scheduled scripts |
 | `bookmark` | `bookmark` | native | bookmarks from `bookmarks.toml`, opened in a normal browser window, in the default allowlist |
+| `quicklink` | `ql` | native | URL templates with arguments from `quicklinks.toml`: `/ql` lists, `/ql <keyword> <args>` resolves, keyword matches also join plain queries; only http/https/mailto, in the default allowlist |
+| `selection` | `selection` | native | actions for the last captured selection: web search, open URL, copy/paste, Ask, clipboard transforms, and Finder files (open, reveal, copy path/files); captured by the `selection` hotkey binding |
 | `emoji` | `emoji` | native | full Unicode emoji catalog with name search |
 | `cheat` | `cheat` | native | cheatsheet folders from Settings → Cheatsheets, one level deep, QuickLook preview; in the default allowlist (plain queries) |
 | `atlas` | `atlas` | native | artifacts and docs from `~/.config/atlas/state.json`, inbox first with a review badge and document preview; `/atlas review [filter]` lists the inbox with Space-toggled checkboxes, a confirmed **Review N selected** batch (`atlas review <paths...>`) and **Mark all M reviewed** (`atlas review --all`); add it to the allowlist for plain queries |

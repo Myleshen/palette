@@ -20,6 +20,17 @@
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>3.1.0</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>dev.myleshen.palette</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>palette</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleVersion</key>
 	<string>106</string>
 	<key>LSMinimumSystemVersion</key>
@@ -32,7 +43,7 @@
 		<true/>
 	</dict>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Palette sends commands to Terminal for provider installation and shell actions.</string>
+	<string>Palette sends commands to Terminal for provider installation and shell actions, and reads the Finder selection for Actions for Selection.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>

@@ -458,6 +458,8 @@ public enum HotkeyAction: String, Sendable, Equatable, CaseIterable {
     case command
     case provider
     case url
+    /// Acts on the frontmost app's selected text or Finder selection.
+    case selection
 
     public var title: String {
         switch self {
@@ -465,6 +467,7 @@ public enum HotkeyAction: String, Sendable, Equatable, CaseIterable {
         case .command: return "Run command"
         case .provider: return "Open provider"
         case .url: return "Open URL"
+        case .selection: return "Actions for selection"
         }
     }
 }
@@ -566,7 +569,7 @@ public struct PaletteConfig: Sendable, Equatable {
     /// Providers a plain query searches out of the box, before user changes.
     public static let defaultGlobalProviders = [
         "calc", "search", "web", "win", "zj",
-        "bookmark", "pins", "system", "timer", "awake", "cheat",
+        "bookmark", "quicklink", "pins", "system", "timer", "awake", "cheat",
     ]
 
     public var terminalSession: TerminalSessionConfig
@@ -741,6 +744,7 @@ public struct PalettePaths: Sendable {
 
     public var configFile: URL { configDir.appendingPathComponent("config.toml") }
     public var bookmarksFile: URL { configDir.appendingPathComponent("bookmarks.toml") }
+    public var quicklinksFile: URL { configDir.appendingPathComponent("quicklinks.toml") }
     public var cronFile: URL { configDir.appendingPathComponent("cron.toml") }
     public var providersDir: URL { configDir.appendingPathComponent("providers", isDirectory: true) }
     public var pluginsDir: URL { configDir.appendingPathComponent("plugins", isDirectory: true) }
@@ -1187,10 +1191,11 @@ public enum ConfigLoader {
                 let keys = (entry.str("keys") ?? "").trimmingCharacters(in: .whitespaces)
                 let actionName = (entry.str("action") ?? "").lowercased()
                 let bindingValue = (entry.str("value") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !keys.isEmpty, !bindingValue.isEmpty, let action = HotkeyAction(rawValue: actionName) else {
+                guard !keys.isEmpty, let action = HotkeyAction(rawValue: actionName),
+                      !bindingValue.isEmpty || action == .selection else {
                     diagnostics.append(Diagnostic(
                         .warning,
-                        "Binding #\(index + 1) needs keys, a known action (launch | command | provider | url), and a value; skipped.",
+                        "Binding #\(index + 1) needs keys, a known action (launch | command | provider | url | selection), and a value; skipped.",
                         source: "config"
                     ))
                     continue
@@ -1474,8 +1479,15 @@ public enum ConfigLoader {
         # built-in hotkeys: use a key that is not already taken.
         # [[binding]]
         # keys = "ctrl+alt+g"
-        # action = "launch"            # launch | command | provider | url
+        # action = "launch"            # launch | command | provider | url | selection
         # value = "Ghostty"
+        #
+        # "selection" opens actions for the frontmost app's selected text or
+        # Finder's selected files and needs no value.
+        # [[binding]]
+        # keys = "ctrl+alt+a"
+        # action = "selection"
+        # value = ""
 
         # Give any provider or app command its own key. Add rows in Settings >
         # Shortcuts; keys = "" keeps a command explicitly unbound.
@@ -1566,7 +1578,7 @@ public enum ConfigLoader {
         # targets one.
         global = [
           "calc", "search", "web", "win", "zj",
-          "bookmark", "pins", "system", "timer", "awake", "cheat",
+          "bookmark", "quicklink", "pins", "system", "timer", "awake", "cheat",
         ]
         # Providers whose missing-tool prompt was already answered.
         missing_tool_acknowledged = []

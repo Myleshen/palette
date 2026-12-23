@@ -338,6 +338,7 @@ Configuration lives in `~/.config/palette`:
 ~/.config/palette/
   config.toml
   bookmarks.toml            # /bookmark entries, seeded with an example
+  quicklinks.toml           # /ql URL templates with arguments, seeded with an example
   providers/                # legacy command provider.toml providers (optional)
   plugins/                  # user plugins override bundled ones by id
   themes/                   # optional user themes
@@ -431,6 +432,8 @@ trigger word:
 | `/web <query>` | saved web apps; type a domain to add one |
 | `/cron [query]` | scheduled scripts from `cron.toml`: list/filter, `add`, run now, view output, enable/disable, delete |
 | `/bookmark <query>` | bookmarks from `bookmarks.toml`, opened as normal browser windows |
+| `/ql <keyword> <arguments>` | quicklinks from `quicklinks.toml`, opened as normal browser windows |
+| `/selection` | actions for the last captured text or Finder selection |
 | `/emoji <query>` | emoji picker |
 | `/sys <query>` | settings, lock, sleep, trash, reload, quit |
 | `/theme <query>` | switch themes live |
@@ -639,13 +642,14 @@ works, then press `⌘R`.
 
 The built-in shortcuts stay as they are; a `[[binding]]` row adds a general
 binder that maps one global key to an app, a shell command, a provider trigger,
-or a URL. Add rows in Settings → **Shortcuts → Custom hotkeys**, or write them
-directly. An array of tables means keys with `+` need no quoting:
+a URL, or the actions for the current selection. Add rows in Settings →
+**Shortcuts → Custom hotkeys**, or write them directly. An array of tables
+means keys with `+` need no quoting:
 
 ```toml
 [[binding]]
 keys = "ctrl+alt+g"
-action = "launch"      # launch | command | provider | url
+action = "launch"      # launch | command | provider | url | selection
 value = "Ghostty"
 ```
 
@@ -654,6 +658,14 @@ value = "Ghostty"
   are written to the app log.
 - `provider` opens the panel with that trigger, e.g. `value = "calc"`.
 - `url` opens the address in your default browser.
+- `selection` opens actions for the frontmost app's selected text or Finder's
+  selected files. It reads the selection itself, so no `value` is needed:
+
+```toml
+[[binding]]
+keys = "ctrl+alt+s"
+action = "selection"
+```
 
 Bindings use their own key range and do not replace the launcher, capture, or
 web-app shortcuts. An invalid key, a repeated key, or one already taken by a
@@ -933,6 +945,96 @@ A bookmark opens the URL as a **normal browser window**, not the `/web` app
 mode, and in the browser you pick. Edit rows in Settings → **Bookmarks**;
 they are written back to the file as you edit.
 
+### Quicklinks
+
+`/ql` lists URL templates from `~/.config/palette/quicklinks.toml`, which is
+seeded with a commented example on first run:
+
+```toml
+[[quicklink]]
+title = "GitHub Search"
+url = "https://github.com/search?q={query}"
+keyword = "gh"
+keywords = ["code", "repos"]
+
+[[quicklink]]
+title = "Open Repository"
+url = "https://github.com/{argument 1}"
+keyword = "repo"
+```
+
+- `/ql` shows every quicklink; type to filter by title, keyword, keywords or
+  URL. Pressing Return on a link that needs arguments without typing any
+  prompts for them, then opens the URL.
+- `/ql gh palette` resolves the `gh` link with the argument `palette`. A plain
+  query that starts with a keyword (`gh palette`) resolves it too; without a
+  keyword or title match, quicklinks only appear when they match the query.
+- Placeholders: `{query}` and `{argument}` (all arguments), `{argument 1}`
+  (one whitespace-separated argument, 1-based), `{clipboard}` or
+  `{{clipboard}}`, and `{{date}}`, `{{time}}`, `{{datetime}}`, `{{uuid}}`,
+  `{{home}}`, `{{user}}`. Substituted values are URL-encoded (`%20` for a
+  space); unknown placeholders fail validation instead of being dropped.
+- Only `http`, `https` and `mailto` templates are allowed. `file:`,
+  `javascript:`, `data:` and other schemes are skipped on load, and nothing is
+  ever run in a shell.
+
+Quicklink rows open in a normal browser window (no web-app mode) and their
+secondary action copies the expanded URL. `quicklink` is in the default
+`[providers] global` list, so keyword matches join plain search. Edit
+`quicklinks.toml` by hand and press `⌘R` to reload; a malformed file shows a
+**Fix quicklinks.toml** setup row instead of failing silently.
+
+### Actions for Selection
+
+Bind a global key to `action = "selection"` to act on whatever is selected in
+the frontmost app:
+
+```toml
+[[binding]]
+keys = "ctrl+alt+s"
+action = "selection"
+```
+
+With text selected, `/selection` offers **Search** rows for each configured web
+engine, **Open URL** when the selection is a single `http(s)` link,
+**Copy/Paste Selection**, **Ask About Selection** (opens Ask with the text as
+the question), and every clipboard transform with Copy/Paste Result actions.
+With files selected in Finder, it lists each item with **Open**, **Reveal in
+Finder**, **Copy Path** and **Copy File**, plus **Copy Files**/**Copy Paths**
+when several items are selected.
+
+Selected text is read through the macOS Accessibility API, so Palette needs
+Accessibility permission (Settings → General → Permissions); without it,
+`/selection` shows a permission row whose Return jumps to Settings and requests
+access. Finder files are read with AppleScript and need Automation permission
+for Finder; a refusal is shown as a row, never dropped. `/selection` reopens the
+last captured context, and **Read Selection Again** recaptures it (using the
+app that was frontmost before Palette opened while the panel stays open).
+
+### `palette://` links
+
+Palette registers the `palette` URL scheme (`CFBundleURLTypes` in
+`Info.plist`) so scripts, bookmarks and other apps can open the launcher
+pre-filled. Only these forms are accepted; anything else is refused with
+visible feedback:
+
+| URL | Opens |
+|---|---|
+| `palette://search?q=hello%20world` | launcher with `hello world` |
+| `palette://provider/gh?q=swift%20ui` | launcher at `/gh swift ui` |
+| `palette://quicklink/gh?arg=palette%20ui` | launcher at `/ql gh palette ui` |
+
+```sh
+open 'palette://search?q=hello%20world'
+open 'palette://provider/calc?q=2%2B2'
+open 'palette://quicklink/gh?arg=palette'
+```
+
+Trigger words and quicklink keywords are one bare token (`A-Za-z0-9._-`);
+query strings and arguments are capped at 2000 characters, and control
+characters are rejected. Links only pre-fill the launcher: nothing runs a
+command or opens an arbitrary URL directly.
+
 ### Clipboard transforms
 
 `⌘K` on any text entry includes **Transform Text…**. Pick a transform and the
@@ -1137,7 +1239,7 @@ changes. Duplicate aliases or triggers are rejected as you set them.
 order = ["apps", "clip", "port", "git", "proj"]
 disabled = []
 global = ["calc", "search", "web", "win", "zj",
-          "bookmark", "pins", "system", "timer", "awake", "cheat"]
+          "bookmark", "quicklink", "pins", "system", "timer", "awake", "cheat"]
 
 [providers.aliases]
 apps = ["launch", "a"]
@@ -1227,7 +1329,7 @@ order = ["apps", "clip", "port", "git", "proj"]
 disabled = []
 global = [
   "calc", "search", "web", "win", "zj",
-  "bookmark", "pins", "system", "timer", "awake", "cheat",
+  "bookmark", "quicklink", "pins", "system", "timer", "awake", "cheat",
 ]                              # plain queries search exactly these; apps always
 
 [providers.aliases]

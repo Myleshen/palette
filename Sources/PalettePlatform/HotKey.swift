@@ -155,7 +155,7 @@ public enum HotKeyBindings {
         for binding in bindings {
             let keys = binding.keys.trimmingCharacters(in: .whitespaces)
             let value = binding.value.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !keys.isEmpty, !value.isEmpty else {
+            guard !keys.isEmpty, !value.isEmpty || binding.action == .selection else {
                 issues.append("Binding '\(keys)' skipped: keys and a value are required.")
                 continue
             }
