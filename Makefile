@@ -66,6 +66,8 @@ define assemble_bundle
 	chmod +x "$(1)/Contents/Resources/Plugins/rec/capture-plugin"
 	cp "$(3)/UtilsPlugin" "$(1)/Contents/Resources/Plugins/utils/utils-plugin"
 	chmod +x "$(1)/Contents/Resources/Plugins/utils/utils-plugin"
+	cp "$(3)/BrowserPlugin" "$(1)/Contents/Resources/Plugins/browser/browser-plugin"
+	chmod +x "$(1)/Contents/Resources/Plugins/browser/browser-plugin"
 	@# Nested executables are signed bottom-up themselves (no --deep), so a
 	@# Developer ID build notarizes and an ad-hoc one still has valid seals.
 	for plugin in \
@@ -77,7 +79,8 @@ define assemble_bundle
 		"neof/files-plugin" \
 		"shot/capture-plugin" \
 		"rec/capture-plugin" \
-		"utils/utils-plugin"; do \
+		"utils/utils-plugin" \
+		"browser/browser-plugin"; do \
 		codesign --force --sign "$(5)" $(if $(filter -,$(5)),,--options runtime --timestamp) "$(1)/Contents/Resources/Plugins/$$plugin" || exit 1; \
 	done
 endef

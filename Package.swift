@@ -17,6 +17,7 @@ let package = Package(
         .executable(name: "FilesPlugin", targets: ["FilesPlugin"]),
         .executable(name: "CapturePlugin", targets: ["CapturePlugin"]),
         .executable(name: "UtilsPlugin", targets: ["UtilsPlugin"]),
+        .executable(name: "BrowserPlugin", targets: ["BrowserPlugin"]),
     ],
     dependencies: [
         .package(url: "https://github.com/LebJe/TOMLKit.git", from: "0.5.0"),
@@ -111,6 +112,15 @@ let package = Package(
             dependencies: ["PaletteCore", "PalettePluginSDK", "UtilsPluginCore"]
         ),
         .target(
+            name: "BrowserPluginCore",
+            dependencies: ["PaletteCore", "PalettePluginSDK"],
+            linkerSettings: [.linkedLibrary("sqlite3")]
+        ),
+        .executableTarget(
+            name: "BrowserPlugin",
+            dependencies: ["PaletteCore", "PalettePluginSDK", "BrowserPluginCore"]
+        ),
+        .target(
             name: "PaletteProviders",
             dependencies: [
                 "PaletteCore", "PalettePlatform", "PalettePathEngine",
@@ -155,7 +165,7 @@ let package = Package(
                 "PaletteApp", "PaletteCore", "PalettePlatform", "PaletteProviders", "PaletteRuntime",
                 "PalettePluginSDK", "BitwardenPluginCore",
                 "SnippetsPluginCore", "ThemePluginCore", "GitHubPluginCore",
-                "FilesPluginCore", "CapturePluginCore", "UtilsPluginCore", "PalettePathEngine",
+                "FilesPluginCore", "CapturePluginCore", "UtilsPluginCore", "BrowserPluginCore", "PalettePathEngine",
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
             ]
         ),

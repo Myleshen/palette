@@ -383,7 +383,9 @@ all unless it calls host services. Multiple plugins claiming the same command
 trigger use the ordinary precedence (`[plugins.prefer]` by trigger, then higher
 `priority`, then the lexicographically smaller `id`) and produce a collision
 warning; the loser stays callable through its other triggers. Bundled
-implementation: `utils` (`uuid`, `hash`, `epoch`, `base64`, `jwt`, `url`).
+implementations: `utils` (`uuid`, `hash`, `epoch`, `base64`, `jwt`, `url`) and
+`browser` (`tabs`, `history`, `books`, `bmarks`; browser tabs via Automation,
+history/bookmarks read-only from Chromium profiles and Safari).
 
 ## 5. Manifest
 
@@ -459,8 +461,11 @@ dropping the plugin silently.
   `bw`, `bwu`, `bwt`, `bwn`, `bwo`), `github` (`codehost`: `gh`, `ghp`,
   `ghi`, `gha`, `ghn`, `ghr`, `ghb`), `neo`/`neof` (`files`: `edit`/`editf`),
   `snip` (`snippets`: `snip`), `theme` (`theme`: `theme`), `shot`/`rec`
-  (`capture`: `shot`/`rec`) and `utils` (`command`: `uuid`, `hash`, `epoch`,
-  `base64`, `jwt`, `url`). `shot` and `rec` share priority 47, so the id
+  (`capture`: `shot`/`rec`), `utils` (`command`: `uuid`, `hash`, `epoch`,
+  `base64`, `jwt`, `url`) and `browser` (`command`: `tabs`, `history`, `books`,
+  `bmarks`; open tabs via AppleScript Automation for running browsers, history
+  and bookmarks read-only from Chromium profiles and Safari, with Safari
+  needing Full Disk Access). `shot` and `rec` share priority 47, so the id
   tie-break selects `rec` for `/cap`; select `shot` via `[capabilities]` or
   `[plugins.prefer]`. `clipboard` and `appindex` stay kernel providers, as do
   `/shots` and `/ocr`. Command triggers are collision-checked with the same

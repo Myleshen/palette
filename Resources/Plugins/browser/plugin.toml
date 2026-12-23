@@ -1,0 +1,36 @@
+id = "browser"
+name = "Browser"
+version = "3.2.0"
+protocol = 1
+entry = ["./browser-plugin"]
+capabilities = ["command"]
+priority = 50
+group_order = 55
+
+[[triggers]]
+trigger = "tabs"
+capability = "command"
+label = "Open Tabs"
+short_name = "Tabs"
+icon = "macwindow"
+
+[[triggers]]
+trigger = "history"
+capability = "command"
+label = "Browser History"
+short_name = "History"
+icon = "clock"
+
+[[triggers]]
+trigger = "books"
+capability = "command"
+label = "Browser Bookmarks"
+short_name = "Books"
+icon = "bookmark"
+
+[[triggers]]
+trigger = "bmarks"
+capability = "command"
+label = "Browser Bookmarks"
+short_name = "Bmarks"
+icon = "bookmark"
