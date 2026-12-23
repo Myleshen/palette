@@ -92,7 +92,7 @@ enum AgentConsentPrompt {
         }
 
         let promptState = ConsentPromptCancellation()
-        let decision: AgentApprovalDecision = await withTaskCancellationHandler(operation: { () -> AgentApprovalDecision in
+        let outcome: AgentApprovalDecision = await withTaskCancellationHandler(operation: { () -> AgentApprovalDecision in
             if Task.isCancelled || promptState.isCancelled { return AgentApprovalDecision.deny }
             app.activate(ignoringOtherApps: true)
 
@@ -124,11 +124,11 @@ enum AgentConsentPrompt {
 
             let response = alert.runModal()
             let index = Int(response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue)
-            return decision(forButtonIndex: index, cancelled: promptState.isCancelled)
+            return AgentConsentPrompt.decision(forButtonIndex: index, cancelled: promptState.isCancelled)
         }, onCancel: {
             promptState.cancel()
         })
-        return promptState.isCancelled ? .deny : decision
+        return promptState.isCancelled ? .deny : outcome
     }
 }
 
