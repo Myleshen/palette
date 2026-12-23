@@ -28,6 +28,10 @@ final class AppAuditTests: XCTestCase {
         XCTAssertTrue(script.contains("rm -f -- \"$0\""))
         XCTAssertTrue(script.contains("/usr/bin/osascript -e"))
         XCTAssertFalse(script.contains("--zap"))
+        XCTAssertTrue(script.contains("if [ \"$status\" -eq 0 ]; then"))
+        XCTAssertTrue(script.contains("echo \"[palette-update] FAILED with exit status $status\""))
+        XCTAssertTrue(script.contains("\"Palette update failed. See /tmp/palette state/update.log.\""))
+        XCTAssertTrue(script.contains("exit \"$status\""))
     }
 
     func testUpdateScriptShellQuotesPathsWithQuotes() {

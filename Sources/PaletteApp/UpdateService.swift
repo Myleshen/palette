@@ -25,6 +25,17 @@ final class UpdateService: ObservableObject {
     @Published private(set) var status: Status = .idle
     @Published private(set) var available: Release?
     @Published private(set) var lastChecked: Date?
+    /// Version whose menu notice the user dismissed; stays until a newer
+    /// version is offered.
+    private(set) var dismissedVersion: String?
+
+    var isUpdateNoticeDismissed: Bool {
+        guard let available else { return false }
+        return !UpdatePolicy.shouldShowNotice(
+            version: available.version,
+            dismissedVersion: dismissedVersion
+        )
+    }
 
     /// The Homebrew command for the target release, or for the selected channel
     /// when nothing is available yet.
@@ -59,6 +70,7 @@ final class UpdateService: ObservableObject {
         static let latestURL = "updates.latestURL"
         static let failures = "updates.failures"
         static let retryAfter = "updates.retryAfter"
+        static let dismissedVersion = "updates.dismissedVersion"
     }
 
     private enum UpdateError: Error {
@@ -92,13 +104,14 @@ final class UpdateService: ObservableObject {
         }
     }
 
-    /// Restores the cached answer immediately, then checks only when the daily
-    /// window and the failure backoff both allow it.
+    /// Restores the cached answer immediately, then checks only when the
+    /// 12-hour window and the failure backoff both allow it.
     func start(automatic: Bool, configuredChannel: UpdateChannel? = nil) {
         automaticEnabled = automatic
         self.configuredChannel = configuredChannel
         lastChecked = defaults.object(forKey: Key.lastCheck) as? Date
         failures = defaults.integer(forKey: Key.failures)
+        dismissedVersion = defaults.string(forKey: Key.dismissedVersion)
         available = nil
         status = .idle
         if let version = defaults.string(forKey: Key.latestVersion),
@@ -133,6 +146,15 @@ final class UpdateService: ObservableObject {
         if enabled { checkAutomatically() }
     }
 
+    /// Hides the menu-bar update notice for the offered version. Settings
+    /// keeps the explicit Update/Switch button so the update is still reachable.
+    func dismissUpdateNotice() {
+        guard let available else { return }
+        dismissedVersion = available.version
+        defaults.set(available.version, forKey: Key.dismissedVersion)
+        onAvailabilityChange?()
+    }
+
     /// Switching channel invalidates any in-flight check and drops answers from
     /// the old channel. It only re-checks when automatic checks are on: a
     /// manual-only setup resets state and waits for the Check now button.
@@ -164,7 +186,7 @@ final class UpdateService: ObservableObject {
         run(automatic: true, now: now)
     }
 
-    /// The Settings button: ignores the daily window and the backoff, and
+    /// The Settings button: ignores the check window and the backoff, and
     /// reports a failure instead of hiding it.
     func checkNow() {
         guard !isChecking else { return }

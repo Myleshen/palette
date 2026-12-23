@@ -7,6 +7,7 @@ public enum StatusPanelCommand: Hashable, Sendable {
     case capture(CaptureMenuCommand)
     case openPalette
     case updatePalette
+    case dismissUpdate
     case releaseNotes
     case reloadConfig
     case setPosition(SearchPosition)
@@ -84,6 +85,8 @@ public struct StatusPanelSnapshot: Equatable, Sendable {
     public var updateIsChannelSwitch: Bool
     /// The channel the offered switch target lives on.
     public var updateTargetChannel: UpdateChannel?
+    /// True once the user dismissed the notice for `updateVersion`.
+    public var updateDismissed: Bool
 
     public init(
         isRecording: Bool = false,
@@ -98,7 +101,8 @@ public struct StatusPanelSnapshot: Equatable, Sendable {
         keepAwakeClamshellRequiresPower: Bool = false,
         updateVersion: String? = nil,
         updateIsChannelSwitch: Bool = false,
-        updateTargetChannel: UpdateChannel? = nil
+        updateTargetChannel: UpdateChannel? = nil,
+        updateDismissed: Bool = false
     ) {
         self.isRecording = isRecording
         self.recordingElapsed = recordingElapsed
@@ -113,6 +117,7 @@ public struct StatusPanelSnapshot: Equatable, Sendable {
         self.updateVersion = updateVersion
         self.updateIsChannelSwitch = updateIsChannelSwitch
         self.updateTargetChannel = updateTargetChannel
+        self.updateDismissed = updateDismissed
     }
 }
 
@@ -155,7 +160,7 @@ public enum StatusPanelMenu {
             StatusPanelRow(command: .openPalette, title: "Open Palette"),
             StatusPanelRow(command: .reloadConfig, title: "Reload Configuration", keyHint: "⌘R"),
         ]
-        if let version = snapshot.updateVersion {
+        if let version = snapshot.updateVersion, !snapshot.updateDismissed {
             let title: String
             if snapshot.updateIsChannelSwitch {
                 let channel = snapshot.updateTargetChannel?.title ?? "other channel"
@@ -170,6 +175,7 @@ public enum StatusPanelMenu {
                 )
             )
             palette.append(StatusPanelRow(command: .releaseNotes, title: "Release notes"))
+            palette.append(StatusPanelRow(command: .dismissUpdate, title: "Dismiss Update Notice"))
         }
         sections.append(StatusPanelSection(id: "palette", title: "Palette", rows: palette))
 

@@ -17,7 +17,7 @@ command.
 | File | What is covered |
 |---|---|
 | `CoreTests` | query parsing and completion, ranking, frecency math, calculator, scope globs, config defaults, theme composition, app lookup |
-| `UpdateTests`, `UpdateChannelTests` | semantic version ordering and build metadata, release parsing, stable/beta channel selection, offer and command rules, cache restore, channel switching and notifications |
+| `UpdateTests`, `UpdateChannelTests` | semantic version ordering and build metadata, release parsing, stable/beta channel selection, offer and command rules, cache restore, channel switching, notifications, the 12-hour check window and per-version update-notice dismissal |
 | `SettingsLogicTests`, `SettingsSearchCoverageTests` | plugin status and permission presentation, contextual Allow/Reset rules, Settings search coverage and reset behaviour |
 | `StorageTests` | SQLite migrations, frecency round-trip, metadata, clipboard dedupe/cap |
 | `ClipboardCaptureTests` | capture policy (concealed wins, ignored apps, default password-manager exclusions), `ignored_apps` config round-trip and invalid-type diagnostics, copy-only paste targets |
@@ -26,7 +26,8 @@ command.
 | `ManifestTests` | legacy command provider manifest parsing and validation diagnostics |
 | `PluginManifestTests` | `plugin.toml` manifest parsing and validation diagnostics: id/directory, protocol, capabilities, triggers, permissions, env, requires, settings |
 | `JSONRPCTests` | JSON-RPC 2.0 NDJSON codec: framing, ids, notifications, error codes, 1 MiB frame cap and split reads |
-| `PluginHostTests` | plugin discovery, lifecycle, permissions/consent, encrypted `plugins.db` secrets and key migration, host services, streaming, capability ops and the legacy `provider.toml` shim |
+| `PluginHostTests` | plugin discovery, lifecycle, permissions/consent, encrypted `plugins.db` secrets and key migration, host services, streaming, capability ops, the legacy `provider.toml` shim, handshake timeout, duplicate/out-of-order/stale search responses, malformed plugin output and crash-once recovery |
+| `PermissionPromptTests` | TCC window-level guard: pure restore policy, floating windows lowered while a prompt is expected, original levels restored on timer and after reactivation |
 | `PluginSDKTests`, `PluginSDKRowExtrasTests` | plugin SDK framing, handshake, correlated host requests, capability handlers, row/action extras |
 | `BitwardenPluginIntegrationTests`, `GitHubPluginIntegrationTests`, `GitHubBranchesTests` | bundled `bitwarden` and `github` plugins through the host: triggers, rows, setup/error rows, actions, capability ops and `/ghb` branches |
 | `FilesPluginIntegrationTests` | bundled `neo`/`neof` files plugin: manifest, triggers/generic selection, rows/actions, browse/freeform, missing tools, consent, cache, settings reload and `files.*` ops |
@@ -616,7 +617,15 @@ A `smoke` job then downloads the published assets back the way a user does,
 checks `shasum -a 256 -c SHA256SUMS`, verifies build provenance with
 `gh attestation verify`, unzips the app, checks
 `codesign --verify --deep --strict`, and confirms the app's
-`CFBundleShortVersionString` matches the tag. The same commands verify a
+`CFBundleShortVersionString` matches the tag. When the optional signing secrets
+are configured (`MACOS_CERTIFICATE_P12`, `MACOS_CERTIFICATE_PASSWORD`,
+`APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`), the release job
+signs with a Developer ID, notarizes with `xcrun notarytool submit --wait`,
+staples with `xcrun stapler staple`, and the smoke job additionally runs
+`spctl --assess --type execute` and `xcrun stapler validate`. Without them the
+ad-hoc fallback is unchanged; a partial secret set fails the release early.
+`Scripts/verify-signing.sh build/Palette.app` runs the same local checks on a
+bundle. The same commands verify a
 download (`gh attestation verify Palette-<version>.zip --repo Myleshen/palette`
 and `shasum -a 256 -c SHA256SUMS`), documented in README → Release integrity.
 
@@ -742,6 +751,56 @@ Run `make run`, then work through this list. Items marked ⚠ require permission
       `Palette is not running`. `$XDG_STATE_HOME/palette/palette.sock` is 0600
       in a 0700 directory. `palette mcp` answers `tools/list` with the four
       Palette tools.
+
+**Permissions and TCC prompt window level**
+- [ ] With Accessibility or Screen Recording not yet granted, open the launcher
+      panel (or trigger a capture/recording from it) so macOS shows the TCC
+      prompt. The system dialog must appear **above** the launcher panel, not
+      behind it. Grant or dismiss it, reactivate Palette, and confirm the panel
+      is floating above other apps again; if Palette never becomes active again
+      it restores after about 20 seconds. A new prompt triggered while one is
+      already in flight must keep the panel below the dialog.
+
+**Updates and upgrade flow**
+- [ ] With an update available, open the status panel: it shows
+      **Palette <version> available — Update…**, **Release notes**, and
+      **Dismiss Update Notice**. Dismissing removes those rows immediately and
+      keeps them hidden after quitting and relaunching for that version; a
+      newer version brings the notice back. Settings → General → **Updates**
+      still offers the explicit Update/Switch button and says the notice was
+      dismissed for this version.
+- [ ] Triggering Update/Switch (ideally against a beta cask or a local cask
+      test) starts the detached runner, Palette may quit while Homebrew runs,
+      and Palette reopens after success. `~/.local/state/palette/update.log`
+      contains `starting`, `command:`, and `completed` lines;
+      `~/.local/state/palette/update/run.zsh` is removed after the run. On a
+      failing command the log ends with `FAILED with exit status N` and a
+      “Palette update failed” notification names the log path.
+- [ ] Automatic checks wait 12 hours between attempts (or reuse the cached
+      release on launch); repeated failures back off 15 minutes, 30 minutes,
+      and so on up to 12 hours. **Check now** ignores both gates and reports
+      failures in Settings.
+- [ ] The update notice never appears over a TCC permission prompt while the
+      panel is lowered.
+
+**Release signing (manual, when secrets are configured)**
+- [ ] With all five signing secrets set, tag a **prerelease** first. The
+      release job logs the imported `Developer ID Application` identity,
+      `notarytool` succeeds, and the smoke job prints
+      “Verified Developer ID signature and notarization ticket”. On a downloaded
+      `Palette.app`, `codesign --verify --strict --verbose=2`,
+      `spctl --assess --type execute --verbose=2`, and
+      `xcrun stapler validate` pass, and `codesign -dv --verbose=4` shows
+      `Authority=Developer ID Application`, `TeamIdentifier`, and runtime flags.
+- [ ] With none of the five secrets set, the same tag logs
+      “Signing secrets absent: using the ad-hoc fallback” and the existing
+      ad-hoc smoke checks pass. With only some secrets set, the job fails
+      before building with `Incomplete signing secrets`.
+- [ ] After the first notarized release, manually update the cask
+      `postflight`/caveats (tap and `packaging/homebrew/`) to stop clearing
+      quarantine and describing the app as ad-hoc; verify a fresh
+      `brew install --cask` on a quarantined download launches without Open
+      Anyway.
 
 **Packaging**
 - [ ] `make install` replaces `~/Applications/Palette.app`.

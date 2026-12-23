@@ -424,6 +424,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pasteboard = PasteboardService()
         pasteboard.stateFile = paths.stateDir.appendingPathComponent("clipboard-clear.json")
         pasteboard.autoClearAfterMs = configuration.clipboard.autoClearSeconds * 1_000
+        pasteboard.onPermissionPrompt = { SystemPermissionPromptGuard.shared.begin() }
         pasteboard.resumePendingClear()
 
         Log.shared.info("Accessibility trusted=\(pasteboard.isAccessibilityTrusted)", source: "app")
@@ -531,6 +532,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         themeManager.searchPlaceholder = configuration.searchPlaceholder
         timerService.configure(sound: configuration.timer.sound, notifications: configuration.timer.notify)
         captureService.requestsPermission = !isScriptMode
+        captureService.onPermissionPrompt = { SystemPermissionPromptGuard.shared.begin() }
         captureService.config = configuration.capture
         // A timer that outlived a quit resumes here; one that expired while the
         // app was closed announces itself once and is cleared.
@@ -4497,7 +4499,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             keepAwakeClamshellRequiresPower: keepAwakeStatus.clamshellRequiresPower,
             updateVersion: updates.available?.version,
             updateIsChannelSwitch: updates.available?.isChannelSwitch ?? false,
-            updateTargetChannel: updates.available?.channel
+            updateTargetChannel: updates.available?.channel,
+            updateDismissed: updates.isUpdateNoticeDismissed
         )
     }
 
@@ -4511,6 +4514,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             togglePalette()
         case .updatePalette:
             updatePalette()
+        case .dismissUpdate:
+            updates.dismissUpdateNotice()
         case .releaseNotes:
             openReleaseNotes()
         case .reloadConfig:
@@ -4586,7 +4591,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let timer = Timer(timeInterval: 30 * 60, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.runDatabaseMaintenance()
-                // The daily gate and failure backoff live in UpdateService, so
+                // The 12-hour window and failure backoff live in UpdateService, so
                 // a long-running app still checks without a relaunch.
                 self?.updates.checkAutomatically()
             }

@@ -129,12 +129,15 @@ make run        # build and launch the bundle in build/
 make test       # run the test suite
 ```
 
-The app is ad-hoc signed. macOS may ask for Accessibility permission again
-after a rebuild; that is expected without a Developer ID certificate. Because
-there is no signing identity to anchor to, TCC grants are keyed only to the
-bundle identifier: any app built with the same identifier can inherit a grant
-you gave Palette, and the app runs without the hardened runtime or library
-validation. Only run builds you made or downloaded from the release page.
+The default local build (`make app`) is ad-hoc signed. macOS may ask for
+Accessibility permission again after a rebuild; that is expected without a
+Developer ID certificate. Because there is no signing identity to anchor to,
+TCC grants are keyed only to the bundle identifier: any app built with the same
+identifier can inherit a grant you gave Palette, and the app runs without the
+hardened runtime or library validation. Only run builds you made or downloaded
+from the release page. Release CI keeps that ad-hoc fallback unless the opt-in
+Developer ID secrets are configured (see **Optional Developer ID signing and
+notarization** under Publishing a release below).
 
 ### Homebrew
 
@@ -186,7 +189,7 @@ brew upgrade --cask palette        # stable
 brew upgrade --cask palette@beta   # beta
 ```
 
-Palette asks GitHub once a day whether a newer release exists on the selected
+Palette asks GitHub every 12 hours whether a newer release exists on the selected
 channel. The channel follows the installed build (prerelease builds use Beta,
 stable builds use Stable) until you pick one in Settings → General → **Updates**
 → **Release channel**, or set `[updates] channel = "stable"` / `"beta"`.
@@ -194,8 +197,12 @@ Stable checks the latest stable release and never offers prereleases; Beta
 checks the releases list for the highest version, including newer prereleases
 and a newer stable release.
 
-When there is one, the menu bar offers **Palette <version> available — Update…**,
-which runs `brew update && brew upgrade --cask palette` (or `palette@beta` on a
+When there is one, the menu bar offers **Palette <version> available — Update…**
+plus **Dismiss Update Notice**. Dismissing hides those menu rows for that
+version across relaunches (a newer version brings the notice back); Settings →
+General → **Updates** always keeps the explicit **Update** / **Switch** button.
+The menu action runs `brew update && brew upgrade --cask palette` (or
+`palette@beta` on a
 beta build) in the same detached background script. If the target is on the
 other channel, the menu and Settings offer **Switch to Beta** / **Switch to
 Stable** instead, running `brew uninstall --cask <installed> && brew install
@@ -228,12 +235,50 @@ branch can be tagged and released without merging. Prereleases record track
 `beta`, update only `palette@beta` and are never marked latest. See
 `CONTRIBUTING.md` and `packaging/homebrew/README.md`.
 
+### Optional Developer ID signing and notarization
+
+Ad-hoc signing stays the default when the secrets below are absent. To publish
+a Developer ID signed, hardened-runtime, notarized and stapled build, add all
+five of these repository (or `release` environment) secrets:
+
+| Secret | Value |
+| --- | --- |
+| `MACOS_CERTIFICATE_P12` | base64 of a `.p12` holding your **Developer ID Application** certificate and its private key (`base64 -i cert.p12`) |
+| `MACOS_CERTIFICATE_PASSWORD` | password for that `.p12` |
+| `APPLE_ID` | Apple ID of the developer account |
+| `APPLE_APP_SPECIFIC_PASSWORD` | app-specific password for `notarytool` |
+| `APPLE_TEAM_ID` | 10-character team ID |
+
+Setting some but not all five fails the release early with an
+`Incomplete signing secrets` error; setting none keeps the ad-hoc fallback.
+With all five, the workflow imports the certificate into a temporary keychain,
+finds the `Developer ID Application` identity, builds with
+`CODESIGN_IDENTITY=… make app` (hardened runtime, secure timestamp,
+`Resources/Palette.entitlements`, nested helper and plugin executables signed
+bottom-up without `--deep`), submits `Palette.app` to
+`xcrun notarytool submit … --wait`, runs `xcrun stapler staple` and
+`xcrun stapler validate`, checks `codesign --verify --strict` and
+`spctl --assess --type execute`, and deletes the keychain. The post-release
+smoke job runs `spctl` and `xcrun stapler validate` as well whenever the
+downloaded app carries a Developer ID authority.
+
+For a local signed build, export `CODESIGN_IDENTITY="Developer ID Application: …"`
+before `make app`, then run `Scripts/verify-signing.sh build/Palette.app`.
+Once the first notarized release ships, update the Homebrew cask `postflight`
+and caveats in the tap (and `packaging/homebrew/` here) so they stop clearing
+the quarantine flag and describing the app as ad-hoc; that manual follow-up is
+intentionally not automatic. `TAP_DEPLOY_KEY` is still required in both modes.
+See `openspec/decisions/0013-opt-in-developer-id-signing.md`.
+
 ### Release integrity
 
 Releases are published as a draft first, carry GitHub build provenance, and
 include a `SHA256SUMS` asset; a post-release job downloads them back and checks
 the checksum, verifies provenance with `gh attestation verify`, verifies the
-deep code signature and confirms the app version matches the tag. To verify a
+deep code signature and confirms the app version matches the tag. When the
+optional Developer ID secrets are configured, the app in that zip is also
+notarized and stapled and the job checks its notarization ticket with
+`spctl` and `xcrun stapler validate`. To verify a
 download yourself, grab the zip and `SHA256SUMS` from the release page, then
 run:
 
