@@ -1,5 +1,37 @@
 # Changelog
 
+## 3.2.0-beta.2 — 2026-12-23
+
+Includes every feature in 3.2.0-beta.1 below, plus the agent-consent and
+release-test fixes here.
+
+### Added
+
+- **Scripted agent consent for headless tests.** `PALETTE_SCRIPT=1` with
+  `PALETTE_AGENT_CONSENT=allowOnce|allowAlways|deny|denyAlways` answers agent
+  approval prompts without the modal alert; comma-separated sequences repeat the
+  last decision and the default remains deny. The NSAlert button mapping is now
+  a pure, tested function.
+
+### Fixed
+
+- **Agent approval timeout, disconnect and cancellation races.** Agent
+  write/run requests wait up to 120 seconds for a human decision instead of
+  hitting the 5-second socket timeout. Client timeouts and task cancellations
+  send a socket `cancel` request; disconnecting a client cancels its in-flight
+  requests and pending consent, and cancellation is checked before any mutation
+  or policy persistence. Audit entries record `cancelled` outcomes.
+- **MCP client identity in audit logs.** `palette mcp` forwards the MCP
+  client's `initialize.clientInfo` as the socket handshake identity, so audit
+  entries name the calling MCP client instead of `palette-cli`.
+- **Tests and CI.** Added focused coverage for consent-button mapping, scripted
+  consent persistence, cancellation without side effects, socket timeout/cancel
+  notifications, disconnect cancellation and MCP identity forwarding. Fixed the
+  environment-dependent clipboard plain-paste test that broke the first beta
+  release run.
+- **Version bump.** `CFBundleShortVersionString` is `3.2.0-beta.2` with
+  `CFBundleVersion` 108.
+
 ## 3.2.0-beta.1 — 2026-12-23
 
 ### Added

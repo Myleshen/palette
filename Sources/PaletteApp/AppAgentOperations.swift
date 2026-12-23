@@ -607,13 +607,28 @@ final class AppAgentOperations: @unchecked Sendable {
     ) async throws -> AuthorizedCall {
         let clientName = client?.name ?? PaletteSocketProtocol.defaultClientName
         let clientVersion = client?.version ?? PaletteSocketProtocol.defaultClientVersion
+        if Task.isCancelled {
+            let call = AuthorizedCall(
+                capability: capability,
+                method: method,
+                clientName: clientName,
+                clientVersion: clientVersion,
+                decision: "cancelled"
+            )
+            appendAudit(call, outcome: "cancelled", target: target, error: "Request cancelled")
+            throw JSONRPCError(code: .cancelled, message: "Request cancelled")
+        }
+        let approver = approve
         let authorization = await policyStore.authorize(
             capability: capability,
             clientName: clientName,
             clientVersion: clientVersion,
             method: method,
             summary: summary,
-            approve: approve
+            approve: { request in
+                if Task.isCancelled { return .deny }
+                return await approver(request)
+            }
         )
         let call = AuthorizedCall(
             capability: capability,
@@ -622,6 +637,17 @@ final class AppAgentOperations: @unchecked Sendable {
             clientVersion: clientVersion,
             decision: authorization.decision.rawValue
         )
+        if Task.isCancelled {
+            let cancelledCall = AuthorizedCall(
+                capability: capability,
+                method: method,
+                clientName: clientName,
+                clientVersion: clientVersion,
+                decision: "cancelled"
+            )
+            appendAudit(cancelledCall, outcome: "cancelled", target: target, error: "Request cancelled")
+            throw JSONRPCError(code: .cancelled, message: "Request cancelled")
+        }
         guard authorization.isAllowed else {
             let message = "Permission denied for \(capability.rawValue); approve in Palette or run `palette agent allow \(capability.rawValue)`"
             appendAudit(call, outcome: "denied", target: target, error: nil)
@@ -645,11 +671,21 @@ final class AppAgentOperations: @unchecked Sendable {
             target: target,
             summary: summary
         )
+        if Task.isCancelled {
+            appendAudit(call, outcome: "cancelled", target: target, error: "Request cancelled")
+            throw JSONRPCError(code: .cancelled, message: "Request cancelled")
+        }
         do {
+            try Task.checkCancellation()
             let result = try await body()
             appendAudit(call, outcome: "ok", target: target, error: nil)
             return result
         } catch {
+            let isCancellation = Task.isCancelled || error is CancellationError
+            if isCancellation {
+                appendAudit(call, outcome: "cancelled", target: target, error: "Request cancelled")
+                throw JSONRPCError(code: .cancelled, message: "Request cancelled")
+            }
             appendAudit(call, outcome: "error", target: target, error: Self.errorMessage(error))
             throw error
         }

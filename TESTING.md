@@ -492,6 +492,22 @@ mode):
 - `PALETTE_ZELLIJ_SESSIONS=<comma-separated names>` restricts zellij's runtime
   theme switch to those sessions (unset keeps switching all sessions).
 
+### Scripted agent consent
+
+In `PALETTE_SCRIPT` mode only, set
+`PALETTE_AGENT_CONSENT=allowOnce|allowAlways|deny|denyAlways` to answer agent
+approval prompts without the modal alert. A comma, pipe or whitespace separated
+sequence answers successive prompts in order and repeats the last decision;
+when unset or invalid, scripted mode denies. Leave the variable unset outside
+script mode — the real NSAlert prompt is used instead.
+
+Agent write/run requests wait up to 120 seconds for a human decision (other
+socket requests keep the 5-second client timeout). If the client times out,
+cancels or disconnects, the pending prompt is dismissed, no mutation or policy
+persistence runs, and the audit log records `cancelled`. `palette mcp` forwards
+the MCP client's `initialize.clientInfo` as the socket handshake identity so
+audit entries name the MCP client instead of `palette-cli`.
+
 ## Scale and performance budgets
 
 `ProviderScaleTests` (`Tests/PaletteTests/ProviderScaleTests.swift`) runs every

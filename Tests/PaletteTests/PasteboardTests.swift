@@ -123,6 +123,7 @@ final class PasteboardTests: XCTestCase {
 
         let service = PasteboardService()
         service.requestsAccessibility = false
+        service.accessibilityTrustedOverride = false
         let outcome = await service.pastePlain(text: "plain value", into: nil)
 
         XCTAssertEqual(outcome, .needsAccessibility)

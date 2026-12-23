@@ -228,6 +228,9 @@ public final class AgentPolicyStore: @unchecked Sendable {
         summary: String,
         approve: @Sendable (AgentConsentRequest) async -> AgentApprovalDecision
     ) async -> AgentAuthorization {
+        if Task.isCancelled {
+            return AgentAuthorization(capability: capability, decision: .denied, isAllowed: false)
+        }
         let snapshot = policySnapshot()
         if snapshot.denied.contains(capability) {
             return AgentAuthorization(capability: capability, decision: .deniedPersisted, isAllowed: false)
@@ -247,6 +250,11 @@ public final class AgentPolicyStore: @unchecked Sendable {
             summary: summary
         )
         let decision = await approve(request)
+        // A disconnected client must never persist a late "always" choice or
+        // proceed with a mutation after its request was cancelled.
+        if Task.isCancelled {
+            return AgentAuthorization(capability: capability, decision: .denied, isAllowed: false)
+        }
         switch decision {
         case .allowOnce:
             return AgentAuthorization(capability: capability, decision: .approvedOnce, isAllowed: true)

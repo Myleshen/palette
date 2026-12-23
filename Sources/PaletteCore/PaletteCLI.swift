@@ -122,7 +122,7 @@ private final class WatchControl: @unchecked Sendable {
 }
 
 public enum PaletteCLI {
-    public static let version = "3.2.0-beta.1"
+    public static let version = "3.2.0-beta.2"
 
     public static let usage = """
     Palette \(version)
@@ -1602,6 +1602,21 @@ public enum PaletteCLI {
             }
         }
 
+        if case .mcp = command {
+            let path = socketPath ?? resolvedPaths.socketFile
+            let client = PaletteSocketClient(path: path)
+            do {
+                try client.connect()
+            } catch let error as PaletteSocketClientError where error == .notRunning {
+                stderr(PaletteSocketProtocol.notRunningMessage)
+                return 2
+            } catch {
+                stderr(error.localizedDescription)
+                return 1
+            }
+            return runMCP(client: client, version: version, stderr: stderr)
+        }
+
         let resolvedPath = socketPath ?? resolvedPaths.socketFile
         let client = PaletteSocketClient(path: resolvedPath)
         do {
@@ -2025,22 +2040,44 @@ public enum PaletteCLI {
             )
 
         case .mcp:
-            let handler = MCPHandler(
-                invoker: { method, params in
-                    do {
-                        return try await client.request(method: method, params: params)
-                    } catch let error as PaletteSocketClientError {
-                        throw JSONRPCError(code: .internalError, message: error.localizedDescription)
-                    }
-                },
-                serverVersion: version
-            )
-            let server = MCPServer(handler: handler, log: { message in
-                stderr(message)
-            })
-            server.run()
+            // Handled before the shared socket setup so the socket handshake can
+            // use the MCP client's initialize clientInfo.
             return 0
         }
+    }
+
+    // MARK: MCP
+
+    private static func runMCP(
+        client: PaletteSocketClient,
+        version: String,
+        stderr: @escaping (String) -> Void
+    ) -> Int32 {
+        let identity = MCPClientIdentity(
+            default: PaletteClientInfo(name: "mcp", version: version)
+        )
+        let connection = MCPConnection(client: client)
+        let handler = MCPHandler(
+            invoker: { method, params in
+                do {
+                    return try await connection.request(
+                        method: method,
+                        params: params,
+                        client: identity.current
+                    )
+                } catch let error as PaletteSocketClientError {
+                    throw JSONRPCError(code: .internalError, message: error.localizedDescription)
+                }
+            },
+            serverVersion: version,
+            onClientInfo: { info in identity.update(info) }
+        )
+        let server = MCPServer(handler: handler, log: { message in
+            stderr(message)
+        })
+        server.run()
+        _ = runAsync { await connection.close() }
+        return 0
     }
 
     // MARK: Agent policy (local, no app required)
@@ -2751,5 +2788,71 @@ public enum PaletteCLI {
             }
             return hasErrors ? 1 : 0
         }
+    }
+}
+
+// MARK: - Lazy MCP socket connection
+
+final class MCPClientIdentity: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: PaletteClientInfo
+
+    init(default value: PaletteClientInfo) {
+        self.value = value
+    }
+
+    var current: PaletteClientInfo {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    func update(_ info: PaletteClientInfo) {
+        lock.lock()
+        value = info
+        lock.unlock()
+    }
+}
+
+actor MCPConnection {
+    private let client: PaletteSocketClient
+    private var handshake: Task<Void, Error>?
+    private var handshaked = false
+
+    init(client: PaletteSocketClient) {
+        self.client = client
+    }
+
+    func request(
+        method: String,
+        params: JSONValue,
+        client identity: PaletteClientInfo
+    ) async throws -> JSONValue {
+        try await ensureHandshake(identity: identity)
+        return try await client.request(method: method, params: params)
+    }
+
+    func close() {
+        handshake?.cancel()
+        handshake = nil
+        client.close()
+    }
+
+    private func ensureHandshake(identity: PaletteClientInfo) async throws {
+        if handshaked { return }
+        let client = self.client
+        let task: Task<Void, Error>
+        if let handshake {
+            task = handshake
+        } else {
+            let created = Task<Void, Error> {
+                _ = try await client.handshake(client: identity)
+            }
+            handshake = created
+            task = created
+        }
+        try await task.value
+        handshaked = true
+        handshake = nil
     }
 }

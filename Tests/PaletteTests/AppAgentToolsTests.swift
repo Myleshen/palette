@@ -1,7 +1,7 @@
 import XCTest
 import Foundation
 import Darwin
-import PaletteCore
+@testable import PaletteCore
 import PalettePlatform
 @testable import PaletteApp
 
@@ -776,4 +776,328 @@ final class AppAgentToolsTests: XCTestCase {
         let decision = await AgentConsentPrompt.authorizeAgent(request: request)
         XCTAssertEqual(decision.rawValue, AgentApprovalDecision.deny.rawValue)
     }
+    // MARK: Option A — consent mapping, scripted mode, cancellation, MCP identity
+
+    func testConsentButtonMappingCoversAllOutcomes() {
+        XCTAssertEqual(AgentConsentPrompt.decision(forButtonIndex: 0), .deny)
+        XCTAssertEqual(AgentConsentPrompt.decision(forButtonIndex: 1), .allowOnce)
+        XCTAssertEqual(AgentConsentPrompt.decision(forButtonIndex: 2), .allowAlways)
+        XCTAssertEqual(AgentConsentPrompt.decision(forButtonIndex: 3), .denyAlways)
+        XCTAssertEqual(AgentConsentPrompt.decision(forButtonIndex: 4), .deny)
+        XCTAssertEqual(AgentConsentPrompt.decision(forButtonIndex: -1), .deny)
+        XCTAssertEqual(AgentConsentPrompt.decision(forButtonIndex: 1, cancelled: true), .deny)
+        XCTAssertEqual(AgentConsentPrompt.decision(forButtonIndex: 2, cancelled: true), .deny)
+    }
+
+    func testConsentScriptParsingAndScriptedModeGuard() {
+        XCTAssertEqual(
+            AgentConsentPrompt.parseConsentScript("allowOnce, allow-always | DENY deny_always"),
+            [.allowOnce, .allowAlways, .deny, .denyAlways]
+        )
+        XCTAssertTrue(AgentConsentPrompt.parseConsentScript("allowOnce, nonsense").isEmpty)
+        XCTAssertTrue(AgentConsentPrompt.parseConsentScript("").isEmpty)
+        XCTAssertNil(AgentConsentPrompt.scriptedDecision(environment: [:]))
+        XCTAssertEqual(
+            AgentConsentPrompt.scriptedDecision(environment: ["PALETTE_SCRIPT": "1"]),
+            .deny
+        )
+        XCTAssertEqual(
+            AgentConsentPrompt.scriptedDecision(environment: [
+                "PALETTE_SCRIPT": "1",
+                "PALETTE_AGENT_CONSENT": "allowOnce,allowAlways",
+            ]),
+            .allowOnce
+        )
+        XCTAssertEqual(
+            AgentConsentPrompt.scriptedDecision(environment: [
+                "PALETTE_SCRIPT": "1",
+                "PALETTE_AGENT_CONSENT": "allowOnce,allowAlways",
+            ]),
+            .allowAlways
+        )
+    }
+
+    func testScriptedConsentAllowsAlwaysAndPersistsPolicyThroughOperations() async throws {
+        let key = "PALETTE_SCRIPT"
+        let consentKey = "PALETTE_AGENT_CONSENT"
+        let previousScript = ProcessInfo.processInfo.environment[key]
+        let previousConsent = ProcessInfo.processInfo.environment[consentKey]
+        setenv(key, "1", 1)
+        setenv(consentKey, "allowAlways", 1)
+        AgentConsentPrompt.resetScriptedConsentForTesting()
+        defer {
+            if let previousScript { setenv(key, previousScript, 1) } else { unsetenv(key) }
+            if let previousConsent { setenv(consentKey, previousConsent, 1) } else { unsetenv(consentKey) }
+            AgentConsentPrompt.resetScriptedConsentForTesting()
+        }
+
+        let env = try await makeEnv()
+        let ops = AppAgentOperations(
+            paths: env.paths,
+            store: env.store,
+            cronScheduler: env.scheduler,
+            policyStore: env.policy,
+            approve: { request in await AgentConsentPrompt.authorizeAgent(request: request) },
+            refreshHotKeys: {}
+        )
+        let saved = try await call(
+            ops,
+            "snippets.save",
+            .object([
+                "title": .string("Agent Scripted"),
+                "text": .string("hello from scripted consent"),
+            ])
+        )
+        XCTAssertNotNil(saved["snippet"]?["id"]?.stringValue)
+        let snippets = try SnippetStore(fileURL: env.paths.configDir.appendingPathComponent("snippets.toml")).load()
+        XCTAssertTrue(snippets.contains { $0.title == "Agent Scripted" })
+        let status = try XCTUnwrap(env.policy.status().first { $0.capability == .snippetsWrite })
+        XCTAssertEqual(status.status, "allowed")
+        let entries = try await auditEntries(ops)
+        XCTAssertTrue(entries.contains { entry in
+            entry["method"]?.stringValue == "snippets.save"
+                && entry["outcome"]?.stringValue == "ok"
+                && entry["decision"]?.stringValue == "approvedAlways"
+        })
+    }
+
+    func testScriptedConsentDenyAlwaysPersistsDenyAndBlocksLaterCalls() async throws {
+        let key = "PALETTE_SCRIPT"
+        let consentKey = "PALETTE_AGENT_CONSENT"
+        let previousScript = ProcessInfo.processInfo.environment[key]
+        let previousConsent = ProcessInfo.processInfo.environment[consentKey]
+        setenv(key, "1", 1)
+        setenv(consentKey, "denyAlways", 1)
+        AgentConsentPrompt.resetScriptedConsentForTesting()
+        defer {
+            if let previousScript { setenv(key, previousScript, 1) } else { unsetenv(key) }
+            if let previousConsent { setenv(consentKey, previousConsent, 1) } else { unsetenv(consentKey) }
+            AgentConsentPrompt.resetScriptedConsentForTesting()
+        }
+
+        let env = try await makeEnv()
+        let ops = AppAgentOperations(
+            paths: env.paths,
+            store: env.store,
+            cronScheduler: env.scheduler,
+            policyStore: env.policy,
+            approve: { request in await AgentConsentPrompt.authorizeAgent(request: request) },
+            refreshHotKeys: {}
+        )
+        let deniedParams: JSONValue = .object([
+            "title": .string("Denied"),
+            "text": .string("nope"),
+        ])
+        await assertRPCError(
+            try await call(ops, "snippets.save", deniedParams),
+            code: JSONRPCErrorCode.permissionDenied.rawValue
+        )
+        let status = try XCTUnwrap(env.policy.status().first { $0.capability == .snippetsWrite })
+        XCTAssertEqual(status.status, "denied")
+        let snippets = try SnippetStore(fileURL: env.paths.configDir.appendingPathComponent("snippets.toml")).load()
+        XCTAssertFalse(snippets.contains { $0.title == "Denied" })
+        let secondParams: JSONValue = .object([
+            "title": .string("Second"),
+            "text": .string("also no"),
+        ])
+        await assertRPCError(
+            try await call(ops, "snippets.save", secondParams),
+            code: JSONRPCErrorCode.permissionDenied.rawValue
+        )
+        let entries = try await auditEntries(ops)
+        XCTAssertTrue(entries.contains {
+            $0["decision"]?.stringValue == "deniedPersisted" && $0["outcome"]?.stringValue == "denied"
+        })
+        XCTAssertEqual(entries.filter { $0["method"]?.stringValue == "snippets.save" }.count, 2)
+    }
+
+    func testCancellationDuringConsentDoesNotPersistOrMutate() async throws {
+        let env = try await makeEnv()
+        let entered = TestBox(false)
+        let ops = AppAgentOperations(
+            paths: env.paths,
+            store: env.store,
+            cronScheduler: env.scheduler,
+            policyStore: env.policy,
+            approve: { _ in
+                entered.withLock { $0 = true }
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 5_000_000)
+                }
+                return .allowAlways
+            },
+            refreshHotKeys: {}
+        )
+        let cancelledParams: JSONValue = .object([
+            "title": .string("Cancelled"),
+            "text": .string("must not save"),
+        ])
+        let task = Task {
+            try await self.call(ops, "snippets.save", cancelledParams)
+        }
+        let started = await waitForTest { entered.current }
+        XCTAssertTrue(started)
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("expected cancellation")
+        } catch let error as JSONRPCError {
+            XCTAssertEqual(error.code, JSONRPCErrorCode.cancelled.rawValue)
+        }
+        let snippets = try SnippetStore(fileURL: env.paths.configDir.appendingPathComponent("snippets.toml")).load()
+        XCTAssertFalse(snippets.contains { $0.title == "Cancelled" })
+        let status = try XCTUnwrap(env.policy.status().first { $0.capability == .snippetsWrite })
+        XCTAssertEqual(status.status, "ask")
+        let entries = try await auditEntries(ops)
+        XCTAssertTrue(entries.contains {
+            $0["method"]?.stringValue == "snippets.save" && $0["outcome"]?.stringValue == "cancelled"
+        })
+        XCTAssertFalse(entries.contains { $0["outcome"]?.stringValue == "ok" })
+    }
+
+    func testCancelledPolicyAuthorizationDoesNotPersistAllow() async throws {
+        let env = try await makeEnv()
+        let entered = TestBox(false)
+        let task = Task {
+            await env.policy.authorize(
+                capability: .snippetsWrite,
+                clientName: "c",
+                clientVersion: "1",
+                method: "snippets.save",
+                summary: "Save snippet"
+            ) { _ in
+                entered.withLock { $0 = true }
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 5_000_000)
+                }
+                return .allowAlways
+            }
+        }
+        let started = await waitForTest { entered.current }
+        XCTAssertTrue(started)
+        task.cancel()
+        let authorization = await task.value
+        XCTAssertFalse(authorization.isAllowed)
+        let status = try XCTUnwrap(env.policy.status().first { $0.capability == .snippetsWrite })
+        XCTAssertEqual(status.status, "ask")
+    }
+
+    func testHeadlessMCPScriptedConsentForwardsOpenCodeIdentityAndAudits() async throws {
+        let key = "PALETTE_SCRIPT"
+        let consentKey = "PALETTE_AGENT_CONSENT"
+        let previousScript = ProcessInfo.processInfo.environment[key]
+        let previousConsent = ProcessInfo.processInfo.environment[consentKey]
+        setenv(key, "1", 1)
+        setenv(consentKey, "allowAlways", 1)
+        AgentConsentPrompt.resetScriptedConsentForTesting()
+        defer {
+            if let previousScript { setenv(key, previousScript, 1) } else { unsetenv(key) }
+            if let previousConsent { setenv(consentKey, previousConsent, 1) } else { unsetenv(consentKey) }
+            AgentConsentPrompt.resetScriptedConsentForTesting()
+        }
+
+        let env = try await makeEnv()
+        let ops = AppAgentOperations(
+            paths: env.paths,
+            store: env.store,
+            cronScheduler: env.scheduler,
+            policyStore: env.policy,
+            approve: { request in await AgentConsentPrompt.authorizeAgent(request: request) },
+            refreshHotKeys: {}
+        )
+        let socket = URL(fileURLWithPath: "/tmp/palette-mcp-\(UUID().uuidString.prefix(8)).sock")
+        addTeardownBlock { try? FileManager.default.removeItem(at: socket) }
+        let backend = AppPaletteSocketBackend(
+            dependencies: AppPaletteSocketDependencies(
+                hostVersion: "3.2.0-test",
+                agentMethodHandler: { method, params, client in
+                    try await ops.handle(method: method, params: params, client: client)
+                }
+            )
+        )
+        let server = PaletteSocketServer(path: socket, backend: backend)
+        try server.start()
+        addTeardownBlock { server.stop() }
+
+        let client = PaletteSocketClient(path: socket, timeout: 5)
+        try client.connect()
+        addTeardownBlock { client.close() }
+        let connection = MCPConnection(client: client)
+        let identity = MCPClientIdentity(default: PaletteClientInfo(name: "mcp", version: "test"))
+        let handler = MCPHandler(
+            invoker: { method, params in
+                do {
+                    return try await connection.request(method: method, params: params, client: identity.current)
+                } catch let error as PaletteSocketClientError {
+                    throw JSONRPCError(code: .internalError, message: error.localizedDescription)
+                }
+            },
+            serverVersion: "3.2.0-test",
+            onClientInfo: { info in identity.update(info) }
+        )
+
+        let initialize = try JSONRPCCodec.encode(JSONRPCRequest(
+            id: "init",
+            method: "initialize",
+            params: .object([
+                "protocolVersion": .string("2025-06-18"),
+                "capabilities": .object([:]),
+                "clientInfo": .object([
+                    "name": .string("OpenCode"),
+                    "version": .string("1.2.3"),
+                ]),
+            ])
+        ))
+        _ = try await decodeMCPResponse(await handler.handle(frame: initialize))
+
+        let toolArguments: JSONValue = .object([
+            "op": .string("save"),
+            "title": .string("From OpenCode"),
+            "text": .string("scripted headless consent"),
+        ])
+        let callParams: JSONValue = .object([
+            "name": .string("palette_snippets"),
+            "arguments": toolArguments,
+        ])
+        let callFrame = try JSONRPCCodec.encode(JSONRPCRequest(
+            id: "m1",
+            method: "tools/call",
+            params: callParams
+        ))
+        let frameResponse = await handler.handle(frame: callFrame)
+        let response = try await decodeMCPResponse(frameResponse)
+        XCTAssertNil(response.error)
+        await connection.close()
+
+        let snippets = try SnippetStore(fileURL: env.paths.configDir.appendingPathComponent("snippets.toml")).load()
+        XCTAssertTrue(snippets.contains { $0.title == "From OpenCode" })
+        let status = try XCTUnwrap(env.policy.status().first { $0.capability == .snippetsWrite })
+        XCTAssertEqual(status.status, "allowed")
+        let entries = try await auditEntries(ops)
+        let match = try XCTUnwrap(entries.first { $0["method"]?.stringValue == "snippets.save" })
+        XCTAssertEqual(match["clientName"]?.stringValue, "OpenCode")
+        XCTAssertEqual(match["clientVersion"]?.stringValue, "1.2.3")
+        XCTAssertEqual(match["decision"]?.stringValue, "approvedAlways")
+        XCTAssertEqual(match["outcome"]?.stringValue, "ok")
+    }
+
+    private func waitForTest(timeout: TimeInterval = 2, _ condition: @escaping () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return condition()
+    }
+
+    private func decodeMCPResponse(_ data: Data?) throws -> JSONRPCResponse {
+        let data = try XCTUnwrap(data)
+        let trimmed = data.last == 0x0A ? data.dropLast() : data
+        let decoded = try JSONRPCCodec.decode(Data(trimmed))
+        guard case .message(.response(let response)) = decoded else {
+            throw NSError(domain: "AppAgentToolsTests", code: 1)
+        }
+        return response
+    }
+
 }
