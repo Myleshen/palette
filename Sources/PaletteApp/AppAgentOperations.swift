@@ -220,7 +220,8 @@ final class AppAgentOperations: @unchecked Sendable {
                             title: title,
                             text: text,
                             keywords: keywords ?? current.keywords,
-                            language: languageProvided ? language : current.language
+                            language: languageProvided ? language : current.language,
+                            trigger: current.trigger
                         )
                     }
                     return .object(["snippet": try self.encode(record)])

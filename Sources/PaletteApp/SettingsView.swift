@@ -1442,6 +1442,7 @@ struct SettingsView: View {
             .init(title: "Terminal", tab: .general, anchor: "row-Terminal", keywords: "terminal binary zellij project command embedded"),
             .init(title: "Terminal app", tab: .general, anchor: "row-Terminal app", keywords: "terminal kitty ghostty ssh docker github external app"),
             .init(title: "Clipboard history", tab: .general, anchor: "row-Record clipboard history", keywords: "clipboard history entries text images files poll clear retention secrets"),
+            .init(title: "Snippets", tab: .general, anchor: "general-snippets", keywords: "snippet snippets trigger expand text expander auto expansion keyword"),
             .init(title: "Ignored clipboard apps", tab: .general, anchor: "row-Never record from", keywords: "clipboard ignore apps password manager 1password secrets bundle id"),
             .init(title: "Commands", tab: .general, anchor: "general-commands", keywords: "command prefix provider slash"),
             .init(title: "Command prefix", tab: .general, anchor: "row-Command prefix", keywords: "prefix provider command slash"),
@@ -2059,6 +2060,12 @@ struct SettingsView: View {
             .onReceive(NSWorkspace.shared.notificationCenter.publisher(
                 for: NSWorkspace.didTerminateApplicationNotification
             ).receive(on: RunLoop.main)) { _ in refreshRunningAppChoices() }
+
+            card("Snippets", anchor: "general-snippets") {
+                toggleRow("Expand snippet triggers in any app", isOn: $config.snippets.autoExpand)
+            } footer: {
+                Text("Type a snippet's trigger (set with trigger = \";sig\" in snippets.toml) followed by a space, tab or newline in any app to replace it with the expanded text. Off by default; needs Accessibility and Input Monitoring permission. Palette never expands in password fields or its own window.")
+            }
 
             card("Commands", anchor: "general-commands") {
                 fieldRow("Command prefix", error: providerPrefixIssue) {
@@ -5713,6 +5720,7 @@ struct SettingsView: View {
             config.timer = TimerConfig()
             config.updates = UpdateConfig()
             config.clipboard = ClipboardConfig()
+            config.snippets = SnippetsConfig()
             config.providerPrefix = defaults.providerPrefix
             appsMessage = nil
         case .launcher:
