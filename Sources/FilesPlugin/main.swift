@@ -87,6 +87,32 @@ private final class FilesCoreBox: @unchecked Sendable {
     }
 }
 
+private struct SDKFilesHost: FilesActionHost {
+    let context: PluginContext
+
+    func prompt(title: String, placeholder: String?) async -> String? {
+        try? await context.prompt(kind: "text", title: title, placeholder: placeholder)
+    }
+
+    func confirm(
+        title: String,
+        message: String?,
+        confirmTitle: String?,
+        destructive: Bool
+    ) async -> Bool {
+        (try? await context.confirm(
+            title: title,
+            message: message,
+            confirmTitle: confirmTitle,
+            destructive: destructive
+        )) ?? false
+    }
+
+    func notify(_ message: String, level: String) async {
+        try? await context.notify(message, level: level)
+    }
+}
+
 private func requireFilesRead(_ context: PluginContext) throws {
     guard context.hostInfo.isGranted("files.read") else {
         throw JSONRPCError(code: .permissionDenied, message: "Permission 'files.read' was denied")
@@ -134,7 +160,8 @@ struct FilesPluginMain {
                 let rows = try await core.search(
                     query: request.query,
                     isBound: request.bound,
-                    limit: request.limit
+                    limit: request.limit,
+                    selectedIDs: request.selectedIDs
                 )
                 guard !rows.isEmpty else { return .rows([]) }
                 // The wire frame cap is 1 MiB; a 2000-row files snapshot is
@@ -152,12 +179,12 @@ struct FilesPluginMain {
                 return .acknowledged
             },
             onInvoke: { request, context in
-                _ = context
                 let core = try box.require()
                 return try await core.invoke(
                     actionID: request.action.id,
                     actionValue: request.action.value,
-                    itemID: request.item.id
+                    itemID: request.item.id,
+                    host: SDKFilesHost(context: context)
                 )
             },
             capabilityHandlers: [

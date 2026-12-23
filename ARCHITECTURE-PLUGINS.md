@@ -171,7 +171,7 @@ action and the kernel runs it as a user action. `theme` reads are free.
 | Method | Kind | Params | Result |
 |---|---|---|---|
 | `initialize` | request | `protocol`, `host{version}`, `granted[]`, `capabilities[]`, `triggers[]`, `settings` | `{protocol, ok}` |
-| `search` | request | `id`, `query`, `hints{trigger,capability,prefix,bound}`, `limit`, `fields?` | `{items[]?, partial?}` |
+| `search` | request | `id`, `query`, `hints{trigger,capability,prefix,bound}`, `limit`, `fields?`, `selectedIDs[]?` | `{items[]?, partial?}` |
 | `invoke` | request | `id`, `action{id,kind,value}`, `item{id,title,subtitle,payload?}` | `{ok, message?}` |
 | `cancel` | notification | `id` | — |
 | `reload` | request | `reason` (`settings`/`config`/`manual`), `settings?` | `{ok}` |

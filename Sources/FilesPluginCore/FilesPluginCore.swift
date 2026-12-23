@@ -57,6 +57,20 @@ public struct FilesResolvedSettings: Sendable {
     public var cacheDirectory: URL
 }
 
+/// Host services file actions need. The executable adapts this to
+/// `PluginContext`; tests use a recording double.
+public protocol FilesActionHost: Sendable {
+    func prompt(title: String, placeholder: String?) async -> String?
+    func confirm(title: String, message: String?, confirmTitle: String?, destructive: Bool) async -> Bool
+    func notify(_ message: String, level: String) async
+}
+
+public extension FilesActionHost {
+    func notify(_ message: String) async {
+        await notify(message, level: "info")
+    }
+}
+
 /// Maps the generic `initialize`/`reload` settings dictionary onto the files
 /// plugin configuration and the configured scope.
 public enum FilesPluginSettings {
@@ -322,7 +336,10 @@ private final class PathUsageState: @unchecked Sendable {
 /// background (with FSEvents invalidation and a SQLite disk snapshot).
 public final class FilesPluginCore: @unchecked Sendable {
     /// Custom action ids `invoke` handles; `term-here` is handled by the host.
-    public static let handledCustomActions: Set<String> = []
+    public static let handledCustomActions: Set<String> = [
+        "trash", "rename", "duplicate", "move-to", "copy-to",
+        "trash-selected", "move-selected", "copy-selected",
+    ]
     public static let hostHandledCustomActions: Set<String> = ["term-here"]
 
     private struct State {
@@ -475,7 +492,12 @@ public final class FilesPluginCore: @unchecked Sendable {
 
     // MARK: - Search
 
-    public func search(query: String, isBound: Bool, limit: Int) async throws -> [PluginRow] {
+    public func search(
+        query: String,
+        isBound: Bool,
+        limit: Int,
+        selectedIDs: Set<String> = []
+    ) async throws -> [PluginRow] {
         let snapshot = currentState()
         let indexingAllowed = canIndex(snapshot)
         if indexingAllowed,
@@ -484,23 +506,75 @@ public final class FilesPluginCore: @unchecked Sendable {
                limit: limit,
                state: snapshot
            ) {
-            return browsed
+            return withSelectionRow(browsed, selectedIDs: selectedIDs, configuration: snapshot.configuration)
         }
 
         if indexingAllowed, let indexed = await snapshotServingRefresh(snapshot) {
-            return try await rankedItems(
+            let rows = try await rankedItems(
                 snapshot: indexed,
                 query: query,
                 limit: limit,
                 state: snapshot
             )
+            return withSelectionRow(rows, selectedIDs: selectedIDs, configuration: snapshot.configuration)
         }
 
-        guard isBound else { return freeformItems(for: query, state: snapshot) }
+        guard isBound else {
+            return withSelectionRow(
+                freeformItems(for: query, state: snapshot),
+                selectedIDs: selectedIDs,
+                configuration: snapshot.configuration
+            )
+        }
         let fallback = indexingAllowed
             ? indexingRow(configuration: snapshot.configuration)
             : homeConsentRow(configuration: snapshot.configuration)
-        return freeformItems(for: query, state: snapshot) + [fallback]
+        return withSelectionRow(
+            freeformItems(for: query, state: snapshot) + [fallback],
+            selectedIDs: selectedIDs,
+            configuration: snapshot.configuration
+        )
+    }
+
+    /// Multi-select uses the host's `selectedIDs` (toggled with Space on the
+    /// rows marked selectable). While at least one visible file row is
+    /// selected, prepend one action row with the batch operations.
+    private func withSelectionRow(
+        _ rows: [PluginRow],
+        selectedIDs: Set<String>,
+        configuration: FilesPluginConfiguration
+    ) -> [PluginRow] {
+        guard !selectedIDs.isEmpty else { return rows }
+        let selected = rows
+            .filter { $0.path != nil && $0.selectable == true && selectedIDs.contains($0.id) }
+            .map(\.id)
+        guard !selected.isEmpty else { return rows }
+        return [selectionRow(paths: selected, configuration: configuration)] + rows
+    }
+
+    private func selectionRow(paths: [String], configuration: FilesPluginConfiguration) -> PluginRow {
+        let count = paths.count
+        let noun = count == 1 ? "item" : "items"
+        let values: JSONValue = .array(paths.map { .string($0) })
+        return PluginRow(
+            id: "\(configuration.id):selection",
+            title: "\(count) \(noun) selected",
+            subtitle: "Copy Paths, Move to Trash, Move to…, Copy to… in ⌘K",
+            icon: .symbol("checkmark.circle"),
+            badge: "\(count) SELECTED",
+            score: 20_000,
+            actions: [
+                PluginAction(
+                    id: "copy-selected-paths",
+                    title: count == 1 ? "Copy Path" : "Copy \(count) Paths",
+                    kind: "copy_text",
+                    value: .string(paths.joined(separator: "\n"))
+                ),
+                PluginAction(id: "move-selected", title: "Move \(count) to…", kind: "custom", value: values),
+                PluginAction(id: "copy-selected", title: "Copy \(count) to…", kind: "custom", value: values),
+                PluginAction(id: "trash-selected", title: "Move \(count) to Trash…", kind: "custom", value: values),
+            ]
+        )
     }
 
     /// The last snapshot, never waiting on a walk. A stale one is served as-is
@@ -698,16 +772,257 @@ public final class FilesPluginCore: @unchecked Sendable {
     // MARK: - Invoke
 
     /// Every successful activation of a files row is a selection signal for
-    /// frecency ranking. The host performs the actual open/reveal/copy.
+    /// frecency ranking. The host performs the actual open/reveal/copy; file
+    /// operations come back here as custom actions.
     public func invoke(
         actionID: String,
         actionValue: JSONValue?,
-        itemID: String = ""
+        itemID: String = "",
+        host: (any FilesActionHost)? = nil
     ) async throws -> PluginInvokeResult {
-        _ = actionID
-        _ = actionValue
+        if Self.handledCustomActions.contains(actionID) {
+            return await performFileAction(
+                actionID: actionID,
+                actionValue: actionValue,
+                itemID: itemID,
+                host: host
+            )
+        }
         recordSelection(path: itemID)
         return PluginInvokeResult()
+    }
+
+    // MARK: - File operations
+
+    private func performFileAction(
+        actionID: String,
+        actionValue: JSONValue?,
+        itemID: String,
+        host: (any FilesActionHost)?
+    ) async -> PluginInvokeResult {
+        guard let host else {
+            return PluginInvokeResult(ok: false, message: "File actions need a host")
+        }
+        let paths = FileOperations.paths(from: actionValue)
+        switch actionID {
+        case "trash":
+            return await trash(path: paths.first, host: host)
+        case "trash-selected":
+            return await trashSelected(paths: paths, host: host)
+        case "rename":
+            guard paths.count == 1 else {
+                return await reportFailure("Action needs one path", host: host)
+            }
+            return await rename(path: paths[0], host: host)
+        case "duplicate":
+            guard paths.count == 1 else {
+                return await reportFailure("Action needs one path", host: host)
+            }
+            return await duplicate(path: paths[0], host: host)
+        case "move-to":
+            guard paths.count == 1 else {
+                return await reportFailure("Action needs one path", host: host)
+            }
+            return await transfer(path: paths[0], move: true, host: host)
+        case "copy-to":
+            guard paths.count == 1 else {
+                return await reportFailure("Action needs one path", host: host)
+            }
+            return await transfer(path: paths[0], move: false, host: host)
+        case "move-selected":
+            return await transferSelected(paths: paths, move: true, host: host)
+        case "copy-selected":
+            return await transferSelected(paths: paths, move: false, host: host)
+        default:
+            return PluginInvokeResult()
+        }
+    }
+
+    private func reportFailure(_ message: String, host: any FilesActionHost) async -> PluginInvokeResult {
+        await host.notify(message, level: "error")
+        return PluginInvokeResult(ok: false, message: message)
+    }
+
+    private func errorMessage(_ error: Error) -> String {
+        (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+    }
+
+    private func trash(path: String?, host: any FilesActionHost) async -> PluginInvokeResult {
+        guard let path else { return await reportFailure("Action is missing a path", host: host) }
+        let source: URL
+        do {
+            source = try FileOperations.validateSource(path)
+        } catch {
+            return await reportFailure(errorMessage(error), host: host)
+        }
+        let confirmed = await host.confirm(
+            title: "Move “\(source.lastPathComponent)” to the Trash?",
+            message: "You can restore it from the Trash.",
+            confirmTitle: "Move to Trash",
+            destructive: true
+        )
+        guard confirmed else { return PluginInvokeResult() }
+        do {
+            _ = try FileOperations.trash(source.path)
+        } catch {
+            return await reportFailure(errorMessage(error), host: host)
+        }
+        invalidateAfterMutation()
+        await host.notify("Moved “\(source.lastPathComponent)” to the Trash")
+        return PluginInvokeResult()
+    }
+
+    private func trashSelected(paths: [String], host: any FilesActionHost) async -> PluginInvokeResult {
+        guard !paths.isEmpty else {
+            return await reportFailure("No items are selected", host: host)
+        }
+        let sources: [URL]
+        do {
+            sources = try paths.map { try FileOperations.validateSource($0) }
+        } catch {
+            return await reportFailure(errorMessage(error), host: host)
+        }
+        let count = sources.count
+        let confirmed = await host.confirm(
+            title: "Move \(count) \(count == 1 ? "item" : "items") to the Trash?",
+            message: "You can restore them from the Trash.",
+            confirmTitle: "Move to Trash",
+            destructive: true
+        )
+        guard confirmed else { return PluginInvokeResult() }
+        var moved = 0
+        do {
+            for source in sources {
+                _ = try FileOperations.trash(source.path)
+                moved += 1
+            }
+        } catch {
+            if moved > 0 { invalidateAfterMutation() }
+            let prefix = moved > 0 ? "Moved \(moved) of \(count); " : ""
+            return await reportFailure("\(prefix)\(errorMessage(error))", host: host)
+        }
+        invalidateAfterMutation()
+        await host.notify("Moved \(count) \(count == 1 ? "item" : "items") to the Trash")
+        return PluginInvokeResult()
+    }
+
+    private func rename(path: String, host: any FilesActionHost) async -> PluginInvokeResult {
+        let source: URL
+        do {
+            source = try FileOperations.validateSource(path)
+        } catch {
+            return await reportFailure(errorMessage(error), host: host)
+        }
+        guard let entered = await host.prompt(
+            title: "Rename “\(source.lastPathComponent)”",
+            placeholder: source.lastPathComponent
+        ) else { return PluginInvokeResult() }
+        do {
+            let destination = try FileOperations.rename(source.path, to: entered)
+            if destination.path == source.path {
+                await host.notify("Name unchanged")
+                return PluginInvokeResult()
+            }
+            invalidateAfterMutation()
+            await host.notify("Renamed “\(source.lastPathComponent)” to “\(destination.lastPathComponent)”")
+            return PluginInvokeResult()
+        } catch {
+            return await reportFailure(errorMessage(error), host: host)
+        }
+    }
+
+    private func duplicate(path: String, host: any FilesActionHost) async -> PluginInvokeResult {
+        let source: URL
+        do {
+            source = try FileOperations.validateSource(path)
+        } catch {
+            return await reportFailure(errorMessage(error), host: host)
+        }
+        do {
+            let destination = try FileOperations.duplicate(source.path)
+            invalidateAfterMutation()
+            await host.notify("Duplicated as “\(destination.lastPathComponent)”")
+            return PluginInvokeResult()
+        } catch {
+            return await reportFailure(errorMessage(error), host: host)
+        }
+    }
+
+    private func transfer(path: String, move: Bool, host: any FilesActionHost) async -> PluginInvokeResult {
+        let source: URL
+        do {
+            source = try FileOperations.validateSource(path)
+        } catch {
+            return await reportFailure(errorMessage(error), host: host)
+        }
+        let verb = move ? "Move" : "Copy"
+        guard let entered = await host.prompt(
+            title: "\(verb) “\(source.lastPathComponent)” to folder",
+            placeholder: "~/Desktop"
+        ) else { return PluginInvokeResult() }
+        do {
+            let destination = move
+                ? try FileOperations.move(source.path, toDirectory: entered, home: configurationHome())
+                : try FileOperations.copy(source.path, toDirectory: entered, home: configurationHome())
+            invalidateAfterMutation()
+            await host.notify("\(move ? "Moved" : "Copied") “\(source.lastPathComponent)” to “\(destination.lastPathComponent)”")
+            return PluginInvokeResult()
+        } catch {
+            return await reportFailure(errorMessage(error), host: host)
+        }
+    }
+
+    private func transferSelected(paths: [String], move: Bool, host: any FilesActionHost) async -> PluginInvokeResult {
+        guard !paths.isEmpty else {
+            return await reportFailure("No items are selected", host: host)
+        }
+        let sources: [URL]
+        do {
+            sources = try paths.map { try FileOperations.validateSource($0) }
+        } catch {
+            return await reportFailure(errorMessage(error), host: host)
+        }
+        let verb = move ? "Move" : "Copy"
+        let count = sources.count
+        guard let entered = await host.prompt(
+            title: "\(verb) \(count) \(count == 1 ? "item" : "items") to folder",
+            placeholder: "~/Desktop"
+        ) else { return PluginInvokeResult() }
+        do {
+            _ = try FileOperations.validateDestinationDirectory(entered, home: configurationHome())
+        } catch {
+            return await reportFailure(errorMessage(error), host: host)
+        }
+        var destinations: [URL] = []
+        do {
+            for source in sources {
+                let destination = move
+                    ? try FileOperations.move(source.path, toDirectory: entered, home: configurationHome())
+                    : try FileOperations.copy(source.path, toDirectory: entered, home: configurationHome())
+                destinations.append(destination)
+            }
+        } catch {
+            if !destinations.isEmpty { invalidateAfterMutation() }
+            let prefix = destinations.isEmpty ? "" : "\(move ? "Moved" : "Copied") \(destinations.count) of \(count); "
+            return await reportFailure("\(prefix)\(errorMessage(error))", host: host)
+        }
+        invalidateAfterMutation()
+        await host.notify("\(move ? "Moved" : "Copied") \(count) \(count == 1 ? "item" : "items")")
+        return PluginInvokeResult()
+    }
+
+    private func configurationHome() -> String {
+        currentState().configuration.home
+    }
+
+    /// A mutation makes the in-memory snapshot stale. Mark it dirty and use
+    /// the existing background refresh path; a refresh already running picks
+    /// the dirty flag up when it finishes.
+    private func invalidateAfterMutation() {
+        let snapshot = currentState()
+        if snapshot.index.noteChange() {
+            startRefresh(snapshot)
+        }
     }
 
     private func recordSelection(path: String, now: Date = Date()) {
@@ -810,6 +1125,12 @@ public final class FilesPluginCore: @unchecked Sendable {
             kind: "custom",
             value: .object(["path": .string(terminalPath)])
         ))
+        let fileActionValue: JSONValue = .object(["path": .string(path)])
+        actions.append(PluginAction(id: "rename", title: "Rename…", kind: "custom", value: fileActionValue))
+        actions.append(PluginAction(id: "duplicate", title: "Duplicate", kind: "custom", value: fileActionValue))
+        actions.append(PluginAction(id: "move-to", title: "Move to…", kind: "custom", value: fileActionValue))
+        actions.append(PluginAction(id: "copy-to", title: "Copy to…", kind: "custom", value: fileActionValue))
+        actions.append(PluginAction(id: "trash", title: "Move to Trash…", kind: "custom", value: fileActionValue))
 
         // Editor rows should not pretend a second project opens in its own
         // window when the editor can only reuse the one that is open.
@@ -825,6 +1146,7 @@ public final class FilesPluginCore: @unchecked Sendable {
             badge: isDirectory ? "folder" : (ext.isEmpty ? nil : ext.uppercased()),
             score: 1_000 - Double(rank),
             preview: .files([path]),
+            selectable: true,
             path: path,
             isDirectory: isDirectory,
             size: metadata.size,

@@ -1023,13 +1023,16 @@ actor PluginRuntime {
         if let capability {
             hints["capability"] = .string(capability)
         }
-        let params: JSONValue = .object([
+        var paramsObject: [String: JSONValue] = [
             "id": id.jsonValue,
             "query": .string(request.text),
             "hints": .object(hints),
             "limit": .int(request.limit),
-        ])
-        write(request: JSONRPCRequest(id: id, method: "search", params: params))
+        ]
+        if !request.selectedIDs.isEmpty {
+            paramsObject["selectedIDs"] = .array(request.selectedIDs.sorted().map { .string($0) })
+        }
+        write(request: JSONRPCRequest(id: id, method: "search", params: .object(paramsObject)))
     }
 
     private func handleSearchResponse(key: String, response: JSONRPCResponse) {

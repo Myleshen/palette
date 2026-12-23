@@ -1623,7 +1623,7 @@ public final class SearchController: ObservableObject, HostBridge {
                     scheduleSearch(debounce: false)
                 } else {
                     try await registry.activate(item: item, action: action)
-                    if action.id == "review-selected" || action.id == "review-all" {
+                    if ["review-selected", "review-all", "trash-selected", "move-selected", "copy-selected"].contains(action.id) {
                         selectedIDs = []
                     }
                     if keepsPanelOpen(item: item, action: action) {

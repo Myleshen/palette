@@ -504,6 +504,24 @@ private struct ProviderGlyph: View {
     }
 }
 
+/// Drags an existing file/folder result out to Finder or another app. Rows
+/// without a real path (remote results, actions, setup rows) stay undraggable.
+private struct FileDragOut: ViewModifier {
+    let item: PaletteItem
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let path = FileDragPayload.path(for: item) {
+            content.onDrag {
+                let url = URL(fileURLWithPath: path)
+                return NSItemProvider(contentsOf: url) ?? NSItemProvider(object: url as NSURL)
+            }
+        } else {
+            content
+        }
+    }
+}
+
 struct ResultRow: View {
     var item: PaletteItem
     var selected: Bool
@@ -596,6 +614,7 @@ struct ResultRow: View {
                 }
             }
             .contentShape(Rectangle())
+            .modifier(FileDragOut(item: item))
             .onTapGesture { onActivate?() }
         }
         .padding(.horizontal, LauncherMetrics.innerPadding)

@@ -31,7 +31,8 @@ command.
 | `PermissionPromptTests` | TCC window-level guard: pure restore policy, floating windows lowered while a prompt is expected, original levels restored on timer and after reactivation |
 | `PluginSDKTests`, `PluginSDKRowExtrasTests` | plugin SDK framing, handshake, correlated host requests, capability handlers, row/action extras |
 | `BitwardenPluginIntegrationTests`, `GitHubPluginIntegrationTests`, `GitHubBranchesTests` | bundled `bitwarden` and `github` plugins through the host: triggers, rows, setup/error rows, actions, capability ops and `/ghb` branches |
-| `FilesPluginIntegrationTests` | bundled `neo`/`neof` files plugin: manifest, triggers/generic selection, rows/actions, browse/freeform, works with an empty PATH (no fd/fzf), consent, cache, settings reload and `files.*` ops |
+| `FilesPluginIntegrationTests` | bundled `neo`/`neof` files plugin: manifest, triggers/generic selection, rows/actions, browse/freeform, works with an empty PATH (no fd/fzf), consent, cache, settings reload, `files.*` ops, file operations (rename/duplicate/move/copy/trash confirmation) and multi-select batch actions |
+| `FileOperationsTests` | safe file operations validation, collision naming, rename/duplicate/move/copy/trash, plugin action rows, selection batch rows and drag-out payload resolution |
 | `SnippetsPluginTests`, `ThemePluginTests`, `CapturePluginTests` | bundled `snip`, `theme`, `shot` and `rec` plugins, capability ops (`snippets.*`, `theme.*`, `capture.*`), permissions and capture host boundary |
 | `OnePasswordExamplePluginTests` | `Resources/Examples/plugins/sh.1password` copied to a clean plugins directory: manifest validation, `/pw` rows, copy actions, consent denial, missing secret/`op`, `passwords.*` ops with fake `op` |
 | `CapabilityRegistryTests` | generic triggers, `[capabilities]` selection, fallback reasons, precedence, placeholder rows and Settings picker state |
