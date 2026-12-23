@@ -66,7 +66,7 @@ public final class MCPHandler: @unchecked Sendable {
     public init(
         invoker: @escaping MCPToolInvoker,
         serverName: String = "palette",
-        serverVersion: String = "3.2.0-beta.2",
+        serverVersion: String = "3.2.0",
         supportedProtocolVersions: [String] = MCPHandler.supportedProtocolVersions,
         log: (@Sendable (String) -> Void)? = nil,
         onClientInfo: (@Sendable (PaletteClientInfo) -> Void)? = nil

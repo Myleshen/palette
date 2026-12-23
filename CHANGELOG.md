@@ -1,5 +1,29 @@
 # Changelog
 
+## 3.2.0 — 2026-12-23
+
+Stable promotion of 3.2.0-beta.2. It includes every feature in 3.2.0-beta.1
+and 3.2.0-beta.2 below: plugin `command` capability and `/utils`, native file
+search/ranking/operations, Calculator 2.0, clipboard history upgrades, snippet
+auto-expansion, selection actions, quicklinks/`palette://`, system/process/
+dictionary/contacts/calendar/reminders/menus/now-playing providers, the browser
+tabs/history/bookmarks plugin, and the TCC/updates/signing/CI polish.
+
+### Fixed
+
+- **Scripted agent consent** for headless tests (`PALETTE_SCRIPT=1` with
+  `PALETTE_AGENT_CONSENT`), with the NSAlert button mapping as a pure, tested
+  function.
+- **Agent approval cancellation**: 120-second consent wait, socket `cancel`
+  handling, disconnect cancellation of in-flight requests and pending consent,
+  and `cancelled` audit outcomes with no mutation or policy persistence.
+- **MCP client identity audit**: `palette mcp` forwards the MCP client's
+  `initialize.clientInfo` as the socket handshake identity.
+- **Clipboard/Pasteboard CI fix**: the environment-dependent clipboard
+  plain-paste test now passes reliably.
+- **Version bump.** `CFBundleShortVersionString` is `3.2.0` with
+  `CFBundleVersion` 109.
+
 ## 3.2.0-beta.2 — 2026-12-23
 
 Includes every feature in 3.2.0-beta.1 below, plus the agent-consent and
