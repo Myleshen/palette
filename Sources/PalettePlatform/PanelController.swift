@@ -58,6 +58,7 @@ public final class PanelController: NSWindowController, NSWindowDelegate {
 
         panel.isFloatingPanel = true
         panel.level = .floating
+        SystemPermissionPromptGuard.shared.prepare(panel, preferredLevel: .floating)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         panel.hidesOnDeactivate = false
         panel.isOpaque = false
@@ -147,6 +148,9 @@ public final class PanelController: NSWindowController, NSWindowDelegate {
             )
             return
         }
+        // While a TCC prompt is in flight the panel must not jump back above it,
+        // and a panel created after the prompt began still gets restored.
+        SystemPermissionPromptGuard.shared.prepare(panel, preferredLevel: .floating)
         NSApp.activate()
         panel.makeKeyAndOrderFront(nil)
         installKeyMonitor()

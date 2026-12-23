@@ -1,0 +1,50 @@
+id = "utils"
+name = "Utilities"
+version = "3.2.0"
+protocol = 1
+entry = ["./utils-plugin"]
+capabilities = ["command"]
+priority = 52
+group_order = 60
+
+[[triggers]]
+trigger = "uuid"
+capability = "command"
+label = "UUID"
+short_name = "UUID"
+icon = "number"
+
+[[triggers]]
+trigger = "hash"
+capability = "command"
+label = "Hash"
+short_name = "Hash"
+icon = "number"
+
+[[triggers]]
+trigger = "epoch"
+capability = "command"
+label = "Epoch"
+short_name = "Epoch"
+icon = "clock"
+
+[[triggers]]
+trigger = "base64"
+capability = "command"
+label = "Base64"
+short_name = "Base64"
+icon = "textformat.abc"
+
+[[triggers]]
+trigger = "jwt"
+capability = "command"
+label = "JWT"
+short_name = "JWT"
+icon = "key.horizontal"
+
+[[triggers]]
+trigger = "url"
+capability = "command"
+label = "URL Encode"
+short_name = "URL"
+icon = "link"

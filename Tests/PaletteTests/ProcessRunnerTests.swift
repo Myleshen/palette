@@ -175,6 +175,6 @@ final class ProcessRunnerTests: XCTestCase {
             return true
         }
         XCTAssertEqual(result.status, 0)
-        XCTAssertEqual(FDEnumerator.splitNUL(sink.data), ["a", "b", "c"])
+        XCTAssertEqual(sink.data, Data("a\0b\0c".utf8))
     }
 }

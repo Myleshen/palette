@@ -368,7 +368,14 @@ private final class ClientConnection: @unchecked Sendable {
     private var activeWriters = 0
     private var closePending = false
     private var watches: [String: WatchSubscription] = [:]
+    private var inFlight: [JSONRPCID: InFlightRequest] = [:]
+    private var nextRequestToken = 0
     private var onClose: (@Sendable () -> Void)?
+
+    private struct InFlightRequest {
+        let token: Int
+        let task: Task<Void, Never>
+    }
 
     init(id: Int, fd: Int32, backend: PaletteSocketBackend) {
         self.id = id
@@ -438,6 +445,8 @@ private final class ClientConnection: @unchecked Sendable {
         }
         let subscriptions = Array(watches.values)
         watches.removeAll()
+        let requests = Array(inFlight.values)
+        inFlight.removeAll()
         var fdToClose: Int32 = -1
         if activeWriters == 0, fd >= 0 {
             fdToClose = fd
@@ -456,6 +465,9 @@ private final class ClientConnection: @unchecked Sendable {
             let task = subscription.task
             subscription.lock.unlock()
             task?.cancel()
+        }
+        for request in requests {
+            request.task.cancel()
         }
         if fdToClose >= 0 {
             Darwin.close(fdToClose)
@@ -563,7 +575,7 @@ private final class ClientConnection: @unchecked Sendable {
     private func handleRequest(_ request: JSONRPCRequest) {
         switch request.method {
         case PaletteSocketProtocol.initializeMethod:
-            Task { [weak self] in
+            launchRequest(id: request.id) { [weak self] in
                 await self?.handleInitialize(request)
             }
         case PaletteSocketProtocol.watchMethod:
@@ -575,10 +587,43 @@ private final class ClientConnection: @unchecked Sendable {
                 respondError(request.id, JSONRPCError(code: .notReady, message: "Not ready: send initialize first"))
                 return
             }
-            Task { [weak self] in
+            launchRequest(id: request.id) { [weak self] in
                 await self?.handleOrdinaryRequest(request)
             }
         }
+    }
+
+    private func launchRequest(id: JSONRPCID, _ operation: @escaping @Sendable () async -> Void) {
+        lock.lock()
+        if closed {
+            lock.unlock()
+            return
+        }
+        nextRequestToken += 1
+        let token = nextRequestToken
+        let task = Task { [weak self] in
+            await operation()
+            self?.requestFinished(id: id, token: token)
+        }
+        inFlight[id] = InFlightRequest(token: token, task: task)
+        lock.unlock()
+    }
+
+    private func requestFinished(id: JSONRPCID, token: Int) {
+        lock.lock()
+        if inFlight[id]?.token == token {
+            inFlight.removeValue(forKey: id)
+        }
+        lock.unlock()
+    }
+
+    private func cancelInFlight(id: JSONRPCID) -> Bool {
+        lock.lock()
+        let request = inFlight.removeValue(forKey: id)
+        lock.unlock()
+        guard let request else { return false }
+        request.task.cancel()
+        return true
     }
 
     private func handleNotification(_ notification: JSONRPCNotification) {
@@ -914,8 +959,7 @@ private final class ClientConnection: @unchecked Sendable {
         }
         do {
             let object = try paramsObject(request.params)
-            let watchId = try parseWatchId(object)
-            cancelWatch(watchId: watchId, emitCancelled: true)
+            try cancelTarget(in: object)
             respond(request.id, result: .object(["ok": .bool(true)]))
         } catch {
             respondError(request.id, rpcError(error))
@@ -924,26 +968,24 @@ private final class ClientConnection: @unchecked Sendable {
 
     private func handleCancel(notification: JSONRPCNotification) {
         guard isHandshaked() else { return }
-        guard let object = try? paramsObject(notification.params),
-              let watchId = try? parseWatchId(object) else {
-            return
-        }
-        cancelWatch(watchId: watchId, emitCancelled: true)
+        guard let object = try? paramsObject(notification.params) else { return }
+        try? cancelTarget(in: object)
     }
 
-    private func parseWatchId(_ object: [String: JSONValue]) throws -> String {
+    private func cancelTarget(in object: [String: JSONValue]) throws {
         if let watchId = object["watchId"]?.stringValue, !watchId.isEmpty {
-            return watchId
+            cancelWatch(watchId: watchId, emitCancelled: true)
+            return
         }
-        if let raw = object["id"] {
-            if let value = raw.stringValue, !value.isEmpty {
-                return value
-            }
-            if let value = raw.intValue {
-                return String(value)
-            }
+        guard let raw = object["id"] else {
+            throw JSONRPCError(code: .invalidParams, message: "cancel requires watchId (or id)")
         }
-        throw JSONRPCError(code: .invalidParams, message: "cancel requires watchId (or id)")
+        guard let requestID = JSONRPCID(jsonValue: raw) else {
+            throw JSONRPCError(code: .invalidParams, message: "cancel requires watchId (or id)")
+        }
+        if !cancelInFlight(id: requestID) {
+            cancelWatch(watchId: requestID.description, emitCancelled: true)
+        }
     }
 
     private func cancelWatch(watchId: String, emitCancelled: Bool) {

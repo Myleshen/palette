@@ -25,7 +25,7 @@ public final class ClipboardProvider: PaletteProvider, @unchecked Sendable {
 
     /// Custom action ids `activate` routes. The item builders below may only
     /// emit these plus `hostHandledCustomActions`; the routing test pins that.
-    static let handledCustomActions: Set<String> = ["delete", "pin", "unpin", "ocr-copy"]
+    static let handledCustomActions: Set<String> = ["delete", "pin", "unpin", "ocr-copy", "edit-keywords"]
     /// Custom ids the host handles before the provider sees them.
     static let hostHandledCustomActions: Set<String> = ["clip-transform", "scratch-entry", "term-here"]
 
@@ -45,11 +45,16 @@ public final class ClipboardProvider: PaletteProvider, @unchecked Sendable {
         // Fuzzy search sees the whole recent history, because a non-contiguous
         // match ("qbf" -> "quick brown fox") cannot be a SQL LIKE pattern.
         let candidates = await index.entries(for: store)
+        let parsed = ClipboardQuery.parse(query)
+        let filtered = parsed.hasFilters
+            ? candidates.filter { parsed.matches($0.kind, pinned: $0.pinned, keywords: $0.keywords) }
+            : candidates
+        let foldedTerms = parsed.terms.map { Ranking.normalize($0) }.filter { !$0.isEmpty }
 
-        if query.isEmpty {
+        if foldedTerms.isEmpty {
             // The snapshot is already in display order. The clipboard browser
             // never shows more than 500 rows, matching the old fetch cap.
-            let ids = candidates.prefix(min(limit, 500)).map(\.id)
+            let ids = filtered.prefix(min(limit, 500)).map(\.id)
             let rows = try await store.clipboardEntries(ids: ids)
             let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let shown = ids.compactMap { byID[$0] }
@@ -57,12 +62,15 @@ public final class ClipboardProvider: PaletteProvider, @unchecked Sendable {
             return shown.map { Self.item(for: $0, provider: descriptor) }
         }
 
-        let terms = query.split(whereSeparator: \.isWhitespace).map { Ranking.normalize(String($0)) }
         var matches: [(id: String, score: Double, createdAt: Date)] = []
-        for entry in candidates {
-            guard let score = Ranking.score(foldedTerms: terms, foldedCandidate: entry.folded) else { continue }
-            // Keep typed results flat and ranked.
-            matches.append((entry.id, score + (entry.pinned ? 25 : 0), entry.createdAt))
+        for entry in filtered {
+            guard let score = Ranking.score(foldedTerms: foldedTerms, foldedCandidate: entry.folded) else { continue }
+            // Keep typed results flat and ranked; tags add a small boost.
+            var total = score + (entry.pinned ? 25 : 0)
+            if !entry.keywords.isEmpty {
+                total += Self.keywordBonus(keywords: entry.keywords, terms: foldedTerms)
+            }
+            matches.append((entry.id, total, entry.createdAt))
         }
         matches.sort { lhs, rhs in
             if abs(lhs.score - rhs.score) > 0.0001 { return lhs.score > rhs.score }
@@ -80,6 +88,14 @@ public final class ClipboardProvider: PaletteProvider, @unchecked Sendable {
             items.append(item)
         }
         return items
+    }
+
+    private static func keywordBonus(keywords: [String], terms: [String]) -> Double {
+        guard !keywords.isEmpty, !terms.isEmpty else { return 0 }
+        let hit = keywords.contains { keyword in
+            terms.contains { term in keyword == term || keyword.hasPrefix(term) }
+        }
+        return hit ? 8 : 0
     }
 
     private static func item(for entry: ClipboardEntry, provider: ProviderDescriptor) -> PaletteItem {
@@ -109,9 +125,27 @@ public final class ClipboardProvider: PaletteProvider, @unchecked Sendable {
             await bridge.notify("Clipboard entry unpinned")
         case "ocr-copy":
             try await Self.copyRecognizedText(entryID: item.id, store: store, bridge: bridge)
+        case "edit-keywords":
+            try await editKeywords(entryID: item.id)
         default:
             break
         }
+    }
+
+    private func editKeywords(entryID: String) async throws {
+        guard let entry = try await store.clipboardEntry(id: entryID) else {
+            await bridge.notify("That clipboard entry is no longer stored")
+            return
+        }
+        let title = entry.keywords.isEmpty ? "Add Keywords" : "Edit Keywords"
+        guard let raw = await bridge.prompt(
+            kind: .text,
+            title: title,
+            placeholder: "Comma-separated, e.g. work, email"
+        ) else { return }
+        let keywords = ClipboardKeywords.normalize(raw)
+        try await store.setClipboardKeywords(id: entryID, keywords: keywords)
+        await bridge.notify(keywords.isEmpty ? "Keywords cleared" : "Keywords saved")
     }
 
     // MARK: - OCR
@@ -167,8 +201,10 @@ public final class ClipboardProvider: PaletteProvider, @unchecked Sendable {
         // the secondary action for people who want to stage it.
         var actions: [PaletteAction] = [
             PaletteAction(id: "paste", title: "Paste", kind: .pasteText, value: .text(entry.text)),
+            PaletteAction(id: "paste-plain", title: "Paste as Plain Text", kind: .pasteText, value: .text(entry.text)),
             PaletteAction(id: "copy", title: "Copy", kind: .copyText, value: .text(entry.text)),
             pinAction(entry),
+            keywordsAction(entry),
             PaletteAction(id: "delete", title: "Delete Entry", kind: .custom, value: .text("delete")),
         ]
         if entry.text.count > 120 {
@@ -179,7 +215,7 @@ public final class ClipboardProvider: PaletteProvider, @unchecked Sendable {
         return PaletteItem(
             id: entry.id,
             title: title.isEmpty ? "(whitespace)" : title,
-            subtitle: "\(relative(entry.createdAt)) · \(entry.text.count) \(entry.text.count == 1 ? "char" : "chars")",
+            subtitle: "\(relative(entry.createdAt)) · \(entry.text.count) \(entry.text.count == 1 ? "char" : "chars")\(keywordsSuffix(entry))",
             icon: .symbol(entry.pinned ? "pin.fill" : "doc.on.clipboard"),
             badge: entry.pinned ? "pinned" : nil,
             score: 0,
@@ -201,6 +237,7 @@ public final class ClipboardProvider: PaletteProvider, @unchecked Sendable {
             actions.append(PaletteAction(id: "ocr-open-link", title: "Open Link", kind: .openURL, value: .text(link)))
         }
         actions.append(pinAction(entry))
+        actions.append(keywordsAction(entry))
         actions.append(PaletteAction(id: "delete", title: "Delete Entry", kind: .custom, value: .text("delete")))
         let thumbnail = entry.thumbnailPNG
         let encoded = thumbnail?.base64EncodedString()
@@ -211,7 +248,7 @@ public final class ClipboardProvider: PaletteProvider, @unchecked Sendable {
         return PaletteItem(
             id: entry.id,
             title: "Image \(entry.imageWidth)×\(entry.imageHeight)",
-            subtitle: "\(relative(entry.createdAt)) · PNG image",
+            subtitle: "\(relative(entry.createdAt)) · PNG image\(keywordsSuffix(entry))",
             icon: icon,
             badge: entry.pinned ? "pinned" : "image",
             score: 0,
@@ -257,6 +294,7 @@ public final class ClipboardProvider: PaletteProvider, @unchecked Sendable {
             ))
         }
         actions.append(pinAction(entry))
+        actions.append(keywordsAction(entry))
         actions.append(PaletteAction(id: "delete", title: "Delete Entry", kind: .custom, value: .text("delete")))
 
         let encoded = entry.thumbnailPNG?.base64EncodedString()
@@ -264,7 +302,7 @@ public final class ClipboardProvider: PaletteProvider, @unchecked Sendable {
         return PaletteItem(
             id: entry.id,
             title: title,
-            subtitle: "\(relative(entry.createdAt)) · \(detail)",
+            subtitle: "\(relative(entry.createdAt)) · \(detail)\(keywordsSuffix(entry))",
             icon: icon,
             badge: entry.pinned ? "pinned" : "files",
             score: 0,
@@ -273,6 +311,20 @@ public final class ClipboardProvider: PaletteProvider, @unchecked Sendable {
             providerID: provider.id,
             providerName: provider.name
         )
+    }
+
+    private static func keywordsAction(_ entry: ClipboardEntry) -> PaletteAction {
+        PaletteAction(
+            id: "edit-keywords",
+            title: entry.keywords.isEmpty ? "Add Keywords…" : "Edit Keywords…",
+            kind: .custom,
+            value: .text("edit-keywords")
+        )
+    }
+
+    private static func keywordsSuffix(_ entry: ClipboardEntry) -> String {
+        guard !entry.keywords.isEmpty else { return "" }
+        return " · " + entry.keywords.map { "#\($0)" }.joined(separator: " ")
     }
 
     private static func pinAction(_ entry: ClipboardEntry) -> PaletteAction {

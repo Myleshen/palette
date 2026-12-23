@@ -51,12 +51,54 @@
   .muted { color: var(--muted); }
   hr { border: 0; border-top: 1px solid var(--line); margin: 2.2em 0; }
 </style>
+<!-- prettier-ignore -->
+<style data-atlas-theme>
+
+:root{color-scheme:dark;--bg:#0f1113;--panel:#171a1d;--line:#2a2f33;--text:#d8dde2;--dim:#8b959d;
+--accent:#6ea8fe;--ok:#4ec9a5;--warn:#e0b341;--bad:#e06c75;
+--fg:var(--text);--muted:var(--dim);--card:var(--panel);--link:var(--accent);
+--badge:var(--warn);--soft:#1a1e21}
+*{box-sizing:border-box}
+html{background:var(--bg)}
+body{margin:0 auto;max-width:62rem;padding:2rem 1.5rem 5rem;background:var(--bg);color:var(--text);
+font:15px/1.6 ui-monospace,"SF Mono",SFMono-Regular,Menlo,monospace}
+main{max-width:62rem;margin:0 auto}
+h1,h2,h3,h4{line-height:1.25}
+h1{font-size:1.35rem;margin:0 0 .35rem;letter-spacing:-.01em}
+h2{font-size:1.05rem;margin:2.25rem 0 .6rem;padding-bottom:.3rem;border-bottom:1px solid var(--line)}
+h3{font-size:.95rem;margin:1.5rem 0 .4rem;color:var(--dim);font-weight:600}
+p,li{color:var(--text)}
+a{color:var(--accent)}
+a:hover{text-decoration:underline}
+code{background:#101315;border:1px solid var(--line);border-radius:4px;padding:.05em .35em;font-size:.9em}
+code,th,td{overflow-wrap:anywhere}
+p,li,blockquote,summary,h1,h2,h3,h4{overflow-wrap:break-word}
+pre{background:#101315;border:1px solid var(--line);border-radius:6px;padding:.7rem .85rem;
+overflow-x:auto;font-size:.88em;margin:.6rem 0}
+pre code{background:none;border:none;padding:0}
+table{width:100%;border-collapse:collapse;margin:.75rem 0;font-size:.92em}
+th,td{text-align:left;padding:.45rem .6rem;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--dim);font-weight:600;font-size:.85em;text-transform:uppercase;letter-spacing:.04em}
+tr:last-child td{border-bottom:none}
+blockquote{margin:1rem 0;padding:.5rem .9rem;border-left:3px solid var(--line);color:var(--dim)}
+hr{border:0;border-top:1px solid var(--line);margin:2rem 0}
+img,video,svg{max-width:100%;height:auto}
+input,textarea,select,button{font:inherit;color:var(--text);background:#101315;
+border:1px solid var(--line);border-radius:5px}
+button,select{cursor:pointer;background:var(--panel)}
+input:focus,textarea:focus,select:focus{outline:none;border-color:var(--accent)}
+input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
+button.primary,.opt.on{color:var(--bg)}
+::selection{background:var(--accent);color:var(--bg)}
+@media (max-width:600px){body{padding:20px 14px 48px}}
+
+</style>
 </head>
 <body>
 <main>
 
 <h1 id="top">Palette — Tasks</h1>
-<p class="sub">Updated 17 November 2026 · shipped <strong>2.7.0</strong> (build 52) · <a href="README.md">README</a> · <a href="CHANGELOG.md">CHANGELOG</a></p>
+<p class="sub">Updated 23 December 2026 · shipped <strong>3.2.0</strong> (build 109) · <a href="README.md">README</a> · <a href="CHANGELOG.md">CHANGELOG</a></p>
 
 <div class="cards">
   <div class="card"><div class="n">0</div><div class="l">blocking</div></div>
@@ -107,14 +149,15 @@ skip it by design. To see it again:</p>
   <tr><td>Resize handles on marks</td><td>Move is done; resizing needs a new interaction model (handles, hit targets, aspect locks).</td><td>M</td></tr>
   <tr><td>Blur / pixelate / highlight</td><td>Outside the agreed minimal Shottr parity.</td><td>M</td></tr>
   <tr><td>Edit text after placement</td><td>Delete and redraw works; in-place editing needs a caret model on the canvas.</td><td>M</td></tr>
-  <tr><td>Developer ID / notarization</td><td>No Apple developer account by decision; ad-hoc signing stays. Cost: a re-grant per update.</td><td>—</td></tr>
+  <tr><td>Developer ID / notarization</td><td>Opt-in release workflow and secrets are wired (ADR 0013), but no Developer ID secrets are configured yet; ad-hoc signing stays the default. Cost until then: a re-grant per update.</td><td>—</td></tr>
 </table>
 <p class="muted"><strong>Dropped by decision:</strong> interactive region recording. Apple's own
 <code>screencapture</code> region selection covers it, so Palette will not reimplement it.</p>
 
 <h2 id="constraints">Known constraints</h2>
 <ul>
-  <li><strong>Signing.</strong> Ad-hoc, so Screen&nbsp;Recording and Accessibility grants reset after every release. Accepted.</li>
+  <li><strong>Signing.</strong> Ad-hoc by default, so Screen&nbsp;Recording and Accessibility grants reset after every release. Accepted unless the opt-in Developer ID secrets are configured (ADR 0013); local `make app` stays ad-hoc.</li>
+  <li><strong>Update flow.</strong> Automatic checks run every 12 hours. The status-panel update notice is dismissible per version and stays dismissed across relaunches; Settings keeps the explicit Update/Switch button. Updates run `brew update &amp;&amp; brew upgrade --cask …` in a detached script, log to <code>~/.local/state/palette/update.log</code>, and reopen Palette on success.</li>
   <li><strong>Uninstall.</strong> <code>brew uninstall --cask --zap palette</code> removes data; the privacy grants need <code>tccutil reset Accessibility dev.myleshen.palette</code> and <code>tccutil reset ScreenCapture dev.myleshen.palette</code>. Casks cannot run commands on uninstall.</li>
   <li><strong>Layout guard.</strong> <code>make layout-check</code> is local, not in CI, and the Advanced pane prints the version — re-record with <code>Scripts/layout-check.sh --record</code> after every version bump.</li>
   <li><strong>Homebrew trust.</strong> A fresh machine may need <code>brew trust --tap Myleshen/tap</code> before the cask loads.</li>
@@ -143,7 +186,7 @@ skip it by design. To see it again:</p>
 
 <h2 id="decisions">Decisions</h2>
 <ul>
-  <li><strong>No Apple developer account.</strong> Ad-hoc signing accepted; the permission re-grant per update is the cost.</li>
+  <li><strong>No Apple developer account required.</strong> Ad-hoc signing stays the default; the release workflow can opt into Developer ID signing and notarization when the five secrets are set (ADR 0013).</li>
   <li><strong>Semver.</strong> Additive tools, defaults and config keys are minor bumps (2.7.0), fixes are patches.</li>
   <li><strong>Docs.</strong> Markdown for anything GitHub renders (README files and the docs linked from them); HTML for plans, trackers and reports — this file.</li>
 </ul>

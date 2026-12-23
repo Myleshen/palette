@@ -119,6 +119,38 @@ final class PluginAuthoringTests: XCTestCase {
         XCTAssertEqual(try fm.contentsOfDirectory(atPath: parent.path).sorted(), ["example.hello"])
     }
 
+    func testCommandTemplateScaffoldsAndPassesLocalTestHarness() throws {
+        try requirePython3()
+        let root = try makeRoot()
+        let parent = root.appendingPathComponent("plugins", isDirectory: true)
+        let directory = try PluginScaffolder.create(
+            id: "example.cmd",
+            name: "Command Example",
+            template: .command,
+            parentDirectory: parent
+        )
+        let loaded = PluginManifestLoader.load(fromDirectory: directory)
+        XCTAssertTrue(loaded.isValid, "\(loaded.diagnostics.map(\.rendered))")
+        let manifest = try XCTUnwrap(loaded.manifest)
+        XCTAssertEqual(manifest.capabilities, ["command"])
+        XCTAssertEqual(manifest.triggers.map(\.trigger), ["hello"])
+        XCTAssertEqual(manifest.triggers.first?.capability, "command")
+        let script = try String(contentsOf: directory.appendingPathComponent("main.py"), encoding: .utf8)
+        XCTAssertTrue(script.contains(#"CAPABILITY = "command""#), script)
+        let readme = try String(contentsOf: directory.appendingPathComponent("README.md"), encoding: .utf8)
+        XCTAssertTrue(readme.contains("`command` capability"), readme)
+
+        let report = try PluginTester.run(PluginTestOptions(
+            pluginDirectory: directory,
+            query: "test",
+            actionID: "say",
+            timeout: 8
+        ))
+        XCTAssertTrue(report.initialized)
+        XCTAssertEqual(report.rowCount, 1)
+        XCTAssertTrue(report.output.contains("Invoke \"say\": ok"), report.output)
+    }
+
     func testSwiftTemplateScaffoldsValidPlugin() throws {
         let root = try makeRoot()
         let parent = root.appendingPathComponent("plugins", isDirectory: true)

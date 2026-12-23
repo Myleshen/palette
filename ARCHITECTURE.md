@@ -48,14 +48,16 @@ PaletteCore        no AppKit/SwiftUI
   config + theme loading, storage contracts, provider protocols
 
 PalettePlatform    macOS services
-  hotkey, panel controller, pasteboard + clipboard monitor, fd enumeration,
-  fzf ranking, process runner, tool locator, app/file icons, launching,
-  SQLite store, permission checks
+  hotkey, panel controller, pasteboard + clipboard monitor, process runner,
+  tool locator, app/file icons, launching, SQLite store, permission checks
+
+PalettePathEngine  native path walk + ranking
+  POSIX directory enumerator, scope/gitignore filtering, in-process fuzzy
+  path ranker with frecency, SQLite snapshot cache, FSEvents invalidation
 
 PaletteProviders   bundled providers
-  apps, paths (/neo, /neof), calculator, clipboard, system, zellij,
-  bitwarden, GitHub family, projects, capture, terminal, themes,
-  AskService (chat runtime)
+  apps, calculator, clipboard, system, zellij, bitwarden, GitHub family,
+  projects, capture, terminal, themes, AskService (chat runtime)
 
 PaletteRuntime     external providers
   manifest discovery, NDJSON codec, process supervision, registry
@@ -135,24 +137,26 @@ Rules:
 Compiled in, `@MainActor` where they touch UI services. They return the same
 `PaletteItem` model as everything else.
 
-### 7.2 Paths providers
+### 7.2 Paths engine
 
-Declarative manifests with `engine = "paths"`. The host runs:
+The bundled `neo` (`/edit`) and `neof` (`/editf`) plugins share
+`PalettePathEngine`. The engine is self-contained in Swift plus SQLite and
+CoreServices:
 
-```
-fd --hidden --no-ignore --print0 --max-depth N --exclude … --type d|f .
-```
-
-with `cwd` at each scope root, then ranks with:
-
-```
-fzf --filter "<query>" --scheme=path --read0 --print0
-```
-
-NUL framing keeps odd filenames safe. `fd` was measured at 0.05 s for 37k
-entries versus 0.75 s for `FileManager.enumerator`; enumeration is cached per
-scope and invalidated by FSEvents plus a TTL. A full re-walk is cheap enough
-that v1 has no persisted path index.
+- `NativeEnumerator` walks each scope root with `opendir`/`readdir` (types from
+  `d_type`, `lstat` fallback), breadth-first so truncated walks keep shallow
+  entries. Hidden files follow `include_hidden`; `.gitignore` files are honored
+  when `respect_gitignore` is set; scope excludes/includes filter during the
+  walk; directory symlinks are never followed.
+- `RankingPathRanker` ranks in-process: every query term must match the file
+  name or full path, file-name matches get a bonus, depth penalizes and breaks
+  ties, and opened files get a capped `log2(uses+1)` + recency-tier boost from
+  `Usage/path-usage.json` under the cache dir.
+- `PathDiskCache` stores one snapshot per scope signature in SQLite under
+  `Paths/<hash>.sqlite`, treated as stale after 24 h or when its signature
+  changes.
+- `PathChangeWatcher` debounces FSEvents for the scope roots and triggers one
+  background refresh; `refresh_interval` remains the TTL fallback.
 
 Scopes apply allow lists (`roots`) and gitignore-style excludes during
 enumeration and again in-process (for `!` re-includes). Defaults exclude
@@ -200,7 +204,10 @@ DuckDuckGo lookup per turn (plus direct https fetches) before the model call.
 
 ## 8. Ranking and frecency
 
-- Path results: fzf's score and order, `--scheme=path`.
+- Path results: native ranker in `PalettePathEngine` — every term matches the
+  file name or full path, file-name matches get a bonus, depth penalizes and
+  breaks ties, plus a capped `log2(uses+1)` + recency-tier boost for opened
+  paths. No external process is spawned.
 - Apps and commands: tiered match (exact, prefix, word-boundary, substring,
   subsequence) on title, keywords, and subtitle.
 - Global merge: base match score plus `0.30 * log1p(uses)` plus a recency boost
@@ -268,8 +275,8 @@ detects this and re-prompts.
 
 GUI processes do not inherit the shell `PATH`. `ToolLocator` probes the inherited
 `PATH`, then `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, and an
-optional `tools_path` config entry, caching results. `fd`, `fzf`, `bw`,
-`zellij`, `kitty`, and `open` all go through it.
+optional `tools_path` config entry, caching results. `bw`, `gh`, `devx`,
+`zellij`, `kitty`, and `open` go through it; files index and rank natively.
 
 ## 13. Concurrency
 

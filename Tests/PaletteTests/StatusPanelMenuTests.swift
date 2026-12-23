@@ -114,6 +114,18 @@ final class StatusPanelMenuTests: XCTestCase {
         XCTAssertNil(row(.releaseNotes, in: sections))
     }
 
+    func testUpdateRowsDisappearWhenDismissed() throws {
+        let shown = sections(StatusPanelSnapshot(updateVersion: "2.19.0"))
+        XCTAssertNotNil(row(.dismissUpdate, in: shown))
+        XCTAssertNotNil(row(.updatePalette, in: shown))
+        XCTAssertNotNil(row(.releaseNotes, in: shown))
+
+        let dismissed = sections(StatusPanelSnapshot(updateVersion: "2.19.0", updateDismissed: true))
+        XCTAssertNil(row(.updatePalette, in: dismissed))
+        XCTAssertNil(row(.releaseNotes, in: dismissed))
+        XCTAssertNil(row(.dismissUpdate, in: dismissed))
+    }
+
     func testUpdateRowsAppearOnlyWithARelease() throws {
         let sections = sections(StatusPanelSnapshot(updateVersion: "2.19.0"))
         XCTAssertEqual(

@@ -12,13 +12,34 @@ private final class FilesIntegrationBridge: HostBridge, @unchecked Sendable {
     private var revealPathsStorage: [String] = []
     private var openResult = true
     private var revealResult = true
+    private var promptsStorage: [(title: String, placeholder: String?)] = []
+    private var promptAnswers: [String?] = []
+    private var confirmationsStorage: [(title: String, message: String?, confirmTitle: String?, destructive: Bool)] = []
+    private var confirmResult = false
+    private var notificationsStorage: [String] = []
 
     func setOpenResult(_ value: Bool) { lock.withLock { openResult = value } }
     func setRevealResult(_ value: Bool) { lock.withLock { revealResult = value } }
+    func setConfirmResult(_ value: Bool) { lock.withLock { confirmResult = value } }
+    func enqueuePrompt(_ value: String?) { lock.withLock { promptAnswers.append(value) } }
 
-    func prompt(kind: PromptKind, title: String, placeholder: String?) async -> String? { nil }
+    func prompt(kind: PromptKind, title: String, placeholder: String?) async -> String? {
+        lock.withLock {
+            promptsStorage.append((title, placeholder))
+            return promptAnswers.isEmpty ? nil : promptAnswers.removeFirst()
+        }
+    }
 
-    func notify(_ message: String) async {}
+    func notify(_ message: String) async {
+        lock.withLock { notificationsStorage.append(message) }
+    }
+
+    func confirm(title: String, message: String?, confirmTitle: String?, destructive: Bool) async -> Bool {
+        lock.withLock {
+            confirmationsStorage.append((title, message, confirmTitle, destructive))
+            return confirmResult
+        }
+    }
 
     func copyToClipboard(_ text: String, concealed: Bool, clearAfterMs: Int?) async {}
 
@@ -47,6 +68,12 @@ private final class FilesIntegrationBridge: HostBridge, @unchecked Sendable {
 
     var openPaths: [String] { lock.withLock { openPathsStorage } }
     var revealPaths: [String] { lock.withLock { revealPathsStorage } }
+    var prompts: [(title: String, placeholder: String?)] { lock.withLock { promptsStorage } }
+    var confirmations: [(title: String, message: String?, confirmTitle: String?, destructive: Bool)] {
+        lock.withLock { confirmationsStorage }
+    }
+    var notifications: [String] { lock.withLock { notificationsStorage } }
+    func clearNotifications() { lock.withLock { notificationsStorage.removeAll() } }
 }
 
 private actor FilesConsentLog {
@@ -73,7 +100,7 @@ final class FilesPluginIntegrationTests: XCTestCase {
 
     override func tearDown() {
         for key in [
-            "PATH", "PALETTE_FD_PATH", "PALETTE_FZF_PATH", "PALETTE_CACHE_DIR",
+            "PATH", "PALETTE_CACHE_DIR",
             "PALETTE_STATE_DIR", "PALETTE_CONFIG_DIR", "PALETTE_PLUGIN_ID",
         ] {
             if let value = originalEnvironment[key] {
@@ -160,104 +187,18 @@ final class FilesPluginIntegrationTests: XCTestCase {
         try text.write(to: url, atomically: true, encoding: .utf8)
     }
 
-    private func writeFakeTools(in root: URL) throws -> URL {
+    /// An empty bin directory proves the plugin needs no `fd` or `fzf` on PATH.
+    private func writeEmptyBin(in root: URL) throws -> URL {
         let bin = root.appendingPathComponent("bin", isDirectory: true)
         try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
-        let fd = bin.appendingPathComponent("fd")
-        let fdScript = #"""
-        #!/usr/bin/env python3
-        import fnmatch, os, stat, sys
-        args = sys.argv[1:]
-        max_depth = 12
-        kind = None
-        excludes = []
-        hidden = False
-        roots = []
-        i = 0
-        while i < len(args):
-            a = args[i]
-            if a == "--max-depth" and i + 1 < len(args):
-                max_depth = int(args[i + 1]); i += 2
-            elif a == "--type" and i + 1 < len(args):
-                kind = args[i + 1]; i += 2
-            elif a == "--exclude" and i + 1 < len(args):
-                excludes.append(args[i + 1]); i += 2
-            elif a == "--hidden":
-                hidden = True; i += 1
-            elif a in ("--absolute-path", "--print0", "--no-ignore"):
-                i += 1
-            else:
-                roots.append(a); i += 1
-        if not roots:
-            roots = ["."]
-        out = []
-        def excluded(name):
-            return any(fnmatch.fnmatch(name, pat) for pat in excludes)
-        def walk(root, current, depth):
-            if depth > max_depth:
-                return
-            try:
-                entries = sorted(os.listdir(current))
-            except OSError:
-                return
-            for name in entries:
-                if not hidden and name.startswith("."):
-                    continue
-                if excluded(name):
-                    continue
-                full = os.path.join(current, name)
-                try:
-                    os.lstat(full)
-                except OSError:
-                    continue
-                isdir = os.path.isdir(full)
-                if kind in (None, "any"):
-                    out.append(full)
-                elif kind == "d" and isdir:
-                    out.append(full)
-                elif kind == "f" and not isdir:
-                    out.append(full)
-                if isdir and depth < max_depth:
-                    walk(root, full, depth + 1)
-        for root in roots:
-            absolute = os.path.abspath(root)
-            if not os.path.isdir(absolute):
-                continue
-            walk(absolute, absolute, 1)
-        sys.stdout.buffer.write(b"".join(p.encode("utf-8") + b"\0" for p in out))
-        sys.exit(0)
-        """#
-        try fdScript.write(to: fd, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fd.path)
-        let fzf = bin.appendingPathComponent("fzf")
-        let fzfScript = #"""
-        #!/usr/bin/env python3
-        import sys
-        args = sys.argv[1:]
-        query = ""
-        i = 0
-        while i < len(args):
-            if args[i] == "--filter" and i + 1 < len(args):
-                query = args[i + 1]; i += 2
-            else:
-                i += 1
-        data = sys.stdin.buffer.read().split(b"\0")
-        matches = [x for x in data if x and query.lower() in x.decode("utf-8", "replace").lower()]
-        sys.stdout.buffer.write(b"".join(m + b"\0" for m in matches))
-        sys.exit(0 if matches else 1)
-        """#
-        try fzfScript.write(to: fzf, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fzf.path)
         return bin
     }
 
     private func configureEnvironment(root: URL, bin: URL) {
-        let path = bin.path + ":" + (originalEnvironment["PATH"] ?? "/usr/bin:/bin")
+        let path = bin.path + ":/usr/bin:/bin"
         setenv("PATH", path, 1)
         setenv("PALETTE_CACHE_DIR", root.appendingPathComponent("plugin-cache").path, 1)
         setenv("PALETTE_STATE_DIR", root.appendingPathComponent("plugin-state").path, 1)
-        unsetenv("PALETTE_FD_PATH")
-        unsetenv("PALETTE_FZF_PATH")
     }
 
     private func makeSettings(
@@ -389,12 +330,12 @@ final class FilesPluginIntegrationTests: XCTestCase {
         let root = try makeRoot()
         let rawHome = root.appendingPathComponent("home", isDirectory: true)
         try FileManager.default.createDirectory(at: rawHome, withIntermediateDirectories: true)
-        let home = URL(fileURLWithPath: FDEnumerator.canonicalPath(rawHome.path), isDirectory: true)
+        let home = URL(fileURLWithPath: PathCanonical.canonicalPath(rawHome.path), isDirectory: true)
         let paths = try makePaths(root)
         let store = try makeStore(root)
         let binary = try pluginBinary()
         let bundled = try installPlugins(root, binary: binary, ids: ids)
-        let bin = try writeFakeTools(in: root)
+        let bin = try writeEmptyBin(in: root)
         configureEnvironment(root: root, bin: bin)
         var settings = makeSettings(
             paths: paths,
@@ -438,7 +379,7 @@ final class FilesPluginIntegrationTests: XCTestCase {
             XCTAssertEqual(manifest.id, id)
             XCTAssertEqual(manifest.name, name)
             XCTAssertEqual(manifest.capabilities, ["files"])
-            XCTAssertEqual(manifest.permissions, ["files.read", "terminal", "notify"])
+            XCTAssertEqual(manifest.permissions, ["files.read", "files.write", "terminal", "notify"])
             XCTAssertEqual(manifest.priority, 60)
             XCTAssertEqual(manifest.triggers.map(\.trigger), [trigger])
             XCTAssertEqual(manifest.triggers.first?.capability, "files")
@@ -527,7 +468,10 @@ final class FilesPluginIntegrationTests: XCTestCase {
         XCTAssertEqual(fileRow.isDirectory, false)
         XCTAssertNotNil(fileRow.size)
         XCTAssertNotNil(fileRow.modified)
-        XCTAssertEqual(fileRow.actions.map(\.id), ["open", "reveal", "copy-extra", "term-here"])
+        XCTAssertEqual(fileRow.actions.map(\.id), [
+            "open", "reveal", "copy-extra", "term-here",
+            "rename", "duplicate", "move-to", "copy-to", "trash",
+        ])
         XCTAssertEqual(fileRow.actions[0].title, "Open with neovide")
         XCTAssertEqual(fileRow.actions[0].kind, .openPathWith)
         XCTAssertEqual(fileRow.actions[0].value, .object(["path": filePath, "app": "neovide"]))
@@ -537,6 +481,12 @@ final class FilesPluginIntegrationTests: XCTestCase {
         XCTAssertEqual(fileRow.actions[2].value, .text(filePath))
         XCTAssertEqual(fileRow.actions[3].kind, .custom)
         XCTAssertEqual(fileRow.actions[3].value, .object(["path": home.path]))
+        for action in fileRow.actions.dropFirst(4) {
+            XCTAssertEqual(action.kind, .custom)
+            XCTAssertEqual(action.value, .object(["path": filePath]))
+        }
+        XCTAssertEqual(fileRow.actions[8].title, "Move to Trash…")
+        XCTAssertTrue(fileRow.isSelectable)
 
         let dirPath = home.appendingPathComponent("Alpha").path
         let dirRow = try XCTUnwrap(result.items.first { $0.id == dirPath })
@@ -578,10 +528,10 @@ final class FilesPluginIntegrationTests: XCTestCase {
         XCTAssertEqual(requests.count, 2)
         XCTAssertEqual(Set(requests.map(\.pluginID)), ["neo", "neof"])
         for request in requests {
-            XCTAssertEqual(Set(request.permissions), ["files.read", "terminal", "notify"])
+            XCTAssertEqual(Set(request.permissions), ["files.read", "files.write", "terminal", "notify"])
             XCTAssertEqual(request.descriptions.count, request.permissions.count)
         }
-        for permission in ["files.read", "terminal", "notify"] {
+        for permission in ["files.read", "files.write", "terminal", "notify"] {
             let decision = try await ready.store.decision(
                 pluginID: "neo",
                 version: "3.0.0",
@@ -606,26 +556,21 @@ final class FilesPluginIntegrationTests: XCTestCase {
         await ready.host.shutdownAll()
     }
 
-    // MARK: - Missing tools, home consent, denied permission
+    // MARK: - No external tools, home consent, denied permission
 
-    func testMissingToolInstallRowInvokesHostTerminal() async throws {
+    func testSearchWorksWithoutFdOrFzfOnPath() async throws {
         let ready = try await makeReadyFixture(ids: ["neo"])
-        setenv("PALETTE_FD_PATH", "/nonexistent/palette-fd", 1)
+        let fixtures = ["alpha.swift", "beta-notes.md", "gamma.txt"]
+        for name in fixtures {
+            try writeFixtureText("x", to: ready.home.appendingPathComponent(name))
+        }
+        XCTAssertFalse(FileManager.default.isExecutableFile(atPath: ready.bin.appendingPathComponent("fd").path))
+        XCTAssertFalse(FileManager.default.isExecutableFile(atPath: ready.bin.appendingPathComponent("fzf").path))
         let hostRegistry = registry(host: ready.host)
-        let result = await hostRegistry.search(raw: "/edit foo")
-        let row = try XCTUnwrap(result.items.first)
-        XCTAssertEqual(row.id, "install-tools")
-        XCTAssertEqual(row.title, "Install fd")
-        XCTAssertEqual(row.subtitle, "Missing fd — run brew install fd fzf")
-        XCTAssertEqual(row.icon, .symbol("exclamationmark.triangle"))
-        XCTAssertEqual(row.actions.map(\.id), ["install"])
-        XCTAssertEqual(row.actions.first?.kind, .custom)
-        XCTAssertEqual(row.actions.first?.value, .text("install"))
-
-        let provider = try provider(ready.host, id: "neo")
-        try await provider.activate(row, action: row.actions[0])
-        let terminals = ready.bridge.terminals
-        XCTAssertEqual(terminals.last?.command, ["brew", "install", "fd", "fzf"])
+        let result = await searchSettled(hostRegistry, raw: "/edit alpha")
+        XCTAssertFalse(result.items.contains { $0.id == "install-tools" })
+        XCTAssertFalse(result.items.contains { $0.title == "Install fd" })
+        XCTAssertEqual(result.items.first { $0.id == ready.home.appendingPathComponent("alpha.swift").path }?.title, "alpha.swift")
         await ready.host.shutdownAll()
     }
 
@@ -662,7 +607,7 @@ final class FilesPluginIntegrationTests: XCTestCase {
         XCTAssertTrue(ready.host.diagnostics.contains { $0.message.localizedCaseInsensitiveContains("denied") })
         let requests = await ready.consent.requests
         XCTAssertEqual(requests.count, 1)
-        XCTAssertEqual(Set(requests.first?.permissions ?? []), ["files.read", "terminal", "notify"])
+        XCTAssertEqual(Set(requests.first?.permissions ?? []), ["files.read", "files.write", "terminal", "notify"])
         let decision = try await ready.store.decision(
             pluginID: "neo",
             version: "3.0.0",
@@ -686,9 +631,13 @@ final class FilesPluginIntegrationTests: XCTestCase {
         let coldStart = Date()
         let cold = await hostRegistry.search(raw: "/edit")
         let coldElapsed = Date().timeIntervalSince(coldStart)
-        XCTAssertTrue(cold.items.contains { $0.id.hasSuffix(":indexing") })
-        XCTAssertLessThan(coldElapsed, 2.0, "cold query returns the indexing row without waiting for the walk")
-        await fulfillment(of: [updated], timeout: 15)
+        XCTAssertLessThan(coldElapsed, 2.0, "cold query returns without waiting for the walk")
+        if cold.items.contains(where: { $0.id.hasSuffix(":indexing") }) {
+            await fulfillment(of: [updated], timeout: 15)
+        } else {
+            // Prewarm may already have finished the background walk.
+            XCTAssertEqual(cold.items.count, 1000)
+        }
 
         let clock = ContinuousClock()
         let warmStart = clock.now
@@ -703,6 +652,7 @@ final class FilesPluginIntegrationTests: XCTestCase {
         let cacheDir = ready.paths.cacheDir.appendingPathComponent("Paths")
         let cached = try FileManager.default.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: nil)
         XCTAssertEqual(cached.count, 1)
+        XCTAssertEqual(cached.first?.pathExtension, "sqlite")
         await ready.host.shutdownAll()
 
         // A fresh host (next launch) serves the disk snapshot without returning
@@ -868,4 +818,184 @@ final class FilesPluginIntegrationTests: XCTestCase {
         }
         await ready.host.shutdownAll()
     }
+
+    // MARK: - File operations, drag payload and multi-select
+
+    private func action(_ id: String, on item: PaletteItem) throws -> PaletteAction {
+        try XCTUnwrap(item.actions.first { $0.id == id }, "missing action \(id) on \(item.title); have \(item.actions.map(\.id))")
+    }
+
+    private func waitForRow(
+        _ registry: ProviderRegistry,
+        raw: String,
+        id: String,
+        present: Bool = true,
+        timeout: TimeInterval = 10
+    ) async -> RegistrySearchResult? {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let result = await searchSettled(registry, raw: raw, timeout: max(1, deadline.timeIntervalSinceNow))
+            let has = result.items.contains { $0.id == id }
+            if has == present { return result }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        return nil
+    }
+
+    func testFileOperationsThroughPluginInvokeAndRefresh() async throws {
+        let ready = try await makeReadyFixture(ids: ["neo"])
+        let home = ready.home
+        let original = home.appendingPathComponent("notes.md")
+        try writeFixtureText("one", to: original)
+        let registry = registry(host: ready.host)
+        let provider = try provider(ready.host, id: "neo")
+
+        let initial = await searchSettled(registry, raw: "/edit")
+        let row = try XCTUnwrap(initial.items.first { $0.id == original.path })
+        XCTAssertEqual(row.actions.map(\.id), [
+            "open", "reveal", "copy-extra", "term-here",
+            "rename", "duplicate", "move-to", "copy-to", "trash",
+        ])
+        XCTAssertTrue(row.isSelectable)
+        XCTAssertEqual(FileDragPayload.path(for: row), original.path)
+
+        // Rename prompts, reports, and refreshes the index to the new path.
+        ready.bridge.enqueuePrompt("renamed.md")
+        let renamed = try await provider.invoke(item: row, action: try action("rename", on: row))
+        XCTAssertTrue(renamed.ok, renamed.message ?? "")
+        let renamedURL = home.appendingPathComponent("renamed.md")
+        XCTAssertEqual(try String(contentsOf: renamedURL, encoding: .utf8), "one")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: original.path))
+        XCTAssertEqual(ready.bridge.prompts.last?.title, "Rename “notes.md”")
+        XCTAssertTrue(ready.bridge.notifications.contains { $0.contains("Renamed “notes.md” to “renamed.md”") })
+        let afterRenameResult = await waitForRow(registry, raw: "/edit", id: renamedURL.path)
+        let renamedRow = try XCTUnwrap(afterRenameResult?.items.first { $0.id == renamedURL.path })
+
+        // Rename conflict fails loudly, leaves both files untouched, and reports an error.
+        let other = home.appendingPathComponent("other.md")
+        try writeFixtureText("other", to: other)
+        ready.bridge.enqueuePrompt("other.md")
+        let conflict = try await provider.invoke(item: renamedRow, action: try action("rename", on: renamedRow))
+        XCTAssertFalse(conflict.ok)
+        XCTAssertTrue(conflict.message?.contains("already exists") == true)
+        XCTAssertEqual(try String(contentsOf: renamedURL, encoding: .utf8), "one")
+        XCTAssertEqual(try String(contentsOf: other, encoding: .utf8), "other")
+        XCTAssertTrue(ready.bridge.notifications.contains { $0.contains("already exists") })
+
+        // Duplicate adds a “ copy” suffix and a second duplicate numbers it.
+        let dup1 = try await provider.invoke(item: renamedRow, action: try action("duplicate", on: renamedRow))
+        XCTAssertTrue(dup1.ok, dup1.message ?? "")
+        let copy1 = home.appendingPathComponent("renamed copy.md")
+        XCTAssertEqual(try String(contentsOf: copy1, encoding: .utf8), "one")
+        let dup2 = try await provider.invoke(item: renamedRow, action: try action("duplicate", on: renamedRow))
+        XCTAssertTrue(dup2.ok, dup2.message ?? "")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: home.appendingPathComponent("renamed copy 2.md").path))
+        XCTAssertTrue(ready.bridge.notifications.contains { $0.contains("Duplicated as “renamed copy.md”") })
+
+        // Copy to a folder is collision-safe and never overwrites.
+        let copyDest = home.appendingPathComponent("CopyDest", isDirectory: true)
+        try FileManager.default.createDirectory(at: copyDest, withIntermediateDirectories: true)
+        ready.bridge.enqueuePrompt(copyDest.path)
+        let copied = try await provider.invoke(item: renamedRow, action: try action("copy-to", on: renamedRow))
+        XCTAssertTrue(copied.ok, copied.message ?? "")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copyDest.appendingPathComponent("renamed.md").path))
+        ready.bridge.enqueuePrompt(copyDest.path)
+        let copiedAgain = try await provider.invoke(item: renamedRow, action: try action("copy-to", on: renamedRow))
+        XCTAssertTrue(copiedAgain.ok, copiedAgain.message ?? "")
+        XCTAssertEqual(try String(contentsOf: copyDest.appendingPathComponent("renamed.md"), encoding: .utf8), "one")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copyDest.appendingPathComponent("renamed copy.md").path))
+        XCTAssertTrue(ready.bridge.notifications.contains { $0.contains("Copied “renamed.md”") })
+
+        // A missing or non-directory destination fails visibly and leaves the source.
+        ready.bridge.enqueuePrompt(home.appendingPathComponent("MissingDir").path)
+        let badMove = try await provider.invoke(item: renamedRow, action: try action("move-to", on: renamedRow))
+        XCTAssertFalse(badMove.ok)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: renamedURL.path))
+        XCTAssertTrue(ready.bridge.notifications.contains { $0.contains("Not an existing folder") })
+
+        // Move to a folder removes the source and reports success.
+        let moveDest = home.appendingPathComponent("MoveDest", isDirectory: true)
+        try FileManager.default.createDirectory(at: moveDest, withIntermediateDirectories: true)
+        ready.bridge.enqueuePrompt(moveDest.path)
+        let moved = try await provider.invoke(item: renamedRow, action: try action("move-to", on: renamedRow))
+        XCTAssertTrue(moved.ok, moved.message ?? "")
+        let movedURL = moveDest.appendingPathComponent("renamed.md")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: renamedURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: movedURL.path))
+        XCTAssertTrue(ready.bridge.notifications.contains { $0.contains("Moved “renamed.md”") })
+        let afterMoveResult = await waitForRow(registry, raw: "/edit", id: movedURL.path)
+        let movedRow = try XCTUnwrap(afterMoveResult?.items.first { $0.id == movedURL.path })
+
+        // Trash requires confirmation; cancelling leaves the file in place.
+        ready.bridge.setConfirmResult(false)
+        let cancelled = try await provider.invoke(item: movedRow, action: try action("trash", on: movedRow))
+        XCTAssertTrue(cancelled.ok)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: movedURL.path))
+        let confirmation = try XCTUnwrap(ready.bridge.confirmations.last)
+        XCTAssertTrue(confirmation.destructive)
+        XCTAssertTrue(confirmation.title.contains("Move “renamed.md” to the Trash?"))
+        XCTAssertEqual(confirmation.confirmTitle, "Move to Trash")
+
+        // Rejecting a nonexistent path never prompts.
+        let promptCount = ready.bridge.prompts.count
+        let missing = PaletteAction(
+            id: "rename",
+            title: "Rename…",
+            kind: .custom,
+            value: .object(["path": home.appendingPathComponent("gone.md").path])
+        )
+        let missingResult = try await provider.invoke(item: movedRow, action: missing)
+        XCTAssertFalse(missingResult.ok)
+        XCTAssertEqual(ready.bridge.prompts.count, promptCount)
+        XCTAssertTrue(ready.bridge.notifications.contains { $0.contains("No longer exists") })
+        await ready.host.shutdownAll()
+    }
+
+    func testSelectedIDsRoundTripAndBatchActionsThroughPlugin() async throws {
+        let ready = try await makeReadyFixture(ids: ["neo"])
+        let home = ready.home
+        let alpha = home.appendingPathComponent("alpha.txt")
+        let beta = home.appendingPathComponent("beta.txt")
+        try writeFixtureText("alpha", to: alpha)
+        try writeFixtureText("beta", to: beta)
+        let registry = registry(host: ready.host)
+        let provider = try provider(ready.host, id: "neo")
+
+        let initial = await searchSettled(registry, raw: "/edit")
+        XCTAssertFalse(initial.items.contains { $0.id == "neo:selection" })
+
+        let selected = await registry.search(raw: "/edit", selectedIDs: [alpha.path, beta.path])
+        let batch = try XCTUnwrap(selected.items.first { $0.id == "neo:selection" })
+        XCTAssertEqual(batch.title, "2 items selected")
+        XCTAssertFalse(batch.isSelectable)
+        XCTAssertEqual(batch.actions.map(\.id), [
+            "copy-selected-paths", "move-selected", "copy-selected", "trash-selected",
+        ])
+        let copiedPaths = try XCTUnwrap(batch.primaryAction)
+        XCTAssertEqual(copiedPaths.kind, .copyText)
+        XCTAssertEqual(Set(copiedPaths.value.text?.split(separator: "\n").map(String.init) ?? []), [alpha.path, beta.path])
+        let copyAction = try XCTUnwrap(batch.actions.first { $0.id == "copy-selected" })
+        XCTAssertEqual(copyAction.kind, .custom)
+        XCTAssertEqual(Set(copyAction.value.list ?? []), [alpha.path, beta.path])
+        let moveAction = try XCTUnwrap(batch.actions.first { $0.id == "move-selected" })
+        XCTAssertEqual(moveAction.kind, .custom)
+        XCTAssertEqual(Set(moveAction.value.list ?? []), [alpha.path, beta.path])
+
+        let dest = home.appendingPathComponent("BatchDest", isDirectory: true)
+        try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+        ready.bridge.enqueuePrompt(dest.path)
+        let moved = try await provider.invoke(item: batch, action: moveAction)
+        XCTAssertTrue(moved.ok, moved.message ?? "")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: alpha.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: beta.path))
+        XCTAssertEqual(try String(contentsOf: dest.appendingPathComponent("alpha.txt"), encoding: .utf8), "alpha")
+        XCTAssertEqual(try String(contentsOf: dest.appendingPathComponent("beta.txt"), encoding: .utf8), "beta")
+        XCTAssertTrue(ready.bridge.notifications.contains { $0.contains("Moved 2 items") })
+
+        // Selected ids that vanish from the results do not keep a batch row.
+        let none = await registry.search(raw: "/edit", selectedIDs: ["/not/selected"])
+        XCTAssertFalse(none.items.contains { $0.id == "neo:selection" })
+        await ready.host.shutdownAll()
+    }
+
 }

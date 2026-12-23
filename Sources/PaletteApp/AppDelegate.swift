@@ -182,6 +182,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var launcher: LauncherService!
     private var pasteboard: PasteboardService!
     private var clipboardMonitor: ClipboardMonitor?
+    private var snippetExpander: SnippetAutoExpander?
+    private var lastSnippetsModification: Date?
     private var registry: ProviderRegistry!
     /// Every loaded provider, including disabled ones, so Settings can edit
     /// their aliases and show their real names and triggers.
@@ -271,6 +273,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var maintenanceRunning = false
     private var launchMaintenanceTask: Task<Void, Never>?
     private let launchMaintenance = LaunchMaintenanceGate()
+    /// Context captured by the Actions-for-selection hotkey; read by `/selection`.
+    private let selectionBox = SelectionContextBox()
+    /// `palette://` links that arrived before the panel existed.
+    private var pendingPaletteURLs: [URL] = []
     private var pendingLaunchStatus: String?
     private var lastConfigModification: Date?
     private var lastThemesSignature: Date?
@@ -418,9 +424,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         retireLegacySeededNeofProvider()
         seedCommandsFile()
         seedBookmarksFile()
+        seedQuicklinksFile()
         launcher = LauncherService()
         pasteboard = PasteboardService()
         pasteboard.stateFile = paths.stateDir.appendingPathComponent("clipboard-clear.json")
+        pasteboard.autoClearAfterMs = configuration.clipboard.autoClearSeconds * 1_000
+        pasteboard.onPermissionPrompt = { SystemPermissionPromptGuard.shared.begin() }
         pasteboard.resumePendingClear()
 
         Log.shared.info("Accessibility trusted=\(pasteboard.isAccessibilityTrusted)", source: "app")
@@ -528,6 +537,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         themeManager.searchPlaceholder = configuration.searchPlaceholder
         timerService.configure(sound: configuration.timer.sound, notifications: configuration.timer.notify)
         captureService.requestsPermission = !isScriptMode
+        captureService.onPermissionPrompt = { SystemPermissionPromptGuard.shared.begin() }
         captureService.config = configuration.capture
         // A timer that outlived a quit resumes here; one that expired while the
         // app was closed announces itself once and is cleared.
@@ -607,6 +617,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         searchController.onRecognizeLastScreenshot = { [weak self] openLink in
             await self?.captureHostRecognizeLastScreenshot(openLink: openLink)
+        }
+        searchController.onReadSelection = { [weak self] in
+            self?.showSelectionActions()
+        }
+        searchController.onAskSelection = { [weak self] question in
+            guard let self else { return }
+            self.panel?.hide(activatePrevious: false)
+            self.showAskWindow(question: question)
         }
         searchController.observeTimerTicks()
         searchController.onFirstSearchCompleted = { [weak self] in
@@ -712,6 +730,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installHotKey()
         checkDefaultProviderTools()
         configureClipboard()
+        configureSnippetExpansion()
         buildStatusItem()
         updates.onAvailabilityChange = { [weak self] in self?.statusPanel?.refreshSoon() }
         updates.start(
@@ -765,6 +784,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task.detached(priority: .utility) {
                 await LoginItemReconciler.registerOnFirstLaunch()
             }
+        }
+
+        if !pendingPaletteURLs.isEmpty {
+            let queued = pendingPaletteURLs
+            pendingPaletteURLs = []
+            for url in queued { handlePaletteURL(url) }
         }
 
         if ProcessInfo.processInfo.environment["PALETTE_SCRIPT"] != nil {
@@ -971,6 +996,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     NotificationCenter.default.post(name: .paletteSettingsClearSearch, object: nil)
                 } else if step == "clipboard" {
                     self.showClipboard()
+                } else if step == "selection" {
+                    self.showSelectionActions()
+                } else if let value = step.dropPrefix("palette_url="), let url = URL(string: value) {
+                    self.handlePaletteURL(url)
                 } else if let value = step.dropPrefix("clipboard_test=") {
                     // Script-only: exercises the persisted clear window.
                     let parts = value.split(separator: "|", maxSplits: 1).map(String.init)
@@ -2136,6 +2165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         KittyFontCache.shared.stop()
         cronScheduler?.stop()
         clipboardMonitor?.stop()
+        snippetExpander?.stop()
         stopSocketServer()
         hotkeyManagers.values.forEach { $0.unregister() }
         // A draft that was never explicitly closed must survive the quit.
@@ -2498,7 +2528,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         providers.append(AppProvider(index: appIndex, launcher: launcher, bridge: hostProxy))
         providers.append(CalculatorProvider())
-        providers.append(EmojiProvider())
+        providers.append(EmojiProvider(usageFile: paths.stateDir.appendingPathComponent("emoji-usage.json")))
         providers.append(ScratchpadProvider(store: store, bridge: hostProxy))
         providers.append(TerminalProvider())
         providers.append(KeepAwakeProvider(service: keepAwake, bridge: hostProxy, launcher: launcher))
@@ -2538,9 +2568,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             shellCache: CronShellCache.shared
         ))
         providers.append(BookmarkProvider())
+        providers.append(SelectionProvider(
+            box: selectionBox,
+            engines: configuration.webSearchEngines,
+            webSearchEnabled: configuration.webSearchEnabled
+        ))
+        providers.append(QuicklinkProvider(fileURL: paths.quicklinksFile, bridge: hostProxy))
         providers.append(AtlasProvider(bridge: hostProxy))
         providers.append(ZellijProvider(terminal: configuration.terminal, launcher: launcher, bridge: hostProxy))
         providers.append(PortProvider(launcher: launcher, bridge: hostProxy))
+        providers.append(ProcessProvider(bridge: hostProxy))
+        providers.append(DictionaryProvider())
+        providers.append(NowPlayingProvider(bridge: hostProxy))
+        providers.append(ContactsProvider())
+        providers.append(CalendarProvider(bridge: hostProxy))
+        providers.append(RemindersProvider(bridge: hostProxy))
+        providers.append(MenuProvider(bridge: hostProxy))
         providers.append(CommandProvider(launcher: launcher, bridge: hostProxy, terminal: configuration.terminal))
         providers.append(ProjectProvider(launcher: launcher, bridge: hostProxy, terminal: configuration.terminal))
         providers.append(RecentProvider(store: store, launcher: launcher, editor: configuration.editorOpenWith))
@@ -2749,7 +2792,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let keys = binding.keys.trimmingCharacters(in: .whitespaces)
             guard !keys.isEmpty else { continue }
             let value = binding.value.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !value.isEmpty else {
+            guard !value.isEmpty || binding.action == .selection else {
                 Log.shared.warn("Binding '\(keys)' skipped: keys and a value are required.", source: "hotkey")
                 continue
             }
@@ -2839,6 +2882,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if !launcher.openURL(binding.value) {
                 reportBindingFailure("Binding URL is not valid: \(binding.value)")
             }
+        case .selection:
+            showSelectionActions()
+        }
+    }
+
+    /// Captures the frontmost app's selected text (or Finder's selected files),
+    /// then opens `/selection` with those actions. AX is checked before use, and
+    /// a missing permission is requested visibly instead of failing silently.
+    private func showSelectionActions() {
+        guard let searchController else { return }
+        let box = selectionBox
+        // Retrying while the panel is open must read the app that was
+        // frontmost before Palette, not Palette itself.
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let front = NSWorkspace.shared.frontmostApplication
+        let target: NSRunningApplication?
+        if let front, front.processIdentifier != ownPID {
+            target = front
+        } else if let previous = panel?.previousApplication, !previous.isTerminated {
+            target = previous
+        } else {
+            target = front
+        }
+        let bundleID = target?.bundleIdentifier
+        let pid = target?.processIdentifier
+        let requestAccessibility = !isScriptMode
+        Task { @MainActor [weak self] in
+            let result = await Task.detached(priority: .userInitiated) {
+                SelectionCapture.capture(
+                    frontmostBundleID: bundleID,
+                    frontmostPID: pid,
+                    ax: SystemAXReader(),
+                    finder: ScriptFinderSelection()
+                )
+            }.value
+            guard let self else { return }
+            box.set(result)
+            if result == .accessibilityDenied, requestAccessibility {
+                self.pasteboard.requestAccessibility()
+            }
+            self.panel?.show()
+            searchController.openSelection()
         }
     }
 
@@ -3889,6 +3974,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func configureClipboard() {
+        pasteboard?.autoClearAfterMs = configuration.clipboard.autoClearSeconds * 1_000
         guard !isScriptMode, configuration.clipboard.enabled else {
             clipboardMonitor?.stop()
             clipboardMonitor = nil
@@ -3931,6 +4017,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         monitor.start(intervalMs: configuration.clipboard.pollMs, preserveChangeCount: clipboardMonitor != nil)
         clipboardMonitor = monitor
+    }
+
+    /// Snippet auto-expansion stays off unless `[snippets] auto_expand = true`.
+    /// Scripted runs never start the event tap.
+    private func configureSnippetExpansion() {
+        guard !isScriptMode, configuration.snippets.autoExpand else {
+            snippetExpander?.stop()
+            return
+        }
+        let expander: SnippetAutoExpander
+        if let existing = snippetExpander {
+            expander = existing
+        } else {
+            let created = SnippetAutoExpander()
+            created.onStatus = { [weak self] message in
+                Task { @MainActor [weak self] in
+                    self?.searchController?.setStatus(message, duration: 8)
+                }
+            }
+            snippetExpander = created
+            expander = created
+        }
+        expander.configure(
+            enabled: true,
+            snippets: loadSnippetsForExpansion(),
+            delimiters: configuration.snippets.delimiters
+        )
+    }
+
+    private func reloadSnippetsForExpansion() {
+        guard !isScriptMode, configuration.snippets.autoExpand, let expander = snippetExpander else { return }
+        expander.reload(
+            snippets: loadSnippetsForExpansion(),
+            delimiters: configuration.snippets.delimiters
+        )
+    }
+
+    private func loadSnippetsForExpansion() -> [SnippetRecord] {
+        let store = SnippetStore(fileURL: paths.configDir.appendingPathComponent("snippets.toml"))
+        do {
+            return try store.load()
+        } catch {
+            Log.shared.warn(
+                "Could not load snippets for auto-expansion: \(error.localizedDescription)",
+                source: "snippets"
+            )
+            return []
+        }
     }
 
     private func providerSettingsInfo() -> [ProviderSettingsInfo] {
@@ -4037,6 +4171,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } catch {
             Log.shared.warn("Could not seed bookmarks.toml: \(error.localizedDescription)", source: "providers")
         }
+    }
+
+    private func seedQuicklinksFile() {
+        let file = paths.quicklinksFile
+        guard !FileManager.default.fileExists(atPath: file.path) else { return }
+        do {
+            try FileManager.default.createDirectory(at: paths.configDir, withIntermediateDirectories: true)
+            try QuicklinkProvider.example.write(to: file, atomically: true, encoding: .utf8)
+        } catch {
+            Log.shared.warn("Could not seed quicklinks.toml: \(error.localizedDescription)", source: "providers")
+        }
+    }
+
+    // MARK: - palette:// URLs
+
+    public func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls { handlePaletteURL(url) }
+    }
+
+    /// Applies the explicit `palette://` allowlist (search, provider, quicklink).
+    /// Unknown links are refused with visible feedback; nothing runs a shell.
+    private func handlePaletteURL(_ url: URL) {
+        guard searchController != nil, panel != nil else {
+            pendingPaletteURLs.append(url)
+            return
+        }
+        guard let command = PaletteURL.parse(url.absoluteString) else {
+            Log.shared.warn("Unsupported palette:// URL rejected: \(url.absoluteString)", source: "url")
+            showFeedback("Unsupported palette:// link", logSource: "url")
+            return
+        }
+        let query = PaletteURL.query(for: command, prefix: configuration.providerPrefix)
+        panel.show()
+        searchController.openPalette(query: query)
     }
 
     // MARK: - First-run prompts
@@ -4443,7 +4611,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             keepAwakeClamshellRequiresPower: keepAwakeStatus.clamshellRequiresPower,
             updateVersion: updates.available?.version,
             updateIsChannelSwitch: updates.available?.isChannelSwitch ?? false,
-            updateTargetChannel: updates.available?.channel
+            updateTargetChannel: updates.available?.channel,
+            updateDismissed: updates.isUpdateNoticeDismissed
         )
     }
 
@@ -4457,6 +4626,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             togglePalette()
         case .updatePalette:
             updatePalette()
+        case .dismissUpdate:
+            updates.dismissUpdateNotice()
         case .releaseNotes:
             openReleaseNotes()
         case .reloadConfig:
@@ -4532,7 +4703,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let timer = Timer(timeInterval: 30 * 60, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.runDatabaseMaintenance()
-                // The daily gate and failure backoff live in UpdateService, so
+                // The 12-hour window and failure backoff live in UpdateService, so
                 // a long-running app still checks without a relaunch.
                 self?.updates.checkAutomatically()
             }
@@ -5319,6 +5490,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         watcherSetupTask?.cancel()
         let configURL = paths.configFile
         let cronURL = paths.cronFile
+        let snippetsURL = paths.configDir.appendingPathComponent("snippets.toml")
         let themesURL = paths.themesDir
         let providersURL = paths.providersDir
         let pluginsURL = paths.pluginsDir
@@ -5327,6 +5499,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 (
                     Self.modificationDate(configURL),
                     Self.modificationDate(cronURL),
+                    Self.modificationDate(snippetsURL),
                     Self.themesSignature(at: themesURL),
                     Self.providersSignature(at: providersURL),
                     Self.pluginsSignature(at: pluginsURL)
@@ -5335,9 +5508,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard !Task.isCancelled, let self else { return }
             self.lastConfigModification = baseline.0
             self.lastCronModification = baseline.1
-            self.lastThemesSignature = baseline.2
-            self.lastProvidersSignature = baseline.3
-            self.lastPluginsSignature = baseline.4
+            self.lastSnippetsModification = baseline.2
+            self.lastThemesSignature = baseline.3
+            self.lastProvidersSignature = baseline.4
+            self.lastPluginsSignature = baseline.5
             self.startWatchers()
         }
     }
@@ -5370,9 +5544,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func handleConfigWatch() {
         let configURL = paths.configFile
         let cronURL = paths.cronFile
+        let snippetsURL = paths.configDir.appendingPathComponent("snippets.toml")
         Task { @MainActor [weak self] in
             let stamps = await Task.detached(priority: .utility) {
-                (Self.modificationDate(configURL), Self.modificationDate(cronURL))
+                (
+                    Self.modificationDate(configURL),
+                    Self.modificationDate(cronURL),
+                    Self.modificationDate(snippetsURL)
+                )
             }.value
             guard let self else { return }
             if stamps.0 != self.lastConfigModification {
@@ -5383,6 +5562,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if stamps.1 != self.lastCronModification {
                 self.lastCronModification = stamps.1
                 Task { @MainActor [weak self] in await self?.cronScheduler?.reload() }
+            }
+            if stamps.2 != self.lastSnippetsModification {
+                self.lastSnippetsModification = stamps.2
+                self.reloadSnippetsForExpansion()
             }
         }
     }
@@ -5561,6 +5744,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Scripted runs leave Carbon alone.
         installHotKey()
         configureClipboard()
+        configureSnippetExpansion()
         if refreshSettings { refreshSettingsWindow() }
         if let parseError = configErrorMessage {
             // Never say "reloaded" when defaults were substituted for a file

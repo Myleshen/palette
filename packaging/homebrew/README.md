@@ -149,10 +149,17 @@ is faster and matches how other launchers are distributed.
 
 ## Signing
 
-The app is signed with `codesign --sign -` because notarization requires a paid
-Apple Developer account. The tap's `postflight` clears the download quarantine
-so the app opens normally. A manual zip download may still be quarantined; allow
-it in System Settings > Privacy & Security.
+By default the app is signed with `codesign --sign -` because notarization
+requires a paid Apple Developer account. The tap's `postflight` clears the
+download quarantine so the app opens normally. A manual zip download may still
+be quarantined; allow it in System Settings > Privacy & Security.
+
+Release CI can instead sign with a Developer ID, notarize and staple when the
+five secrets documented in README → Publishing a release → **Optional Developer
+ID signing and notarization** are configured (see ADR 0013). Without them the
+ad-hoc fallback above is unchanged. If a notarized release ships, update the
+cask caveats and `postflight` manually to stop clearing quarantine and stop
+calling the app ad-hoc.
 
 Each cask installs the full app bundle, including the `palette` helper at
 `Palette.app/Contents/Helpers/palette` and the bundled agent skills under
@@ -168,6 +175,6 @@ nothing else does.
 
 ## Dependencies
 
-`fd` and `fzf` are declared as Cask dependencies because `/neo` and `/neof` need
-them. `zellij`, `kitty`, and `bw` stay optional: the relevant providers show an
-install row if they are missing.
+Palette has no Cask formula dependencies: `/neo` and `/neof` use the built-in
+file indexer and ranker. `zellij`, `kitty`, `gh`, `devx`, and `bw` stay
+optional: the relevant providers show an install row if they are missing.

@@ -41,17 +41,24 @@ final class UpdateTests: XCTestCase {
         }
     }
 
-    func testAutomaticCheckWaitsTwentyFourHours() {
+    func testAutomaticCheckWaitsTwelveHours() {
+        XCTAssertEqual(UpdatePolicy.checkInterval, 12 * 60 * 60)
         let now = Date()
         XCTAssertTrue(UpdatePolicy.isCheckDue(lastCheck: nil, now: now))
         XCTAssertFalse(UpdatePolicy.isCheckDue(
-            lastCheck: now.addingTimeInterval(-23 * 60 * 60),
+            lastCheck: now.addingTimeInterval(-11 * 60 * 60),
             now: now
         ))
         XCTAssertTrue(UpdatePolicy.isCheckDue(
-            lastCheck: now.addingTimeInterval(-25 * 60 * 60),
+            lastCheck: now.addingTimeInterval(-13 * 60 * 60),
             now: now
         ))
+    }
+
+    func testUpdateNoticeDismissalIsPerVersion() {
+        XCTAssertTrue(UpdatePolicy.shouldShowNotice(version: "2.18.1", dismissedVersion: nil))
+        XCTAssertFalse(UpdatePolicy.shouldShowNotice(version: "2.18.1", dismissedVersion: "2.18.1"))
+        XCTAssertTrue(UpdatePolicy.shouldShowNotice(version: "2.18.2", dismissedVersion: "2.18.1"))
     }
 
     func testNotificationIsOncePerVersion() {
@@ -624,5 +631,45 @@ final class UpdateChannelTests: XCTestCase {
         }
         XCTAssertTrue(message.contains("offline") || message.contains("Couldn't"), message)
         XCTAssertEqual(service.available?.version, "2.26.0")
+    }
+
+    func testDismissedUpdateNoticePersistsForVersionUntilNextVersion() async {
+        let defaults = makeDefaults()
+        let service = UpdateService(
+            defaults: defaults,
+            currentVersion: "2.25.0",
+            fetcher: { _ in self.release("2.26.0") }
+        )
+        service.start(automatic: false, configuredChannel: .stable)
+        service.checkNow()
+        await waitUntil { service.status == .available("2.26.0") }
+        XCTAssertFalse(service.isUpdateNoticeDismissed)
+
+        service.dismissUpdateNotice()
+        XCTAssertTrue(service.isUpdateNoticeDismissed)
+        XCTAssertEqual(defaults.string(forKey: "updates.dismissedVersion"), "2.26.0")
+
+        // Relaunching and re-checking the same version stays dismissed.
+        let relaunched = UpdateService(
+            defaults: defaults,
+            currentVersion: "2.25.0",
+            fetcher: { _ in self.release("2.26.0") }
+        )
+        relaunched.start(automatic: false, configuredChannel: .stable)
+        XCTAssertTrue(relaunched.isUpdateNoticeDismissed)
+        relaunched.checkNow()
+        await waitUntil { relaunched.status == .available("2.26.0") }
+        XCTAssertTrue(relaunched.isUpdateNoticeDismissed)
+
+        // A newer version brings the notice back.
+        let newer = UpdateService(
+            defaults: defaults,
+            currentVersion: "2.25.0",
+            fetcher: { _ in self.release("2.27.0") }
+        )
+        newer.start(automatic: false, configuredChannel: .stable)
+        newer.checkNow()
+        await waitUntil { newer.status == .available("2.27.0") }
+        XCTAssertFalse(newer.isUpdateNoticeDismissed)
     }
 }

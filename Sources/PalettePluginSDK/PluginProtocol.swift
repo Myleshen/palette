@@ -401,6 +401,8 @@ public struct PluginSearchRequest: Equatable, Sendable {
     public var capability: String?
     public var bound: Bool
     public var limit: Int
+    /// Row ids the user multi-selected with Space, for selectable rows.
+    public var selectedIDs: Set<String>
     public var raw: JSONValue
 
     public init(
@@ -412,12 +414,35 @@ public struct PluginSearchRequest: Equatable, Sendable {
         limit: Int = 20,
         raw: JSONValue = .object([:])
     ) {
+        self.init(
+            requestID: requestID,
+            query: query,
+            trigger: trigger,
+            capability: capability,
+            bound: bound,
+            limit: limit,
+            selectedIDs: [],
+            raw: raw
+        )
+    }
+
+    public init(
+        requestID: JSONRPCID,
+        query: String,
+        trigger: String? = nil,
+        capability: String? = nil,
+        bound: Bool = false,
+        limit: Int = 20,
+        selectedIDs: Set<String>,
+        raw: JSONValue = .object([:])
+    ) {
         self.requestID = requestID
         self.query = query
         self.trigger = trigger
         self.capability = capability
         self.bound = bound
         self.limit = limit
+        self.selectedIDs = selectedIDs
         self.raw = raw
     }
 
@@ -432,6 +457,7 @@ public struct PluginSearchRequest: Equatable, Sendable {
             capability: hints["capability"]?.stringValue,
             bound: hints["bound"]?.boolValue ?? false,
             limit: object["limit"]?.intValue ?? 20,
+            selectedIDs: Set((object["selectedIDs"]?.arrayValue ?? []).compactMap(\.stringValue)),
             raw: params ?? .null
         )
     }

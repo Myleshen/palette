@@ -33,7 +33,7 @@ version = "1.0.0"              # semver
 protocol = 1                   # only 1 is accepted
 
 entry = ["./bin/onepassword-palette", "--stdio"]  # argv; first path is relative to the plugin directory, must be executable
-capabilities = ["passwords"]   # one or more of passwords, codehost, clipboard, appindex, files, snippets, capture, theme
+capabilities = ["passwords"]   # one or more of passwords, codehost, clipboard, appindex, files, snippets, capture, theme, command (use ["command"] with manifest triggers for utilities)
 permissions = ["clipboard", "notify", "secret.api_token"]
 priority = 30                  # trigger tie-break, higher wins
 group_order = 30               # rail group order for multi-trigger plugins
@@ -67,7 +67,10 @@ default = "Personal"
   declares five for `passwords`; GitHub declares seven for `codehost`). Triggers
   must be unique within a manifest and each must name a declared capability.
   Each capability's generic trigger (`pw`, `code`, `clip`, `apps`, `files`,
-  `snip`, `cap`, `theme`) stays owned by the kernel.
+  `snip`, `cap`, `theme`) stays owned by the kernel. `command` plugins declare
+  their own triggers and have no generic trigger; `command` is not selectable
+  in `[capabilities]`, and claiming a trigger that another plugin uses follows
+  the usual precedence (`prefer` > `priority` > smaller `id`) with a warning.
 - `permissions` accepts `clipboard`, `notify`, `terminal`, `network`,
   `files.read`, `files.write` and `secret.<key>`; unknown capabilities,
   permissions or protocol versions fail validation. Unknown keys warn.
@@ -79,15 +82,18 @@ default = "Personal"
   diagnostics and the plugin never runs; warnings still load.
   `palette plugins validate [path]` prints `error`/`warning` lines with the
   field path and exits non-zero on any error. `palette plugins new <id>
-  [--name NAME] [--template python|swift] [--dir PARENT_DIR] [--force]`
-  scaffolds a plugin directory with a valid manifest, executable `main.py` or
-  Swift template wrapper and README; it validates the manifest, defaults to the
-  plugins directory and never installs or launches the plugin. `palette plugins
-  test <path> [--query TEXT] [--action ID] [--allow PERM]... [--timeout
-  SECONDS]` runs the local handshake plus `search`/`invoke` harness, reports
-  declared versus granted permissions, denies host service calls by default
-  (`-32001`), uses a temporary `PALETTE_CONFIG_DIR` without touching
-  `plugins.db`, real config or secrets, and bounds output and runtime.
+  [--name NAME] [--template python|swift|command] [--dir PARENT_DIR]
+  [--force]` scaffolds a plugin directory with a valid manifest, executable
+  `main.py` or Swift template wrapper and README; `--template command` creates
+  a `command`-capability utility plugin. It validates the manifest, defaults to
+  the plugins directory and never installs or launches the plugin.
+  `palette plugins test <path> [--query TEXT] [--trigger TRIGGER] [--action
+  ID] [--allow PERM]... [--timeout SECONDS]` runs the local handshake plus
+  `search`/`invoke` harness, reports declared versus granted permissions,
+  denies host service calls by default (`-32001`), uses a temporary
+  `PALETTE_CONFIG_DIR` without touching `plugins.db`, real config or secrets,
+  and bounds output and runtime. `palette plugins link <path> [--force]` and
+  `palette plugins doctor` are local development/diagnostic commands.
 
 `trigger` tie-breaking: an explicit `[plugins] prefer` keyed by trigger or
 capability wins, then higher `priority`, then the lexicographically smaller
@@ -105,7 +111,7 @@ Settings → Providers:
 [providers]
 global = [
   "calc", "search", "web", "win", "zj",
-  "bookmark", "pins", "system", "timer", "awake", "cheat",
+  "bookmark", "quicklink", "pins", "system", "timer", "awake", "cheat",
 ]
 ```
 
@@ -123,19 +129,34 @@ Plugin lifecycle, permissions, secrets and the wire protocol are described in
 The bundled `Resources/Plugins/neo/plugin.toml` (`/edit`, kind `any`) and
 `Resources/Plugins/neof/plugin.toml` (`/editf`, kind `directories`) declare the
 `files` capability with the `edit` and `editf` triggers, priority 60, and the
-`files.read`, `terminal`, and `notify` permissions. `/neo`, `/editor`, `/neof`
-and `/folders` remain aliases, and `/files` is the kernel's generic `files`
-trigger (selection via `[capabilities] files = "neof"` or
+`files.read`, `files.write`, `terminal`, and `notify` permissions. `/neo`,
+`/editor`, `/neof` and `/folders` remain aliases, and `/files` is the kernel's
+generic `files` trigger (selection via `[capabilities] files = "neof"` or
 `[plugins] prefer`).
 
-The plugin walks each scope root with `fd`, ranks with `fzf` (or in-process
-below 20k entries), sends large result sets in small chunks to stay under the wire frame cap, and keeps the last snapshot
-in memory and on disk for 24 h. A query returns the snapshot immediately while
-one background refresh runs; when it finishes the plugin sends the `changed`
-notification and the launcher re-runs the visible query. Below `max_entries` the
-walk stops; a query with `freeform` offers exact absolute/`~/…`/relative paths,
-and a trailing `/` browses a directory breadth-first. Missing `fd` produces an
-install row that opens a terminal for `brew install fd fzf`.
+The plugin has no external tool dependency. It walks each scope root with a
+native POSIX enumerator (breadth-first, hidden/gitignore/scope rules applied
+during the walk, directory symlinks never followed), ranks in-process, sends
+large result sets in small chunks to stay under the wire frame cap, and keeps
+the last snapshot in memory and in a SQLite file under the cache dir for 24 h.
+A query returns the snapshot immediately while one background refresh runs;
+FSEvents invalidates the snapshot after a debounced change and when it finishes
+the plugin sends the `changed` notification so the launcher re-runs the visible
+query. Below `max_entries` the walk stops and the default depth cap is
+`max_depth` (12, per scope in `config.toml`); permission errors are skipped and
+a timed-out walk keeps its partial results. A query with `freeform` offers
+exact absolute/`~/…`/relative paths, and a trailing `/` browses a directory
+breadth-first. Opening a row records a small persisted usage boost so recently
+chosen files rank first among equal matches (and at the top of an empty query).
+File and folder rows are selectable: Space toggles them and the plugin prepends
+a batch action row (Copy Paths, Move to…, Copy to…, Move to Trash…) while
+selection is non-empty. Row actions also expose Rename…, Duplicate, Move to…,
+Copy to… and Move to Trash… through the plugin's `invoke` handler; mutations
+validate absolute existing sources and existing destination folders, never
+overwrite (collisions become ` copy`/numbered names), require confirmation for
+Trash (via `FileManager.trashItem`), report every outcome with `notify`, and
+invalidate the snapshot for the existing background refresh. Existing file rows
+can also be dragged out to Finder or other apps.
 
 Settings come from the kernel through `initialize`/`reload`:
 
@@ -362,7 +383,7 @@ chosen. Bundled groups come from `plugin.toml` (`group_order`); legacy
 | ID | Trigger | Backend | Notes |
 |---|---|---|---|
 | `apps` | — | kernel | applications, always searched for plain queries; the **Apps** rail row opens it without a prefix; `/apps` generic `appindex` trigger |
-| `calc` | `calc` | native | arithmetic; unprefixed by default |
+| `calc` | `calc` | native | arithmetic, units, currency, time zones, dates, bases, CSS and colour; unprefixed by default |
 | `pins` | — | native | pinned items, in the default allowlist |
 | `neo` | `edit` | plugin (`neo`) | files plugin: files and folders across home, freeform, opens in the configured editor (`/neo` alias, generic `/files`) |
 | `neof` | `editf` | plugin (`neof`) | files plugin: folders only (`/neof` alias, selectable for `/files`) |
@@ -397,14 +418,23 @@ chosen. Bundled groups come from `plugin.toml` (`group_order`); legacy
 | `web` | `web` | native | web apps with optional in-app global shortcuts, in the default allowlist |
 | `cron` | `cron` | native | unattended scheduled scripts from `~/.config/palette/cron.toml`: list/filter, add via prompts, run now, view last output, enable/disable, delete; runs are also managed in Settings → Scheduled scripts |
 | `bookmark` | `bookmark` | native | bookmarks from `bookmarks.toml`, opened in a normal browser window, in the default allowlist |
-| `emoji` | `emoji` | native | full Unicode emoji catalog with name search |
+| `quicklink` | `ql` | native | URL templates with arguments from `quicklinks.toml`: `/ql` lists, `/ql <keyword> <args>` resolves, keyword matches also join plain queries; only http/https/mailto, in the default allowlist |
+| `selection` | `selection` | native | actions for the last captured selection: web search, open URL, copy/paste, Ask, clipboard transforms, and Finder files (open, reveal, copy path/files); captured by the `selection` hotkey binding |
+| `emoji` | `emoji` | native | full Unicode emoji catalog with name search; persisted recents/frequency rank first |
 | `cheat` | `cheat` | native | cheatsheet folders from Settings → Cheatsheets, one level deep, QuickLook preview; in the default allowlist (plain queries) |
 | `atlas` | `atlas` | native | artifacts and docs from `~/.config/atlas/state.json`, inbox first with a review badge and document preview; `/atlas review [filter]` lists the inbox with Space-toggled checkboxes, a confirmed **Review N selected** batch (`atlas review <paths...>`) and **Mark all M reviewed** (`atlas review --all`); add it to the allowlist for plain queries |
 | `ssh` | `ssh` | native | hosts from `~/.ssh/config`; connect in the embedded terminal, one session per host that reattaches on re-run |
 | `shot` | `shot` | plugin (`shot`) | screenshot rows and actions (screen, region, window, annotate, last-screenshot OCR); UI, TCC, display chooser, annotator and OCR stay in the kernel |
 | `shots` | `shots` | native | capture directory browser (screenshots and recordings, async previews); stays in the kernel |
 | `rec` | `rec` | plugin (`rec`) | recording start/stop rows; options bar, region selector, control bar and boundary stay in the kernel |
-| `system` | `sys` | native | sleep, lock, empty trash, reload, quit |
+| `system` | `sys` | native | sleep, lock, log out, screen saver, volume, mute, dark/light/toggle appearance, Wi-Fi on/off, eject removable volumes, empty trash, reload, quit; confirmations for destructive rows |
+| `ps` | `ps` | native | running processes by name, PID or arguments; confirmed SIGTERM/SIGKILL with protections for PID ≤ 1, Palette and its parent |
+| `dict` | `dict` | native | system dictionary definitions via Dictionary Services; copy definition or word |
+| `now` | `now` | native | current Music or Spotify track (also `/music`); play/pause, next, previous; only scripts running players |
+| `contact` | `contact` | native | contacts by name, email or phone (also `/contacts`); email, copy email/phone/name; Contacts permission requested on first use |
+| `cal` | `cal` | native | upcoming calendar events for the next 14 days (also `/calendar`); copy details/title, open link, open Calendar |
+| `rem` | `rem` | native | incomplete reminders, soonest due first (also `/reminders`); copy details/title, open Reminders |
+| `menu` | `menu` | native | frontmost app's menu bar commands via Accessibility, 3 s cache; AXPress on selection; requires Accessibility permission |
 | `theme` | `theme` | plugin (`theme`) | live theme switching; generic `/theme` trigger; apply action stays kernel-owned (`theme.apply`) |
 
 The GitHub family ships as the bundled `github` plugin
@@ -483,6 +513,22 @@ directories the same way in app and CLI.
 | `theme` | `theme` | `theme` | `Resources/Plugins/theme/plugin.toml` · `theme-plugin` | permission `files.read`; priority 5 |
 | `shot` | `capture` | `shot` | `Resources/Plugins/shot/plugin.toml` · `capture-plugin` | permissions `files.read`, `notify`; priority 47 |
 | `rec` | `capture` | `rec` | `Resources/Plugins/rec/plugin.toml` · `capture-plugin` | permissions `files.read`, `notify`; priority 47 |
+| `utils` | `command` | `uuid`, `hash`, `epoch`, `base64`, `jwt`, `url` | `Resources/Plugins/utils/plugin.toml` · `utils-plugin` | no permissions; priority 52 |
+| `browser` | `command` | `tabs`, `history`, `books`, `bmarks` | `Resources/Plugins/browser/plugin.toml` · `browser-plugin` | no manifest permissions; Safari/Chromium-family tabs use macOS Automation for running browsers (Safari, Chrome, Chromium, Brave, Edge, Arc, Helium), Firefox-family tabs come from sessionstore (Firefox, Zen, LibreWolf, Waterfox, Floorp), history/bookmarks read Chromium profiles, Safari and Gecko `places.sqlite` read-only (Safari and Gecko DBs need Full Disk Access if blocked); priority 50 |
+
+`browser` is the command-capability plugin for browser data. `/tabs` reads open
+tabs from running Safari and Chromium-family browsers through AppleScript, and
+reads Firefox-family sessions (Firefox, Zen, LibreWolf, Waterfox, Floorp) from
+`sessionstore-backups` (`mozLz4` or plain JSON) without AppleScript; it never
+launches or activates a browser. `/history` reads Chromium `History` SQLite
+databases, Safari `History.db` and Gecko `places.sqlite` newest-first with a
+bounded row count; `/books` and `/bmarks` read Chromium `Bookmarks` JSON, Safari
+`Bookmarks.plist` and Gecko `places.sqlite` with folder paths in the subtitle.
+Locked history and places databases are copied to a temporary directory before
+reading; browser files are never written. Gecko profile discovery is
+case-tolerant under `~/Library/Application Support` and honours `profiles.ini`.
+Failures and Automation/Full Disk Access denials appear as visible error rows
+telling you where to grant access in System Settings → Privacy & Security.
 
 `clipboard` (`/clip`) and `appindex` (`/apps`) remain kernel-implemented and
 have no bundled plugin; `/shots` and `/ocr` also stay kernel providers. Capture
@@ -532,9 +578,11 @@ Palette.app/Contents/Helpers/palette plugins list
 Palette.app/Contents/Helpers/palette plugins validate [path]  # runs locally, no app needed
 Palette.app/Contents/Helpers/palette plugins enable <id>
 Palette.app/Contents/Helpers/palette plugins disable <id>
-Palette.app/Contents/Helpers/palette plugins install git+<url> [--ref <branch|tag>] [--force]  # local
-Palette.app/Contents/Helpers/palette plugins new <id> [--name NAME] [--template python|swift] [--dir PARENT_DIR] [--force]  # local
-Palette.app/Contents/Helpers/palette plugins test <path> [--query TEXT] [--action ID] [--allow PERM]... [--timeout SECONDS]  # local
+Palette.app/Contents/Helpers/palette plugins install git+<url> [--ref <branch|tag|commit>] [--force]  # local
+Palette.app/Contents/Helpers/palette plugins new <id> [--name NAME] [--template python|swift|command] [--dir PARENT_DIR] [--force]  # local
+Palette.app/Contents/Helpers/palette plugins test <path> [--query TEXT] [--trigger TRIGGER] [--action ID] [--allow PERM]... [--timeout SECONDS]  # local
+Palette.app/Contents/Helpers/palette plugins link <path> [--force]  # local
+Palette.app/Contents/Helpers/palette plugins doctor  # local
 Palette.app/Contents/Helpers/palette snippets list [--json]
 Palette.app/Contents/Helpers/palette snippets get <id>
 Palette.app/Contents/Helpers/palette snippets save [--id ID] --title TITLE (--text TEXT | --text-file PATH) [--keywords CSV] [--language LANG] [--json]
@@ -565,7 +613,8 @@ JSON line (`partial: true` rows followed by `partial: false`) until the final
 update or Ctrl-C, which sends the `cancel` notification.
 
 `palette plugins validate`, `palette plugins install`, `palette plugins new`,
-`palette plugins test` and the `skills` commands run locally without the app.
+`palette plugins test`, `palette plugins link`, `palette plugins doctor` and
+the `skills` commands run locally without the app.
 `palette plugins new` scaffolds a plugin directory (defaulting to the plugins
 directory, `--dir PARENT_DIR` to choose the parent) with a valid `plugin.toml`,
 executable `main.py` or Swift template wrapper and README, validates the
@@ -574,19 +623,26 @@ installs or launches the plugin. `palette plugins test` validates the manifest,
 runs the handshake plus search/invoke, reports declared versus granted
 permissions, denies host service calls by default (`-32001`), uses a temporary
 `PALETTE_CONFIG_DIR` without touching `plugins.db`, real config or secrets, and
-bounds output and runtime. `palette plugins install` shallow-clones
+bounds output and runtime. `palette plugins install` clones
 `git+<url>` (for example
 `git+https://host/plugin.git`, or `git+file:///path/to/repo` for a local repo)
 into a temp directory, requires `plugin.toml` at the repo root, validates it
 with the same rules as `validate` (id equals the plugin directory name,
 protocol 1, declared capabilities, executable entry), and atomically moves the
-tree to `plugins/<id>/`. Executable bits are preserved and `.git` is not
-copied. An existing plugin id is refused unless `--force` replaces it safely;
-any failure cleans the temp/staging directories and exits non-zero with a
-one-line error. The plugin is not launched; the running app discovers it on its
-next refresh. The `git+` URL is passed as a separate argv entry to `git clone`
-(no shell interpolation), with `--depth 1` and `--branch <ref>` when `--ref` is
-set.
+tree to `plugins/<id>/`. `--ref`/`--rev` accepts a branch, tag or commit hash;
+symlinks that escape the plugin directory are rejected. Executable bits are
+preserved and `.git` is not copied. The resolved commit is printed and stored
+in `$XDG_STATE_HOME/palette/plugin-installs.json` (0600). An existing plugin
+id is refused unless `--force` replaces it safely; any failure (including a
+bad new manifest) cleans staging and leaves the existing install untouched.
+The plugin is not launched; the running app discovers it on its next refresh.
+The `git+` URL is passed as a separate argv entry to `git clone` (no shell
+interpolation).
+`palette plugins link <path> [--force]` validates a local plugin directory and
+atomically symlinks it to `plugins/<id>/` for development. `palette plugins
+doctor` reports offline diagnostics for config, manifests, links, stale
+staging entries, trigger collisions, `plugins.db`/key permissions, the socket
+and install metadata.
 
 If the app is not running, socket commands exit 2 with `Palette is not running`
 and never auto-launch the GUI. `palette plugins validate`, `palette plugins

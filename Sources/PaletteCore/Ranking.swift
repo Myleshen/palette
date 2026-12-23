@@ -12,7 +12,34 @@ public enum Ranking {
     }
 
     public static func normalize(_ value: String) -> String {
-        value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        // ASCII fast path: path ranking folds tens of thousands of strings per
+        // keystroke, and Foundation folding is ICU-backed.
+        var isASCII = true
+        for scalar in value.unicodeScalars where scalar.value >= 128 {
+            isASCII = false
+            break
+        }
+        if isASCII {
+            let bytes = Array(value.utf8)
+            var start = 0
+            var end = bytes.count
+            while start < end, bytes[start] <= 0x20 { start += 1 }
+            while end > start, bytes[end - 1] <= 0x20 { end -= 1 }
+            var changed = false
+            var lowered = [UInt8]()
+            lowered.reserveCapacity(end - start)
+            for index in start..<end {
+                var byte = bytes[index]
+                if byte >= 0x41, byte <= 0x5A {
+                    byte += 0x20
+                    changed = true
+                }
+                lowered.append(byte)
+            }
+            if !changed, start == 0, end == bytes.count { return value }
+            return String(decoding: lowered, as: UTF8.self)
+        }
+        return value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

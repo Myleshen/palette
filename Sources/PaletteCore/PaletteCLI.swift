@@ -1,5 +1,6 @@
 import Foundation
 import Dispatch
+import TOMLKit
 
 public struct PaletteCLIUsageError: Error, Equatable, LocalizedError, Sendable {
     public var message: String
@@ -18,6 +19,8 @@ public enum PaletteCLICommand: Equatable, Sendable {
     case pluginsEnable(id: String)
     case pluginsDisable(id: String)
     case pluginsInstall(spec: String, ref: String?, force: Bool)
+    case pluginsDoctor
+    case pluginsLink(path: String, force: Bool)
     case skillsList
     case skillsPath
     case skillsInstall(names: [String], directory: String?, force: Bool)
@@ -31,7 +34,7 @@ public enum PaletteCLICommand: Equatable, Sendable {
     case agentRevoke(capabilities: [AgentCapability])
     case agentAudit(limit: Int?, json: Bool)
     case pluginsNew(id: String, name: String?, template: PluginScaffoldTemplate, parentDirectory: String?, force: Bool)
-    case pluginsTest(path: String, query: String, actionID: String?, allow: [String], timeout: Double)
+    case pluginsTest(path: String, query: String, actionID: String?, trigger: String?, allow: [String], timeout: Double)
     case snippetsList(json: Bool)
     case snippetsGet(id: String, json: Bool)
     case snippetsSave(id: String?, title: String, text: String?, textFile: String?, keywords: [String], language: String?, json: Bool)
@@ -119,7 +122,7 @@ private final class WatchControl: @unchecked Sendable {
 }
 
 public enum PaletteCLI {
-    public static let version = "3.1.0"
+    public static let version = "3.2.0"
 
     public static let usage = """
     Palette \(version)
@@ -149,11 +152,13 @@ public enum PaletteCLI {
       palette agent audit [--limit N] [--json]
       palette plugins list
       palette plugins validate [path]
-      palette plugins new <id> [--name NAME] [--template python|swift] [--dir PARENT_DIR] [--force]
-      palette plugins test <path> [--query TEXT] [--action ID] [--allow PERM]... [--timeout SECONDS]
+      palette plugins new <id> [--name NAME] [--template python|swift|command] [--dir PARENT_DIR] [--force]
+      palette plugins test <path> [--query TEXT] [--trigger TRIGGER] [--action ID] [--allow PERM]... [--timeout SECONDS]
       palette plugins enable <id>
       palette plugins disable <id>
-      palette plugins install git+<url> [--ref <branch|tag>] [--force]
+      palette plugins install git+<url> [--ref <branch|tag|commit>] [--force]
+      palette plugins doctor
+      palette plugins link <path> [--force]
       palette skills list
       palette skills path
       palette skills install <name>... [--dir <target-dir>] [--force]
@@ -168,7 +173,7 @@ public enum PaletteCLI {
       webapps    List, add or remove web apps in the running app
       cron       List, run, enable, disable or remove scheduled scripts in the running app
       agent      Inspect agent capabilities and audit, or locally allow/deny/revoke capabilities (no app needed)
-      plugins    List, enable, disable, validate, install, scaffold or test plugins from git
+      plugins    List, enable, disable, validate, install, scaffold, link, doctor or test plugins from git
       skills     List, locate or install bundled Palette skills (no running app needed)
       mcp        Run the MCP server on stdio against the running Palette app
     """
@@ -429,16 +434,18 @@ public enum PaletteCLI {
                     index += 1
                     continue
                 }
-                if argument == "--ref" || argument.hasPrefix("--ref=") {
+                if argument == "--ref" || argument.hasPrefix("--ref=")
+                    || argument == "--rev" || argument.hasPrefix("--rev=") {
+                    let option = argument.hasPrefix("--rev") ? "--rev" : "--ref"
                     let value: String
-                    if argument == "--ref" {
+                    if argument == option {
                         index += 1
                         guard index < rest.count else {
-                            throw PaletteCLIUsageError("Missing value for --ref")
+                            throw PaletteCLIUsageError("Missing value for \(option)")
                         }
                         value = rest[index]
                     } else {
-                        value = String(argument.dropFirst("--ref=".count))
+                        value = String(argument.dropFirst(option.count + 1))
                     }
                     do {
                         ref = try PalettePluginInstaller.validateRef(value)
@@ -488,7 +495,7 @@ public enum PaletteCLI {
             var template = PluginScaffoldTemplate.python
             if let raw = parsed.value("--template") {
                 guard let parsedTemplate = PluginScaffoldTemplate(rawValue: raw.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-                    throw PaletteCLIUsageError("Invalid template: \(raw) (expected python or swift)")
+                    throw PaletteCLIUsageError("Invalid template: \(raw) (expected python, swift or command)")
                 }
                 template = parsedTemplate
             }
@@ -506,10 +513,27 @@ public enum PaletteCLI {
                 force: parsed.has("--force")
             )
 
+        case "doctor":
+            let parsed = try scanArguments(rest, valueOptions: [])
+            guard parsed.positionals.isEmpty else {
+                throw PaletteCLIUsageError("Too many arguments")
+            }
+            return .pluginsDoctor
+
+        case "link":
+            let parsed = try scanArguments(rest, valueOptions: [], flagOptions: ["--force"])
+            guard let path = parsed.positionals.first, !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw PaletteCLIUsageError("Missing plugin path")
+            }
+            guard parsed.positionals.count == 1 else {
+                throw PaletteCLIUsageError("Too many arguments")
+            }
+            return .pluginsLink(path: path, force: parsed.has("--force"))
+
         case "test":
             let parsed = try scanArguments(
                 rest,
-                valueOptions: ["--query", "--action", "--allow", "--timeout"]
+                valueOptions: ["--query", "--action", "--allow", "--timeout", "--trigger"]
             )
             guard let path = parsed.positionals.first, !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw PaletteCLIUsageError("Missing plugin path")
@@ -523,6 +547,12 @@ public enum PaletteCLI {
                 let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !value.isEmpty else { throw PaletteCLIUsageError("Missing value for --action") }
                 actionID = value
+            }
+            var trigger: String?
+            if let raw = parsed.value("--trigger") {
+                let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !value.isEmpty else { throw PaletteCLIUsageError("Missing value for --trigger") }
+                trigger = try normalizeTrigger(value)
             }
             var allow: [String] = []
             for raw in parsed.allValues("--allow") {
@@ -542,6 +572,7 @@ public enum PaletteCLI {
                 path: path,
                 query: query,
                 actionID: actionID,
+                trigger: trigger,
                 allow: allow,
                 timeout: timeout
             )
@@ -1470,16 +1501,43 @@ public enum PaletteCLI {
                 stdout: stdout,
                 stderr: stderr
             )
-        case .pluginsTest(let path, let query, let actionID, let allow, let timeout):
+        case .pluginsTest(let path, let query, let actionID, let trigger, let allow, let timeout):
             return runPluginsTest(
                 path: path,
                 query: query,
                 actionID: actionID,
+                trigger: trigger,
                 allow: allow,
                 timeout: timeout,
                 stdout: stdout,
                 stderr: stderr
             )
+        case .pluginsDoctor:
+            return runPluginsDoctor(
+                paths: resolvedPaths,
+                stdout: stdout,
+                stderr: stderr
+            )
+        case .pluginsLink(let path, let force):
+            let expanded = PathExpansion.expand(path)
+            let absolute: String
+            if expanded.hasPrefix("/") {
+                absolute = expanded
+            } else {
+                absolute = FileManager.default.currentDirectoryPath + "/" + expanded
+            }
+            do {
+                let linked = try PalettePluginInstaller.link(
+                    pluginDirectory: URL(fileURLWithPath: absolute, isDirectory: true),
+                    force: force,
+                    paths: resolvedPaths
+                )
+                stdout("Linked \(linked.id) at \(linked.linkURL.path) -> \(linked.sourceURL.path)")
+                return 0
+            } catch {
+                stderr(error.localizedDescription)
+                return 1
+            }
         case .pluginsValidate(let path):
             return runPluginsValidate(
                 path: path,
@@ -1493,7 +1551,12 @@ public enum PaletteCLI {
                 stderr(error.localizedDescription)
                 return 1
             case .success(let installed):
-                stdout("Installed \(installed.id) \(installed.version) at \(installed.directory.path)")
+                if let commit = installed.commit, !commit.isEmpty {
+                    let short = String(commit.prefix(12))
+                    stdout("Installed \(installed.id) \(installed.version) at \(installed.directory.path) (commit \(short))")
+                } else {
+                    stdout("Installed \(installed.id) \(installed.version) at \(installed.directory.path)")
+                }
                 return 0
             }
         case .skillsList:
@@ -1539,6 +1602,21 @@ public enum PaletteCLI {
             }
         }
 
+        if case .mcp = command {
+            let path = socketPath ?? resolvedPaths.socketFile
+            let client = PaletteSocketClient(path: path)
+            do {
+                try client.connect()
+            } catch let error as PaletteSocketClientError where error == .notRunning {
+                stderr(PaletteSocketProtocol.notRunningMessage)
+                return 2
+            } catch {
+                stderr(error.localizedDescription)
+                return 1
+            }
+            return runMCP(client: client, version: version, stderr: stderr)
+        }
+
         let resolvedPath = socketPath ?? resolvedPaths.socketFile
         let client = PaletteSocketClient(path: resolvedPath)
         do {
@@ -1566,6 +1644,7 @@ public enum PaletteCLI {
 
         switch command {
         case .help, .pluginsValidate, .pluginsInstall,
+             .pluginsDoctor, .pluginsLink,
              .skillsList, .skillsPath, .skillsInstall,
              .agentList, .agentAllow, .agentDeny, .agentRevoke, .agentAudit,
              .pluginsNew, .pluginsTest:
@@ -1961,22 +2040,44 @@ public enum PaletteCLI {
             )
 
         case .mcp:
-            let handler = MCPHandler(
-                invoker: { method, params in
-                    do {
-                        return try await client.request(method: method, params: params)
-                    } catch let error as PaletteSocketClientError {
-                        throw JSONRPCError(code: .internalError, message: error.localizedDescription)
-                    }
-                },
-                serverVersion: version
-            )
-            let server = MCPServer(handler: handler, log: { message in
-                stderr(message)
-            })
-            server.run()
+            // Handled before the shared socket setup so the socket handshake can
+            // use the MCP client's initialize clientInfo.
             return 0
         }
+    }
+
+    // MARK: MCP
+
+    private static func runMCP(
+        client: PaletteSocketClient,
+        version: String,
+        stderr: @escaping (String) -> Void
+    ) -> Int32 {
+        let identity = MCPClientIdentity(
+            default: PaletteClientInfo(name: "mcp", version: version)
+        )
+        let connection = MCPConnection(client: client)
+        let handler = MCPHandler(
+            invoker: { method, params in
+                do {
+                    return try await connection.request(
+                        method: method,
+                        params: params,
+                        client: identity.current
+                    )
+                } catch let error as PaletteSocketClientError {
+                    throw JSONRPCError(code: .internalError, message: error.localizedDescription)
+                }
+            },
+            serverVersion: version,
+            onClientInfo: { info in identity.update(info) }
+        )
+        let server = MCPServer(handler: handler, log: { message in
+            stderr(message)
+        })
+        server.run()
+        _ = runAsync { await connection.close() }
+        return 0
     }
 
     // MARK: Agent policy (local, no app required)
@@ -2137,6 +2238,7 @@ public enum PaletteCLI {
         path: String,
         query: String,
         actionID: String?,
+        trigger: String?,
         allow: [String],
         timeout: Double,
         stdout: (String) -> Void,
@@ -2160,7 +2262,8 @@ public enum PaletteCLI {
                 query: query,
                 actionID: actionID,
                 allow: Set(allow),
-                timeout: timeout
+                timeout: timeout,
+                trigger: trigger
             ))
             stdout("Plugin test: initialized=\(report.initialized ? "yes" : "no"), rows=\(report.rowCount), actions=\(report.actionCount)")
             if !report.output.isEmpty {
@@ -2478,6 +2581,190 @@ public enum PaletteCLI {
         return "\(source): \(parts.joined(separator: ": "))"
     }
 
+    private static func runPluginsDoctor(
+        paths: PalettePaths,
+        stdout: (String) -> Void,
+        stderr: (String) -> Void
+    ) -> Int32 {
+        let fm = FileManager.default
+        var errorCount = 0
+        var warningCount = 0
+        func ok(_ message: String) { stdout("ok: \(message)") }
+        func warn(_ message: String) {
+            warningCount += 1
+            stdout("warning: \(message)")
+        }
+        func fail(_ message: String) {
+            errorCount += 1
+            stdout("error: \(message)")
+        }
+
+        var isDirectory: ObjCBool = false
+        var configSelection: [String: String] = [:]
+
+        // Config directory and config.toml diagnostics.
+        if fm.fileExists(atPath: paths.configDir.path, isDirectory: &isDirectory), isDirectory.boolValue {
+            ok("config directory: \(paths.configDir.path)")
+            if fm.fileExists(atPath: paths.configFile.path) {
+                if let text = try? String(contentsOf: paths.configFile, encoding: .utf8) {
+                    var configDiagnostics: [Diagnostic] = []
+                    do {
+                        let table = try TOMLTable(string: text)
+                        let config = try ConfigLoader.parse(table, diagnostics: &configDiagnostics)
+                        configSelection = config.capabilitySelection
+                    } catch {
+                        fail("config.toml could not be parsed: \(error.localizedDescription)")
+                    }
+                    for diagnostic in configDiagnostics {
+                        switch diagnostic.level {
+                        case .error: fail("config.toml: \(diagnostic.message)")
+                        case .warning: warn("config.toml: \(diagnostic.message)")
+                        case .info: stdout("info: config.toml: \(diagnostic.message)")
+                        }
+                    }
+                } else {
+                    fail("config.toml could not be read: \(paths.configFile.path)")
+                }
+            } else {
+                ok("config.toml not created yet (defaults apply)")
+            }
+        } else {
+            ok("config directory not created yet: \(paths.configDir.path)")
+        }
+
+        // User plugins: manifests, links, trigger collisions, stale staging.
+        var installedIDs = Set<String>()
+        var validIDs = Set<String>()
+        var triggerOwners: [String: [String]] = [:]
+        let pluginsDir = paths.pluginsDir
+        if fm.fileExists(atPath: pluginsDir.path, isDirectory: &isDirectory), isDirectory.boolValue {
+            let entries = ((try? fm.contentsOfDirectory(at: pluginsDir, includingPropertiesForKeys: nil, options: [])) ?? [])
+                .sorted { $0.path < $1.path }
+            var pluginCount = 0
+            for entry in entries {
+                let name = entry.lastPathComponent
+                if name.hasPrefix(".palette-install-")
+                    || name.hasPrefix(".palette-backup-")
+                    || name.hasPrefix(".palette-scaffold-")
+                    || name.hasPrefix(".palette-link-") {
+                    warn("stale staging entry in plugins directory: \(entry.path) (safe to remove)")
+                    continue
+                }
+                if name.hasPrefix(".") { continue }
+                if isSymbolicLink(at: entry.path) {
+                    var targetIsDirectory: ObjCBool = false
+                    if !fm.fileExists(atPath: entry.path, isDirectory: &targetIsDirectory) || !targetIsDirectory.boolValue {
+                        fail("plugin link '\(name)' points to a missing directory: \(entry.path)")
+                        continue
+                    }
+                } else {
+                    var entryIsDirectory: ObjCBool = false
+                    guard fm.fileExists(atPath: entry.path, isDirectory: &entryIsDirectory),
+                          entryIsDirectory.boolValue else { continue }
+                }
+                let manifestURL = entry.appendingPathComponent(PluginManifestLoader.manifestFileName)
+                guard fm.fileExists(atPath: manifestURL.path) else {
+                    warn("directory has no plugin.toml: \(entry.path)")
+                    installedIDs.insert(name)
+                    continue
+                }
+                let result = PluginManifestLoader.load(fromDirectory: entry)
+                for diagnostic in result.diagnostics {
+                    let line = "plugin '\(name)': \(diagnostic.rendered)"
+                    switch diagnostic.level {
+                    case .error: fail(line)
+                    case .warning: warn(line)
+                    }
+                }
+                installedIDs.insert(name)
+                if let manifest = result.manifest, result.isValid {
+                    pluginCount += 1
+                    if validIDs.contains(manifest.id) {
+                        fail("duplicate plugin id '\(manifest.id)' at \(entry.path)")
+                    }
+                    validIDs.insert(manifest.id)
+                    for trigger in manifest.triggers {
+                        triggerOwners[trigger.trigger, default: []].append(manifest.id)
+                    }
+                }
+            }
+            ok("plugins directory: \(pluginsDir.path) (\(pluginCount) valid \(pluginCount == 1 ? "plugin" : "plugins"))")
+            for (trigger, owners) in triggerOwners where Set(owners).count > 1 {
+                warn("trigger '/\(trigger)' is claimed by \(Set(owners).sorted().joined(separator: ", ")); precedence: prefer > priority > smaller id")
+            }
+        } else {
+            ok("plugins directory not created yet: \(pluginsDir.path)")
+        }
+
+        for (capability, id) in configSelection.sorted(by: { $0.key < $1.key }) where !installedIDs.contains(id) {
+            warn("[capabilities] \(capability) selects '\(id)', which is not installed in \(pluginsDir.path)")
+        }
+
+        // State: database/key permissions, socket type, install metadata.
+        if fm.fileExists(atPath: paths.stateDir.path, isDirectory: &isDirectory), isDirectory.boolValue {
+            for file in [paths.pluginsDatabaseFile, paths.stateDir.appendingPathComponent("plugins.db.key")] {
+                guard fm.fileExists(atPath: file.path) else { continue }
+                if let mode = fileMode(file.path) {
+                    if mode & 0o077 != 0 {
+                        fail("\(file.lastPathComponent) permissions are \(String(mode, radix: 8)) (expected 600)")
+                    } else {
+                        ok("\(file.lastPathComponent) permissions are 600")
+                    }
+                }
+            }
+            let socket = paths.socketFile
+            var socketInfo = stat()
+            if lstat(socket.path, &socketInfo) == 0 {
+                if (Int(socketInfo.st_mode) & 0o170000) != 0o140000 {
+                    fail("socket path exists but is not a socket: \(socket.path)")
+                } else {
+                    ok("socket path is a socket: \(socket.path)")
+                }
+            }
+            let recordsFile = PalettePluginInstaller.installRecordsFile(paths: paths)
+            if fm.fileExists(atPath: recordsFile.path) {
+                if let mode = fileMode(recordsFile.path), mode & 0o077 != 0 {
+                    warn("\(PalettePluginInstaller.installRecordsFileName) permissions are \(String(mode, radix: 8)) (expected 600)")
+                }
+                do {
+                    let records = try PalettePluginInstaller.installRecords(paths: paths)
+                    for id in records.keys.sorted() {
+                        guard let record = records[id] else { continue }
+                        if let commit = record.commit, !commit.isEmpty {
+                            stdout("ok: installed \(id) \(record.version) from commit \(commit.prefix(12))")
+                        } else {
+                            stdout("ok: installed \(id) \(record.version)")
+                        }
+                    }
+                } catch {
+                    fail("\(PalettePluginInstaller.installRecordsFileName) is not readable: \(error.localizedDescription)")
+                }
+            }
+        } else {
+            ok("state directory not created yet: \(paths.stateDir.path)")
+        }
+
+        if errorCount == 0 {
+            let suffix = warningCount > 0 ? " (\(warningCount) \(warningCount == 1 ? "warning" : "warnings"))" : ""
+            stdout("doctor: no problems found\(suffix)")
+            return 0
+        }
+        stdout("doctor: \(errorCount) \(errorCount == 1 ? "error" : "errors"), \(warningCount) \(warningCount == 1 ? "warning" : "warnings")")
+        return 1
+    }
+
+    private static func fileMode(_ path: String) -> Int? {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return nil }
+        return Int(info.st_mode) & 0o777
+    }
+
+    private static func isSymbolicLink(at path: String) -> Bool {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return false }
+        return (Int(info.st_mode) & 0o170000) == 0o120000
+    }
+
     private static func runPluginsValidate(
         path: String?,
         defaultDirectory: URL,
@@ -2501,5 +2788,71 @@ public enum PaletteCLI {
             }
             return hasErrors ? 1 : 0
         }
+    }
+}
+
+// MARK: - Lazy MCP socket connection
+
+final class MCPClientIdentity: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: PaletteClientInfo
+
+    init(default value: PaletteClientInfo) {
+        self.value = value
+    }
+
+    var current: PaletteClientInfo {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    func update(_ info: PaletteClientInfo) {
+        lock.lock()
+        value = info
+        lock.unlock()
+    }
+}
+
+actor MCPConnection {
+    private let client: PaletteSocketClient
+    private var handshake: Task<Void, Error>?
+    private var handshaked = false
+
+    init(client: PaletteSocketClient) {
+        self.client = client
+    }
+
+    func request(
+        method: String,
+        params: JSONValue,
+        client identity: PaletteClientInfo
+    ) async throws -> JSONValue {
+        try await ensureHandshake(identity: identity)
+        return try await client.request(method: method, params: params)
+    }
+
+    func close() {
+        handshake?.cancel()
+        handshake = nil
+        client.close()
+    }
+
+    private func ensureHandshake(identity: PaletteClientInfo) async throws {
+        if handshaked { return }
+        let client = self.client
+        let task: Task<Void, Error>
+        if let handshake {
+            task = handshake
+        } else {
+            let created = Task<Void, Error> {
+                _ = try await client.handshake(client: identity)
+            }
+            handshake = created
+            task = created
+        }
+        try await task.value
+        handshaked = true
+        handshake = nil
     }
 }

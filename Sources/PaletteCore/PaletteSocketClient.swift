@@ -84,6 +84,9 @@ private final class WatchState: @unchecked Sendable {
     }
 }
 
+// MARK: - Pending requests
+
+
 private final class PendingRequest: @unchecked Sendable {
     let continuation: CheckedContinuation<JSONValue, Error>
 
@@ -272,17 +275,20 @@ public final class PaletteSocketClient: @unchecked Sendable {
                     return
                 }
 
-                let limit = timeout ?? self.timeout
+                let limit = timeout ?? (PaletteSocketProtocol.agentApprovalMethods.contains(method)
+                    ? PaletteSocketProtocol.agentApprovalTimeout
+                    : self.timeout)
                 DispatchQueue.global().asyncAfter(deadline: .now() + limit) { [weak self] in
                     guard let self else { return }
                     self.resolvePending(
                         id: id,
-                        result: .failure(JSONRPCError(code: .timeout, message: "Request timed out: \(method)"))
+                        result: .failure(JSONRPCError(code: .timeout, message: "Request timed out: \(method)")),
+                        cancelServer: true
                     )
                 }
             }
         } onCancel: {
-            resolvePending(id: id, result: .failure(CancellationError()))
+            resolvePending(id: id, result: .failure(CancellationError()), cancelServer: true)
         }
     }
 
@@ -343,11 +349,24 @@ public final class PaletteSocketClient: @unchecked Sendable {
         )
     }
 
-    private func resolvePending(id: JSONRPCID, result: Result<JSONValue, Error>) {
+    private func resolvePending(
+        id: JSONRPCID,
+        result: Result<JSONValue, Error>,
+        cancelServer: Bool = false
+    ) {
         lock.lock()
         let pendingRequest = pending.removeValue(forKey: id)
+        let shouldCancel = cancelServer && !closed
         lock.unlock()
         guard let pendingRequest else { return }
+        if shouldCancel {
+            // A timed-out or cancelled waiter must not let late consent execute
+            // work; tell the server to cancel the in-flight request.
+            try? notify(
+                method: PaletteSocketProtocol.cancelMethod,
+                params: .object(["id": id.jsonValue])
+            )
+        }
         switch result {
         case .success(let value):
             pendingRequest.continuation.resume(returning: value)

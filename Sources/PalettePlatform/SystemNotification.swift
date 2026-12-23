@@ -33,6 +33,7 @@ public enum SystemNotification {
         guard claimPermissionRequest() else { return }
         // Native by necessity: macOS owns the notification permission prompt.
         Task.detached(priority: .utility) {
+            await MainActor.run { SystemPermissionPromptGuard.shared.begin() }
             let granted = (try? await UNUserNotificationCenter.current()
                 .requestAuthorization(options: [.alert, .sound])) ?? false
             setAllowed(granted)
@@ -50,6 +51,7 @@ public enum SystemNotification {
             let center = UNUserNotificationCenter.current()
             if claimPermissionRequest() {
                 // Native by necessity: macOS owns the notification permission prompt.
+                await MainActor.run { SystemPermissionPromptGuard.shared.begin() }
                 let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
                 setAllowed(granted)
                 guard granted else { return }

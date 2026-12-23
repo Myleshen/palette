@@ -280,10 +280,6 @@ final class ProviderScaleTests: XCTestCase {
     }
 
     func testFilesPluginCoreOnThousandFiles() async throws {
-        guard ToolLocator.shared.path(for: "fd") != nil,
-              ToolLocator.shared.path(for: "fzf") != nil else {
-            throw XCTSkip("fd and fzf are required for the paths scale test")
-        }
         let fx = try await fixture()
         let core = try makeFilesCore(fixture: fx)
 
@@ -303,22 +299,51 @@ final class ProviderScaleTests: XCTestCase {
         let filtered = try await core.search(query: "scale-file-0999", isBound: true, limit: 20)
         XCTAssertEqual(filtered.first?.title, "scale-file-0999.txt")
 
-        // fzf is the ranker above fzfThreshold; exercise it directly on the 1000 paths.
-        let entries = try await FDEnumerator().enumerateEntries(
+        // The native walker and in-process ranker, no fd/fzf required.
+        let entries = try await NativeEnumerator().enumerateEntries(
             scope: Scope(roots: [fx.filesDir.path], exclude: [], maxDepth: 4),
             kind: .any
         )
         XCTAssertEqual(entries.count, 1000)
         let (ranked, rankTime) = try await timed {
-            try await FzfRanker().rank(paths: entries.map(\.path), query: "scale-file-0999", limit: 10)
+            try await RankingPathRanker().rank(entries: entries, query: "scale-file-0999", limit: 10, signals: PathRankingSignals())
         }
         XCTAssertTrue(ranked.contains { $0.hasSuffix("scale-file-0999.txt") })
 
         XCTAssertLessThan(cold, 10_000)
         XCTAssertLessThan(warm, 1_000)
         XCTAssertLessThan(rankTime, 5_000)
-        report("paths (fd+ranking)", entries: 1000, cold: cold, warm: warm, results: items.count)
-        report("paths (fzf ranker)", entries: 1000, cold: rankTime, warm: nil, results: ranked.count)
+        report("paths (native+ranking)", entries: 1000, cold: cold, warm: warm, results: items.count)
+        report("paths (native ranker)", entries: 1000, cold: rankTime, warm: nil, results: ranked.count)
+    }
+
+    /// Ranking a large synthetic snapshot must stay interactive. This is a
+    /// loose budget: it catches accidental quadratic work, not micro-speed.
+    func testPathRankerLargeSnapshotSpeed() async throws {
+        var entries: [PathEntry] = []
+        entries.reserveCapacity(50_000)
+        for dir in 0..<500 {
+            for file in 0..<100 {
+                let path = "/Users/scale/dev/project-\(dir)/src/module-\(file)/scale-file-\(dir)-\(file).swift"
+                entries.append(PathEntry(path: path, isDirectory: false))
+            }
+        }
+        let ranker = RankingPathRanker()
+        let (prepared, prepareMs) = try await timed {
+            ranker.prepare(entries)
+        }
+        let (ranked, elapsed) = try await timed {
+            try await ranker.rank(
+                prepared: prepared,
+                query: "scale-file-499-99",
+                limit: 20,
+                signals: PathRankingSignals()
+            )
+        }
+        XCTAssertEqual(ranked.first?.hasSuffix("scale-file-499-99.swift"), true)
+        XCTAssertLessThan(elapsed, 3_000, "50k-entry query took \(elapsed) ms")
+        report("paths (native ranker 50k query)", entries: entries.count, cold: elapsed, warm: nil, results: ranked.count)
+        XCTAssertLessThan(prepareMs, 10_000, "one-time snapshot preparation took \(prepareMs) ms")
     }
 
     // MARK: - Clipboard
@@ -917,13 +942,9 @@ final class ProviderScaleTests: XCTestCase {
                 XCTAssertLessThan(ms, 10_000, "\(entry.query) exceeded the 10 s bound deadline")
                 slowest = max(slowest, ms)
             }
-            let hasPathsTools = ToolLocator.shared.path(for: "fd") != nil
-                && ToolLocator.shared.path(for: "fzf") != nil
-            if hasPathsTools {
-                let (neoFiltered, neoMs) = await timed { await registry.search(raw: "/neof scale-file-0999") }
-                XCTAssertTrue(neoFiltered.items.contains { $0.title == "scale-file-0999.txt" })
-                slowest = max(slowest, neoMs)
-            }
+            let (neoFiltered, neoMs) = await timed { await registry.search(raw: "/neof scale-file-0999") }
+            XCTAssertTrue(neoFiltered.items.contains { $0.title == "scale-file-0999.txt" })
+            slowest = max(slowest, neoMs)
             XCTAssertLessThan(slowest, 10_000)
             print(String(format: "SCALE\tregistry-bound-max\t-\t%.1f\t-\t-\tPASS", slowest))
 

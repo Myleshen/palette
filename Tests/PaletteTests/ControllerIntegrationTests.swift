@@ -104,6 +104,20 @@ private final class HookActionTestProvider: PaletteProvider, @unchecked Sendable
     }
 }
 
+private final class ActionObserverTestProvider: PaletteProvider, ActionObservingProvider, @unchecked Sendable {
+    let descriptor = ProviderDescriptor(id: "obs", name: "Obs", trigger: "obs", isGlobal: true)
+    private let lock = NSLock()
+    private var performed: [String] = []
+
+    var performedIDs: [String] { lock.withLock { performed } }
+
+    func search(_ request: SearchRequest) async throws -> [PaletteItem] { [] }
+
+    func didPerform(item: PaletteItem, action: PaletteAction) async {
+        lock.withLock { performed.append("\(item.id):\(action.id)") }
+    }
+}
+
 @MainActor
 final class ControllerIntegrationTests: XCTestCase {
     private var root: URL!
@@ -343,6 +357,21 @@ final class ControllerIntegrationTests: XCTestCase {
         XCTAssertEqual(cancelResult.message, "Cancelled")
         let cancelledCount = try await store.useCounts(for: [cancelledItem.stableID])[cancelledItem.stableID] ?? 0
         XCTAssertEqual(cancelledCount, 0)
+    }
+
+    func testSuccessfulActionNotifiesActionObservingProvider() async throws {
+        let provider = ActionObserverTestProvider()
+        controller.replace(registry: ProviderRegistry(providers: [provider], prefix: "/"), configuration: PaletteConfig())
+        let item = PaletteItem(id: "row", title: "Row", providerID: "obs")
+        let copy = PaletteAction(id: "copy", title: "Copy", kind: .copyText, value: .text("hi"))
+        let ok = await controller.runSocketAction(item: item, action: copy)
+        XCTAssertTrue(ok.ok)
+        XCTAssertEqual(provider.performedIDs, ["row:copy"])
+
+        let failing = PaletteAction(id: "missing", title: "Missing", kind: .copyText, value: .none)
+        let failed = await controller.runSocketAction(item: item, action: failing)
+        XCTAssertFalse(failed.ok)
+        XCTAssertEqual(provider.performedIDs, ["row:copy"], "failed actions are not recorded")
     }
 
     private func waitUntil(

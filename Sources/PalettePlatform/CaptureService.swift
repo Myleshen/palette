@@ -128,6 +128,9 @@ public final class CaptureService {
     /// Set false for scripted runs: a TCC dialog steals focus from the panel
     /// the flow is checking, and CI cannot grant Screen Recording anyway.
     public var requestsPermission = true
+    /// Called right before the Screen Recording prompt so the launcher can
+    /// drop below the system dialog.
+    public var onPermissionPrompt: (() -> Void)?
     /// Set by the "capture and annotate" rows.
     public var annotateNextCapture = false
     /// Failures the user is not looking at: the panel is hidden while
@@ -222,7 +225,7 @@ public final class CaptureService {
             return .cleanedUp(reason: "pid \(record.pid) is gone")
         }
         guard let executablePath,
-              FDEnumerator.canonicalPath(executablePath) == FDEnumerator.canonicalPath(expectedExecutable) else {
+              PathCanonical.canonicalPath(executablePath) == PathCanonical.canonicalPath(expectedExecutable) else {
             return .cleanedUp(
                 reason: "pid \(record.pid) is \(executablePath ?? "unknown"), not screencapture"
             )
@@ -371,7 +374,10 @@ public final class CaptureService {
     private func requireScreenRecording() throws {
         if CGPreflightScreenCaptureAccess() { return }
         // Native by necessity: macOS owns the TCC permission prompt.
-        if requestsPermission, CGRequestScreenCaptureAccess() { return }
+        if requestsPermission {
+            onPermissionPrompt?()
+            if CGRequestScreenCaptureAccess() { return }
+        }
         throw CaptureError.failed(
             "Screen Recording is off for Palette. Enable it in System Settings → Privacy & Security → Screen Recording, then try again."
         )

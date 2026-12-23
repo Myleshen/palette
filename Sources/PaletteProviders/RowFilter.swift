@@ -3,32 +3,26 @@ import PaletteCore
 import PalettePathEngine
 
 /// Row filtering for providers that hold a whole list in memory (`/atlas`,
-/// `/proj`). Big lists go through fzf, the same engine `/neof` uses; small ones
-/// and machines without fzf fall back to `Ranking`.
+/// `/proj`). Matching and ranking run in-process through `PalettePathEngine`;
+/// no external binary is spawned, so matching never empties the list when a
+/// tool is missing.
 ///
 /// This only decides *which* rows match. Each provider keeps its own ordering
-/// (inbox first, score, newest), so fzf never reshuffles a section.
+/// (inbox first, score, newest).
 public enum RowFilter {
-    /// Below this a process round trip costs more than the match itself.
-    public static let fzfThreshold = 500
-
     /// Indices into `candidates` that match, in no particular order.
     public static func matchingIndices(
         query: String,
         candidates: [String],
-        ranker: any FuzzyPathRanking = FzfRanker()
+        ranker: any FuzzyPathRanking = RankingPathRanker()
     ) async -> [Int] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return Array(candidates.indices) }
-        guard candidates.count >= fzfThreshold else {
-            return rankingIndices(query: trimmed, candidates: candidates)
-        }
         var indexByCandidate: [String: Int] = [:]
         indexByCandidate.reserveCapacity(candidates.count)
         for (index, candidate) in candidates.enumerated() where indexByCandidate[candidate] == nil {
             indexByCandidate[candidate] = index
         }
-        // A missing or failing fzf must never empty the list.
         guard let ranked = try? await ranker.rank(
             paths: candidates,
             query: trimmed,
@@ -48,10 +42,10 @@ public enum RowFilter {
 }
 
 public enum ProviderToolRequirements {
-    /// Tools a provider cannot run without. Files providers are matched by
-    /// capability, since the bundled neo/neof plugins share one binary.
+    /// Tools a provider cannot run without. First-party files plugins index
+    /// and rank natively, so they have no external tool requirement.
     public static func requirements(for provider: any PaletteProvider) -> [ProviderRequirement] {
-        if provider.descriptor.capabilities.contains("files") { return ProviderRequirements.pathTools }
+        if provider.descriptor.capabilities.contains("files") { return [] }
         return ProviderRequirements.requirements(forProviderID: provider.descriptor.id)
     }
 }

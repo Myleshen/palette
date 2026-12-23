@@ -7,19 +7,23 @@ public struct SnippetRecord: Codable, Equatable, Sendable {
     public var keywords: [String]
     public var text: String
     public var language: String?
+    /// Typed token that auto-expands this snippet when followed by a delimiter.
+    public var trigger: String?
 
     public init(
         id: String,
         title: String,
         keywords: [String] = [],
         text: String,
-        language: String? = nil
+        language: String? = nil,
+        trigger: String? = nil
     ) {
         self.id = id
         self.title = title
         self.keywords = keywords
         self.text = text
         self.language = language
+        self.trigger = trigger
     }
 }
 
@@ -30,6 +34,7 @@ public enum SnippetStoreError: Error, LocalizedError, Equatable {
     case notFound
     case invalidTitle
     case invalidContent
+    case invalidTrigger
 
     public var errorDescription: String? {
         switch self {
@@ -45,6 +50,8 @@ public enum SnippetStoreError: Error, LocalizedError, Equatable {
             return "Snippet title must not be empty"
         case .invalidContent:
             return "Snippet content must not contain NUL characters"
+        case .invalidTrigger:
+            return "Snippet trigger must be a single token of at most 32 printable characters"
         }
     }
 }
@@ -90,7 +97,8 @@ public struct SnippetStore: Sendable {
                 title: title,
                 keywords: keywords,
                 text: body,
-                language: (language?.isEmpty ?? true) ? nil : language
+                language: (language?.isEmpty ?? true) ? nil : language,
+                trigger: SnippetTrigger.normalize(row["trigger"]?.string)
             )
         }
     }
@@ -108,6 +116,9 @@ public struct SnippetStore: Sendable {
             lines.append("[[snippet]]")
             lines.append("title = \(quote(snippet.title))")
             lines.append("keywords = [\(snippet.keywords.map(quote).joined(separator: ", "))]")
+            if let trigger = snippet.trigger, !trigger.isEmpty {
+                lines.append("trigger = \(quote(trigger))")
+            }
             lines.append("text = \(quote(snippet.text))")
             if let language = snippet.language, !language.isEmpty {
                 lines.append("language = \(quote(language))")
@@ -148,7 +159,7 @@ public struct SnippetStore: Sendable {
         // TOMLKit's C parser truncates strings at an escaped U+0000, so refuse
         // NUL instead of silently writing a file that loads back truncated.
         for record in records {
-            let strings = [record.title, record.text, record.language ?? ""] + record.keywords
+            let strings = [record.title, record.text, record.language ?? "", record.trigger ?? ""] + record.keywords
             if strings.contains(where: { $0.contains("\0") }) {
                 throw SnippetStoreError.invalidContent
             }
@@ -173,13 +184,27 @@ public struct SnippetStore: Sendable {
 
     // MARK: Mutation helpers
 
+    /// Parses the trigger argument: nil clears it, an empty string clears it,
+    /// and anything else must be a valid trigger token or `invalidTrigger` is
+    /// thrown rather than silently dropping the value.
+    public static func validatedTrigger(_ raw: String?) throws -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return nil }
+        guard let trigger = SnippetTrigger.normalize(trimmed) else {
+            throw SnippetStoreError.invalidTrigger
+        }
+        return trigger
+    }
+
     @discardableResult
     public func save(
         id: String?,
         title: String,
         text: String,
         keywords: [String],
-        language: String?
+        language: String?,
+        trigger: String? = nil
     ) throws -> SnippetRecord {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedTitle.isEmpty else { throw SnippetStoreError.invalidTitle }
@@ -188,6 +213,7 @@ public struct SnippetStore: Sendable {
             .filter { !$0.isEmpty }
         let trimmedLanguage = language?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedLanguage = (trimmedLanguage?.isEmpty ?? true) ? nil : trimmedLanguage
+        let normalizedTrigger = try Self.validatedTrigger(trigger)
 
         var records = try load()
         let savedIndex: Int
@@ -201,7 +227,8 @@ public struct SnippetStore: Sendable {
                 title: trimmedTitle,
                 keywords: normalizedKeywords,
                 text: text,
-                language: normalizedLanguage
+                language: normalizedLanguage,
+                trigger: normalizedTrigger
             )
             savedIndex = index
         } else {
@@ -211,7 +238,8 @@ public struct SnippetStore: Sendable {
                 title: trimmedTitle,
                 keywords: normalizedKeywords,
                 text: text,
-                language: normalizedLanguage
+                language: normalizedLanguage,
+                trigger: normalizedTrigger
             ))
         }
 
@@ -221,7 +249,8 @@ public struct SnippetStore: Sendable {
                 title: record.title,
                 keywords: record.keywords,
                 text: record.text,
-                language: record.language
+                language: record.language,
+                trigger: record.trigger
             )
         }
         try save(reindexed)
@@ -242,7 +271,8 @@ public struct SnippetStore: Sendable {
                 title: record.title,
                 keywords: record.keywords,
                 text: record.text,
-                language: record.language
+                language: record.language,
+                trigger: record.trigger
             )
         }
         try save(reindexed)

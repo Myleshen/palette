@@ -109,7 +109,10 @@ public final class SearchController: ObservableObject, HostBridge {
     public var onBeginCapture: ((String, Bool) async -> Bool)?
     public var onStopCaptureRecording: (() async -> String?)?
     public var onRecognizeLastScreenshot: ((Bool) async -> String?)?
-
+    /// Captures the frontmost selection again for `/selection` retries.
+    public var onReadSelection: (() -> Void)?
+    /// Opens Ask with the selected text as the question.
+    public var onAskSelection: ((String) -> Void)?
     private(set) var registry: ProviderRegistry
     private(set) var configuration: PaletteConfig
     private let paths: PalettePaths
@@ -281,6 +284,31 @@ public final class SearchController: ObservableObject, HostBridge {
         actionItems = []
         selectedIDs = []
         query = "\(configuration.providerPrefix)clip "
+        panelDidShow()
+    }
+
+    /// The Actions-for-selection hotkey captures context first, then opens
+    /// straight into `/selection` with the compact list layout.
+    public func openSelection() {
+        if terminalActive { closeTerminalPanel() }
+        if scratchpadActive { closeScratchpad(save: true) }
+        previewEnabled = false
+        actionsMode = false
+        actionItems = []
+        selectedIDs = []
+        query = "\(configuration.providerPrefix)selection"
+        panelDidShow()
+    }
+
+    /// A `palette://` link opens the launcher pre-filled with a query.
+    public func openPalette(query newQuery: String) {
+        if terminalActive { closeTerminalPanel() }
+        if scratchpadActive { closeScratchpad(save: true) }
+        previewEnabled = false
+        actionsMode = false
+        actionItems = []
+        selectedIDs = []
+        query = newQuery
         panelDidShow()
     }
 
@@ -1195,8 +1223,11 @@ public final class SearchController: ObservableObject, HostBridge {
     /// frecency only for a successful non-transient action.
     public func runSocketAction(item: PaletteItem, action: PaletteAction) async -> PaletteActionResult {
         let result = await perform(item: item, action: action)
-        if result.ok && !isTransientAction(action) {
-            try? await store.recordUse(stableID: item.stableID, provider: item.providerID)
+        if result.ok {
+            await registry.didPerform(item: item, action: action)
+            if !isTransientAction(action) {
+                try? await store.recordUse(stableID: item.stableID, provider: item.providerID)
+            }
         }
         return result
     }
@@ -1209,7 +1240,10 @@ public final class SearchController: ObservableObject, HostBridge {
             guard let self else { return }
             // Act first: the frecency write must not sit between Enter and the
             // window opening or the clipboard being written.
-            _ = await self.perform(item: item, action: action)
+            let result = await self.perform(item: item, action: action)
+            if result.ok {
+                await self.registry.didPerform(item: item, action: action)
+            }
             if !isTransient {
                 try? await self.store.recordUse(stableID: item.stableID, provider: item.providerID)
                 if let prefixHash, self.configuration.learningEnabled {
@@ -1334,11 +1368,24 @@ public final class SearchController: ObservableObject, HostBridge {
                 }
                 let previous = panel?.previousApplication
                 let clearAfterMs = action.clearAfterMs ?? (action.concealed ? configuration.clipboard.clearAfterMs : nil)
+                let plain = action.id == "paste-plain"
+                let restore = configuration.clipboard.restoreAfterPaste
                 await performPaste(into: previous) { route in
-                    await pasteboard.paste(
+                    if plain {
+                        return await pasteboard.pastePlain(
+                            text: text,
+                            concealed: action.concealed,
+                            clearAfterMs: clearAfterMs,
+                            restoreAfterPaste: restore,
+                            into: previous,
+                            route: route
+                        )
+                    }
+                    return await pasteboard.paste(
                         text: text,
                         concealed: action.concealed,
                         clearAfterMs: clearAfterMs,
+                        restoreAfterPaste: restore,
                         into: previous,
                         route: route
                     )
@@ -1362,11 +1409,13 @@ public final class SearchController: ObservableObject, HostBridge {
                    let image = try await store.clipboardImage(id: id) ?? NSImage(contentsOfFile: id)?.pngData() {
                     let previous = panel?.previousApplication
                     let clearAfterMs = action.clearAfterMs ?? (action.concealed ? configuration.clipboard.clearAfterMs : nil)
+                    let restore = configuration.clipboard.restoreAfterPaste
                     await performPaste(into: previous, image: true) { route in
                         await pasteboard.paste(
                             image: image,
                             concealed: action.concealed,
                             clearAfterMs: clearAfterMs,
+                            restoreAfterPaste: restore,
                             into: previous,
                             route: route
                         )
@@ -1392,11 +1441,13 @@ public final class SearchController: ObservableObject, HostBridge {
                 }
                 let previous = panel?.previousApplication
                 let clearAfterMs = action.clearAfterMs ?? (action.concealed ? configuration.clipboard.clearAfterMs : nil)
+                let restore = configuration.clipboard.restoreAfterPaste
                 await performPaste(into: previous) { route in
                     await pasteboard.paste(
                         files: paths,
                         concealed: action.concealed,
                         clearAfterMs: clearAfterMs,
+                        restoreAfterPaste: restore,
                         into: previous,
                         route: route
                     )
@@ -1490,6 +1541,55 @@ public final class SearchController: ObservableObject, HostBridge {
                         return PaletteActionResult(ok: false, message: "Clipboard action is missing an entry id")
                     }
                     query = registry.parser.prefix + "clip transform:" + entryID
+                } else if action.id == "selection-retry" {
+                    onReadSelection?()
+                } else if action.id == "selection-ask" {
+                    guard let question = action.value.text, !question.isEmpty else {
+                        return PaletteActionResult(ok: false, message: "Selection is missing")
+                    }
+                    guard let onAskSelection else {
+                        return PaletteActionResult(ok: false, message: "Ask is not available")
+                    }
+                    onAskSelection(question)
+                } else if action.id == "quicklink-prompt" {
+                    guard let template = action.value.object?["template"], !template.isEmpty else {
+                        return PaletteActionResult(ok: false, message: "Quicklink is missing its URL template")
+                    }
+                    let linkTitle = action.value.object?["title"] ?? "Quicklink"
+                    guard let input = await prompt(
+                        kind: .text,
+                        title: "Arguments for \(linkTitle)",
+                        placeholder: "Arguments"
+                    ) else {
+                        return PaletteActionResult(ok: false, message: "Cancelled")
+                    }
+                    let clipboardText = await readClipboard(kind: .text, concealedOk: false)?.text ?? ""
+                    let expanded = QuicklinkTemplate.expand(
+                        template,
+                        arguments: input,
+                        context: QuicklinkExpansion(clipboard: clipboardText)
+                    )
+                    guard let expanded,
+                          let url = URL(string: expanded),
+                          let scheme = url.scheme?.lowercased(),
+                          QuicklinkTemplate.allowedSchemes.contains(scheme) else {
+                        let message = "Quicklink URL is not valid"
+                        setStatus(message, duration: 6)
+                        return PaletteActionResult(ok: false, message: message)
+                    }
+                    let outcome = await launcher.openURL(expanded, with: nil)
+                    switch outcome {
+                    case .opened:
+                        panel?.hide(activatePrevious: false)
+                        return PaletteActionResult(ok: true)
+                    case .failed:
+                        let message = outcome.status ?? "Could not open the link"
+                        setStatus(message, duration: 8)
+                        return PaletteActionResult(ok: false, message: message)
+                    case .openedInDefault, .openedAsTab:
+                        if let message = outcome.status { setStatus(message, duration: 8) }
+                        return PaletteActionResult(ok: true, message: outcome.status)
+                    }
                 } else if action.id == "ask-settings" {
                     onOpenConfig?()
                     panel?.hide()
@@ -1523,7 +1623,7 @@ public final class SearchController: ObservableObject, HostBridge {
                     scheduleSearch(debounce: false)
                 } else {
                     try await registry.activate(item: item, action: action)
-                    if action.id == "review-selected" || action.id == "review-all" {
+                    if ["review-selected", "review-all", "trash-selected", "move-selected", "copy-selected"].contains(action.id) {
                         selectedIDs = []
                     }
                     if keepsPanelOpen(item: item, action: action) {

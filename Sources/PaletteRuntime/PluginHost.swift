@@ -342,7 +342,7 @@ public final class PluginHost: @unchecked Sendable {
     public static let statusChangedNotification = Notification.Name("palette.pluginStatusChanged")
 
     public static let defaultHostVersion: String = {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "3.1.0"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "3.2.0"
     }()
 
     public init(
@@ -927,8 +927,10 @@ public final class PluginHost: @unchecked Sendable {
         ) else { return [] }
         var results: [Discovered] = []
         for entry in entries.sorted(by: { $0.path < $1.path }) {
-            let values = try? entry.resourceValues(forKeys: [.isDirectoryKey])
-            guard values?.isDirectory == true else { continue }
+            // `fileExists(isDirectory:)` follows symlinks, so `plugins link`
+            // entries for local development are discovered like real folders.
+            var isDirectory: ObjCBool = false
+            guard manager.fileExists(atPath: entry.path, isDirectory: &isDirectory), isDirectory.boolValue else { continue }
             let result = PluginManifestLoader.load(fromDirectory: entry, isBundled: isBundled)
             results.append(Discovered(
                 id: entry.lastPathComponent,

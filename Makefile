@@ -12,6 +12,12 @@ DEBUG_BINARY := $(DEBUG_BIN_PATH)/$(APP_NAME)
 # The short commit is stamped into Info.plist so About can name the build.
 # Missing git (a source tarball, CI without history) just skips the key.
 COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null)
+# Set CODESIGN_IDENTITY to a "Developer ID Application: …" identity for a
+# notarizable build (hardened runtime + secure timestamp + entitlements).
+# The default "-" keeps the ad-hoc local build.
+CODESIGN_IDENTITY ?= -
+ENTITLEMENTS := Resources/Palette.entitlements
+SIGN_HARDENED := $(if $(filter -,$(CODESIGN_IDENTITY)),,--options runtime --timestamp)
 
 .PHONY: all build palette app install run test clean debug debug-app layout-check e2e e2e-live e2e-scale specs release-check
 
@@ -23,7 +29,7 @@ build:
 palette:
 	swift build -c release --product PaletteCLI
 
-# assemble_bundle <bundle> <binary> <bin-dir> <bundle-id>
+# assemble_bundle <bundle> <binary> <bin-dir> <bundle-id> <sign-identity>
 define assemble_bundle
 	rm -rf "$(1)"
 	mkdir -p "$(1)/Contents/MacOS" "$(1)/Contents/Resources"
@@ -33,7 +39,7 @@ define assemble_bundle
 	mkdir -p "$(1)/Contents/Helpers"
 	cp "$(3)/PaletteCLI" "$(1)/Contents/Helpers/palette"
 	chmod +x "$(1)/Contents/Helpers/palette"
-	codesign --force --sign - --identifier "$(4)" --requirements '=designated => identifier "$(4)"' "$(1)/Contents/Helpers/palette"
+	codesign --force --sign "$(5)" $(if $(filter -,$(5)),--requirements '=designated => identifier "$(4)"',--options runtime --timestamp) --identifier "$(4)" "$(1)/Contents/Helpers/palette"
 	cp Resources/Info.plist "$(1)/Contents/Info.plist"
 	if [ -n "$(COMMIT)" ]; then plutil -insert PaletteCommit -string "$(COMMIT)" "$(1)/Contents/Info.plist"; fi
 	cp Resources/AppIcon.icns "$(1)/Contents/Resources/AppIcon.icns"
@@ -58,12 +64,31 @@ define assemble_bundle
 	chmod +x "$(1)/Contents/Resources/Plugins/shot/capture-plugin"
 	cp "$(3)/CapturePlugin" "$(1)/Contents/Resources/Plugins/rec/capture-plugin"
 	chmod +x "$(1)/Contents/Resources/Plugins/rec/capture-plugin"
+	cp "$(3)/UtilsPlugin" "$(1)/Contents/Resources/Plugins/utils/utils-plugin"
+	chmod +x "$(1)/Contents/Resources/Plugins/utils/utils-plugin"
+	cp "$(3)/BrowserPlugin" "$(1)/Contents/Resources/Plugins/browser/browser-plugin"
+	chmod +x "$(1)/Contents/Resources/Plugins/browser/browser-plugin"
+	@# Nested executables are signed bottom-up themselves (no --deep), so a
+	@# Developer ID build notarizes and an ad-hoc one still has valid seals.
+	for plugin in \
+		"bitwarden/bitwarden-plugin" \
+		"snip/snippets-plugin" \
+		"theme/theme-plugin" \
+		"github/github-plugin" \
+		"neo/files-plugin" \
+		"neof/files-plugin" \
+		"shot/capture-plugin" \
+		"rec/capture-plugin" \
+		"utils/utils-plugin" \
+		"browser/browser-plugin"; do \
+		codesign --force --sign "$(5)" $(if $(filter -,$(5)),,--options runtime --timestamp) "$(1)/Contents/Resources/Plugins/$$plugin" || exit 1; \
+	done
 endef
 
 app: build
-	$(call assemble_bundle,$(APP),$(BINARY),$(BIN_PATH),$(BUNDLE_ID))
-	codesign --force --sign - --requirements '=designated => identifier "$(BUNDLE_ID)"' "$(APP)"
-	@echo "Built $(APP)"
+	$(call assemble_bundle,$(APP),$(BINARY),$(BIN_PATH),$(BUNDLE_ID),$(CODESIGN_IDENTITY))
+	codesign --force --sign "$(CODESIGN_IDENTITY)" $(SIGN_HARDENED) $(if $(filter -,$(CODESIGN_IDENTITY)),--requirements '=designated => identifier "$(BUNDLE_ID)"') --entitlements "$(ENTITLEMENTS)" "$(APP)"
+	@echo "Built $(APP) signed with $(if $(filter -,$(CODESIGN_IDENTITY)),ad-hoc,$(CODESIGN_IDENTITY))"
 
 install: app
 	mkdir -p "$(INSTALL_DIR)"
@@ -78,7 +103,7 @@ run: app
 # to the debug bundle id, not the terminal or agent that spawned the process.
 debug-app:
 	swift build
-	$(call assemble_bundle,$(DEBUG_APP),$(DEBUG_BINARY),$(DEBUG_BIN_PATH),$(DEBUG_BUNDLE_ID))
+	$(call assemble_bundle,$(DEBUG_APP),$(DEBUG_BINARY),$(DEBUG_BIN_PATH),$(DEBUG_BUNDLE_ID),-)
 	plutil -replace CFBundleIdentifier -string "$(DEBUG_BUNDLE_ID)" "$(DEBUG_APP)/Contents/Info.plist"
 	plutil -replace CFBundleName -string "Palette Debug" "$(DEBUG_APP)/Contents/Info.plist"
 	plutil -replace CFBundleDisplayName -string "Palette Debug" "$(DEBUG_APP)/Contents/Info.plist"

@@ -4,12 +4,6 @@ import PaletteCore
 import PalettePathEngine
 import PalettePluginSDK
 
-/// Host services the files plugin needs. The executable adapts this to
-/// `PluginContext`; tests use an in-memory double.
-public protocol FilesHost: Sendable {
-    func openTerminal(command: [String]) async throws -> Bool
-}
-
 public struct FilesPluginConfiguration: Sendable, Equatable {
     public var id: String
     public var kind: PathKind
@@ -37,7 +31,7 @@ public struct FilesPluginConfiguration: Sendable, Equatable {
         maxResults: Int = 50,
         terminalApp: String = "kitty",
         freeform: Bool = false,
-        maxEntries: Int = FDEnumerator.defaultMaxEntries,
+        maxEntries: Int = NativeEnumerator.defaultMaxEntries,
         refreshInterval: TimeInterval = 300,
         homeIndexingAllowed: Bool = false,
         home: String = NSHomeDirectory()
@@ -61,6 +55,20 @@ public struct FilesResolvedSettings: Sendable {
     public var configuration: FilesPluginConfiguration
     public var scope: Scope
     public var cacheDirectory: URL
+}
+
+/// Host services file actions need. The executable adapts this to
+/// `PluginContext`; tests use a recording double.
+public protocol FilesActionHost: Sendable {
+    func prompt(title: String, placeholder: String?) async -> String?
+    func confirm(title: String, message: String?, confirmTitle: String?, destructive: Bool) async -> Bool
+    func notify(_ message: String, level: String) async
+}
+
+public extension FilesActionHost {
+    func notify(_ message: String) async {
+        await notify(message, level: "info")
+    }
 }
 
 /// Maps the generic `initialize`/`reload` settings dictionary onto the files
@@ -96,7 +104,7 @@ public enum FilesPluginSettings {
         let maxResults = max(1, settings["max_results"]?.intValue ?? 50)
         let terminalApp = settings["terminal_app"]?.stringValue ?? "kitty"
         let freeform = settings["freeform"]?.boolValue ?? false
-        let maxEntries = max(1, settings["max_entries"]?.intValue ?? FDEnumerator.defaultMaxEntries)
+        let maxEntries = max(1, settings["max_entries"]?.intValue ?? NativeEnumerator.defaultMaxEntries)
         let refreshInterval = max(0, settings["refresh_interval"]?.doubleValue ?? 300)
         let homeIndexingAllowed = settings["indexing_home_consent"]?.boolValue ?? false
         let cacheDirectory: URL
@@ -165,25 +173,24 @@ public enum FilesPluginSettings {
     }
 }
 
-/// One scope's paths, ready to rank: the flat list plus the directory flags
+/// One scope's paths, ready to rank: the flat list plus directory flags
 /// captured during the walk.
 private struct PathSnapshot: Sendable {
-    let paths: [String]
+    let entries: [PathEntry]
+    let prepared: PreparedPathIndex
     let directories: Set<String>
     /// True when the rows came from a live walk, which already validated them.
     let verified: Bool
     let builtAt: Date
 
     init(entries: [PathEntry], verified: Bool, builtAt: Date = Date()) {
-        var paths: [String] = []
-        paths.reserveCapacity(entries.count)
         var directories: Set<String> = []
         directories.reserveCapacity(entries.count / 8)
-        for entry in entries {
-            paths.append(entry.path)
-            if entry.isDirectory { directories.insert(entry.path) }
+        for entry in entries where entry.isDirectory {
+            directories.insert(entry.path)
         }
-        self.paths = paths
+        self.entries = entries
+        self.prepared = PreparedPathIndex(entries: entries)
         self.directories = directories
         self.verified = verified
         self.builtAt = builtAt
@@ -191,16 +198,23 @@ private struct PathSnapshot: Sendable {
 }
 
 /// The last good snapshot plus the one in-flight refresh. A keystroke reads
-/// the snapshot under the lock and never waits on `fd`.
+/// the snapshot under the lock and never waits on the walk.
 private final class PathIndexState: @unchecked Sendable {
     private let lock = NSLock()
     private var snapshot: PathSnapshot?
     private var refreshing = false
+    private var dirty = false
+    private var watcher: PathChangeWatcher?
+    private var watcherGeneration: Int?
     private var diskLoad: Task<Void, Never>?
     private var homeAllowed: Bool
 
     init(homeAllowed: Bool) {
         self.homeAllowed = homeAllowed
+    }
+
+    deinit {
+        watcher?.stop()
     }
 
     func current() -> PathSnapshot? {
@@ -235,6 +249,7 @@ private final class PathIndexState: @unchecked Sendable {
         lock.withLock {
             guard !refreshing else { return false }
             refreshing = true
+            dirty = false
             return true
         }
     }
@@ -251,19 +266,81 @@ private final class PathIndexState: @unchecked Sendable {
     }
 
     func endRefresh() {
-        lock.withLock { refreshing = false }
+        lock.withLock {
+            refreshing = false
+            dirty = false
+        }
+    }
+
+    /// FSEvents saw a change. Keeps the current snapshot (stale-while-
+    /// revalidate) and returns true when no refresh is already running.
+    func noteChange() -> Bool {
+        lock.withLock {
+            dirty = true
+            return !refreshing
+        }
+    }
+
+    func isDirty() -> Bool {
+        lock.withLock { dirty }
+    }
+
+    /// Installs one watcher per state generation; older streams are released
+    /// when settings replace the state.
+    func installWatcher(generation: Int, make: () -> PathChangeWatcher?) {
+        let needed = lock.withLock { watcherGeneration != generation }
+        guard needed else { return }
+        let created = make()
+        let old: PathChangeWatcher? = lock.withLock {
+            let previous = watcher
+            watcher = created
+            watcherGeneration = created == nil ? nil : generation
+            return previous
+        }
+        old?.stop()
     }
 }
 
-/// First-party `files` capability core: the ported paths engine. Search reads
+/// Loaded learned path usage, shared by the snapshot/refresh paths.
+private final class PathUsageState: @unchecked Sendable {
+    let store: PathUsageStore
+    private let lock = NSLock()
+    private var usage: [String: PathUsage]
+
+    init(store: PathUsageStore) {
+        self.store = store
+        self.usage = store.load()
+    }
+
+    func snapshot() -> [String: PathUsage] {
+        lock.withLock { usage }
+    }
+
+    func record(path: String, now: Date) -> ([String: PathUsage], PathUsageStore) {
+        lock.withLock {
+            var entry = usage[path] ?? PathUsage(uses: 0, lastUsed: now)
+            entry.uses = min(entry.uses + 1, 10_000)
+            entry.lastUsed = now
+            usage[path] = entry
+            if usage.count > PathUsageStore.maxEntries * 2 {
+                usage = PathUsageStore.pruned(usage)
+            }
+            return (usage, store)
+        }
+    }
+}
+
+/// First-party `files` capability core: the native paths engine. Search reads
 /// an in-memory snapshot, browses directories for trailing `/`, offers exact
-/// freeform paths and refreshes over `fd`/`fzf` in the background.
+/// freeform paths, ranks in-process, and refreshes over a native walk in the
+/// background (with FSEvents invalidation and a SQLite disk snapshot).
 public final class FilesPluginCore: @unchecked Sendable {
     /// Custom action ids `invoke` handles; `term-here` is handled by the host.
-    public static let handledCustomActions: Set<String> = ["install"]
+    public static let handledCustomActions: Set<String> = [
+        "trash", "rename", "duplicate", "move-to", "copy-to",
+        "trash-selected", "move-selected", "copy-selected",
+    ]
     public static let hostHandledCustomActions: Set<String> = ["term-here"]
-    /// Below this a per-keystroke `fzf` process costs more than a scan.
-    public static let fzfThreshold = 20_000
 
     private struct State {
         var configuration: FilesPluginConfiguration
@@ -271,32 +348,37 @@ public final class FilesPluginCore: @unchecked Sendable {
         var cacheDirectory: URL
         var diskCache: PathDiskCache
         var index: PathIndexState
+        var usage: PathUsageState
         var generation: Int
     }
 
     private let stateLock = NSLock()
     private var state: State
+    private let usageSaveQueue = DispatchQueue(label: "dev.myleshen.palette.files.usage", qos: .utility)
     private let defaultHome: String
     private let defaultCacheDirectory: URL
     private let enumerator: any PathEnumerating
     private let ranker: any FuzzyPathRanking
-    private let toolPath: @Sendable (String) -> String?
+    /// FSEvents invalidation is enabled for the real native walker; tests
+    /// injecting scripted enumerators opt out so a shared /tmp watcher cannot
+    /// trigger extra walks behind their back.
+    private let watchesFileSystem: Bool
     private let onIndexUpdated: @Sendable () -> Void
 
     public init(
         configuration: FilesPluginConfiguration,
         scope: Scope,
         cacheDirectory: URL,
-        enumerator: any PathEnumerating = FDEnumerator(),
-        ranker: any FuzzyPathRanking = FzfRanker(),
-        toolPath: @escaping @Sendable (String) -> String? = { ToolLocator.shared.path(for: $0) },
+        enumerator: any PathEnumerating = NativeEnumerator(),
+        ranker: any FuzzyPathRanking = RankingPathRanker(),
+        watchesFileSystem: Bool? = nil,
         onIndexUpdated: @escaping @Sendable () -> Void = {}
     ) {
         self.defaultHome = configuration.home
         self.defaultCacheDirectory = cacheDirectory
         self.enumerator = enumerator
         self.ranker = ranker
-        self.toolPath = toolPath
+        self.watchesFileSystem = watchesFileSystem ?? (enumerator is NativeEnumerator)
         self.onIndexUpdated = onIndexUpdated
         self.state = State(
             configuration: configuration,
@@ -304,6 +386,7 @@ public final class FilesPluginCore: @unchecked Sendable {
             cacheDirectory: cacheDirectory,
             diskCache: PathDiskCache(directory: cacheDirectory),
             index: PathIndexState(homeAllowed: configuration.homeIndexingAllowed),
+            usage: PathUsageState(store: PathUsageStore(directory: cacheDirectory)),
             generation: 0
         )
     }
@@ -337,6 +420,7 @@ public final class FilesPluginCore: @unchecked Sendable {
                 cacheDirectory: resolved.cacheDirectory,
                 diskCache: PathDiskCache(directory: resolved.cacheDirectory),
                 index: PathIndexState(homeAllowed: resolved.configuration.homeIndexingAllowed),
+                usage: PathUsageState(store: PathUsageStore(directory: resolved.cacheDirectory)),
                 generation: previous.generation + 1
             )
         } else {
@@ -361,11 +445,6 @@ public final class FilesPluginCore: @unchecked Sendable {
         stateLock.withLock { state.generation == generation }
     }
 
-    /// `fd` is required; `fzf` is optional and only used above the threshold.
-    private func pathToolMissing() -> [String] {
-        toolPath("fd") == nil ? ["fd"] : []
-    }
-
     /// True when this plugin walks the whole home folder, which is the walk
     /// that raises macOS folder prompts.
     private func indexesHomeFolder(_ snapshot: State) -> Bool {
@@ -373,7 +452,7 @@ public final class FilesPluginCore: @unchecked Sendable {
         let standardized = (home as NSString).standardizingPath
         return snapshot.scope.expandedRoots.contains { root in
             root == home || root == standardized
-                || FDEnumerator.canonicalPath(root) == FDEnumerator.canonicalPath(home)
+                || PathCanonical.canonicalPath(root) == PathCanonical.canonicalPath(home)
         }
     }
 
@@ -385,19 +464,22 @@ public final class FilesPluginCore: @unchecked Sendable {
     /// the caller's actor and never blocks a query.
     public func prewarm() async {
         let snapshot = currentState()
-        guard toolPath("fd") != nil, canIndex(snapshot) else { return }
+        guard canIndex(snapshot) else { return }
         await loadDiskCache(snapshot)
         if let current = snapshot.index.current(),
            current.verified,
+           !snapshot.index.isDirty(),
            Date().timeIntervalSince(current.builtAt) < snapshot.configuration.refreshInterval {
             return
         }
         startRefresh(snapshot)
     }
 
-    /// Identifies the walk: every field that changes which paths `fd` sees.
+    /// Identifies the walk: every field that changes which paths the walker
+    /// sees, including the walker version.
     private func scopeSignature(_ snapshot: State) -> String {
         [
+            "walker:native1",
             snapshot.configuration.kind.rawValue,
             snapshot.scope.roots.joined(separator: ","),
             snapshot.scope.exclude.joined(separator: ","),
@@ -410,14 +492,13 @@ public final class FilesPluginCore: @unchecked Sendable {
 
     // MARK: - Search
 
-    public func search(query: String, isBound: Bool, limit: Int) async throws -> [PluginRow] {
+    public func search(
+        query: String,
+        isBound: Bool,
+        limit: Int,
+        selectedIDs: Set<String> = []
+    ) async throws -> [PluginRow] {
         let snapshot = currentState()
-        let missing = pathToolMissing()
-        if !missing.isEmpty {
-            guard isBound else { return [] }
-            return [installRow(missing: missing, configuration: snapshot.configuration)]
-        }
-
         let indexingAllowed = canIndex(snapshot)
         if indexingAllowed,
            let browsed = try await browseItems(
@@ -425,23 +506,75 @@ public final class FilesPluginCore: @unchecked Sendable {
                limit: limit,
                state: snapshot
            ) {
-            return browsed
+            return withSelectionRow(browsed, selectedIDs: selectedIDs, configuration: snapshot.configuration)
         }
 
         if indexingAllowed, let indexed = await snapshotServingRefresh(snapshot) {
-            return try await rankedItems(
+            let rows = try await rankedItems(
                 snapshot: indexed,
                 query: query,
                 limit: limit,
                 state: snapshot
             )
+            return withSelectionRow(rows, selectedIDs: selectedIDs, configuration: snapshot.configuration)
         }
 
-        guard isBound else { return freeformItems(for: query, state: snapshot) }
+        guard isBound else {
+            return withSelectionRow(
+                freeformItems(for: query, state: snapshot),
+                selectedIDs: selectedIDs,
+                configuration: snapshot.configuration
+            )
+        }
         let fallback = indexingAllowed
             ? indexingRow(configuration: snapshot.configuration)
             : homeConsentRow(configuration: snapshot.configuration)
-        return freeformItems(for: query, state: snapshot) + [fallback]
+        return withSelectionRow(
+            freeformItems(for: query, state: snapshot) + [fallback],
+            selectedIDs: selectedIDs,
+            configuration: snapshot.configuration
+        )
+    }
+
+    /// Multi-select uses the host's `selectedIDs` (toggled with Space on the
+    /// rows marked selectable). While at least one visible file row is
+    /// selected, prepend one action row with the batch operations.
+    private func withSelectionRow(
+        _ rows: [PluginRow],
+        selectedIDs: Set<String>,
+        configuration: FilesPluginConfiguration
+    ) -> [PluginRow] {
+        guard !selectedIDs.isEmpty else { return rows }
+        let selected = rows
+            .filter { $0.path != nil && $0.selectable == true && selectedIDs.contains($0.id) }
+            .map(\.id)
+        guard !selected.isEmpty else { return rows }
+        return [selectionRow(paths: selected, configuration: configuration)] + rows
+    }
+
+    private func selectionRow(paths: [String], configuration: FilesPluginConfiguration) -> PluginRow {
+        let count = paths.count
+        let noun = count == 1 ? "item" : "items"
+        let values: JSONValue = .array(paths.map { .string($0) })
+        return PluginRow(
+            id: "\(configuration.id):selection",
+            title: "\(count) \(noun) selected",
+            subtitle: "Copy Paths, Move to Trash, Move to…, Copy to… in ⌘K",
+            icon: .symbol("checkmark.circle"),
+            badge: "\(count) SELECTED",
+            score: 20_000,
+            actions: [
+                PluginAction(
+                    id: "copy-selected-paths",
+                    title: count == 1 ? "Copy Path" : "Copy \(count) Paths",
+                    kind: "copy_text",
+                    value: .string(paths.joined(separator: "\n"))
+                ),
+                PluginAction(id: "move-selected", title: "Move \(count) to…", kind: "custom", value: values),
+                PluginAction(id: "copy-selected", title: "Copy \(count) to…", kind: "custom", value: values),
+                PluginAction(id: "trash-selected", title: "Move \(count) to Trash…", kind: "custom", value: values),
+            ]
+        )
     }
 
     /// The last snapshot, never waiting on a walk. A stale one is served as-is
@@ -449,6 +582,7 @@ public final class FilesPluginCore: @unchecked Sendable {
     private func snapshotServingRefresh(_ snapshot: State) async -> PathSnapshot? {
         if let current = snapshot.index.current() {
             if !current.verified
+                || snapshot.index.isDirty()
                 || Date().timeIntervalSince(current.builtAt) >= snapshot.configuration.refreshInterval {
                 startRefresh(snapshot)
             }
@@ -463,7 +597,7 @@ public final class FilesPluginCore: @unchecked Sendable {
         return nil
     }
 
-    /// One JSON decode per launch, off the main thread, shared by every
+    /// One SQLite snapshot read per launch, off the main thread, shared by every
     /// keystroke that lands while it is still running.
     private func loadDiskCache(_ snapshot: State) async {
         let task: Task<Void, Never>
@@ -492,10 +626,14 @@ public final class FilesPluginCore: @unchecked Sendable {
         let disk = snapshot.diskCache
         let index = snapshot.index
         let generation = snapshot.generation
-        let providerID = snapshot.configuration.id
+        let watchPaths = scope.expandedRoots.filter { root in
+            var isDirectory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: root, isDirectory: &isDirectory) && isDirectory.boolValue
+        }
+        let watchFileSystem = self.watchesFileSystem
+        let eventFilter = self.makeEventFilter(scope: scope)
         let scopeLabel = scope.roots.joined(separator: ",")
-
-        // The start line always lands, so a hung build leaves a breadcrumb in
+        // The start line always lands, so a hung walk leaves a breadcrumb in
         // palette.log; the finish line carries the size and duration.
         Log.shared.info("Index build started scope=\(scopeLabel) cap=\(cap)", source: "paths")
         Task.detached(priority: .utility) { [weak self] in
@@ -508,7 +646,7 @@ public final class FilesPluginCore: @unchecked Sendable {
                 // A timed-out walk is a partial success: use it only if it
                 // learned at least as much as the snapshot already cached.
                 if walk.partial {
-                    let previous = index.current()?.paths.count ?? 0
+                    let previous = index.current()?.entries.count ?? 0
                     if entries.isEmpty || entries.count < previous {
                         index.endRefresh()
                         Log.shared.warn(
@@ -520,6 +658,13 @@ public final class FilesPluginCore: @unchecked Sendable {
                 }
                 disk.save(entries, signature: signature)
                 let finished = index.finishRefresh(PathSnapshot(entries: entries, verified: true))
+                if watchFileSystem {
+                    index.installWatcher(generation: generation) {
+                        PathChangeWatcher(paths: watchPaths, eventFilter: eventFilter) { [weak self] in
+                            self?.fileSystemChanged(generation: generation)
+                        }
+                    }
+                }
                 Log.shared.info(
                     "Index build finished scope=\(scopeLabel) entries=\(entries.count) duration=\(String(format: "%.1f", duration))s\(walk.partial ? " partial=1" : "")",
                     source: "paths"
@@ -527,7 +672,9 @@ public final class FilesPluginCore: @unchecked Sendable {
                 if finished, self?.isCurrent(generation: generation) != false {
                     self?.onIndexUpdated()
                 }
-                _ = providerID
+                if index.isDirty(), self?.isCurrent(generation: generation) == true {
+                    self?.startRefresh(self?.currentState() ?? snapshot)
+                }
             } catch {
                 index.endRefresh()
                 Log.shared.warn(
@@ -535,6 +682,43 @@ public final class FilesPluginCore: @unchecked Sendable {
                     source: "paths"
                 )
             }
+        }
+    }
+
+    /// Filters FSEvents paths the same way the walk ignores them, so writes to
+    /// excluded folders, hidden state/cache dirs and out-of-scope paths never
+    /// trigger a refresh loop.
+    private func makeEventFilter(scope: Scope) -> @Sendable (String) -> Bool {
+        let roots = scope.expandedRoots.map { PathCanonical.canonicalPath($0) }
+        let includeHidden = scope.includeHidden
+        let excludes = Set(scope.fdExcludeBasenames)
+        let maxDepth = max(1, scope.maxDepth)
+        return { path in
+            let standardized = (path as NSString).standardizingPath
+            guard let root = roots.first(where: { root in
+                root == "/" || standardized == root || standardized.hasPrefix(root + "/")
+            }) else { return false }
+            let prefix = root == "/" ? "/" : root + "/"
+            guard standardized.hasPrefix(prefix) else { return true }
+            let relative = String(standardized.dropFirst(prefix.count))
+            let components = relative.split(separator: "/")
+            if components.count > maxDepth { return false }
+            for component in components {
+                let name = String(component)
+                if !includeHidden, name.hasPrefix(".") { return false }
+                if excludes.contains(name) { return false }
+            }
+            return true
+        }
+    }
+
+    /// FSEvents debounced a change: keep serving the snapshot and refresh.
+    private func fileSystemChanged(generation: Int) {
+        guard isCurrent(generation: generation) else { return }
+        let snapshot = currentState()
+        guard snapshot.generation == generation else { return }
+        if snapshot.index.noteChange() {
+            startRefresh(snapshot)
         }
     }
 
@@ -546,15 +730,30 @@ public final class FilesPluginCore: @unchecked Sendable {
     ) async throws -> [PluginRow] {
         let configuration = state.configuration
         let resultLimit = min(configuration.maxResults, max(1, limit))
-        let ranker: any FuzzyPathRanking = snapshot.paths.count < Self.fzfThreshold
-            || toolPath("fzf") == nil
-            ? RankingPathRanker()
-            : self.ranker
-        let ranked = try await ranker.rank(
-            paths: snapshot.paths,
-            query: query,
-            limit: resultLimit
+        let signals = PathRankingSignals(
+            directories: snapshot.directories,
+            usage: state.usage.snapshot(),
+            now: Date(),
+            // `/edit` mixes files and folders: prefer a file when the query
+            // matches both equally. `/editf` is directories-only already.
+            directoryScoreDelta: configuration.kind == .any ? -12 : 0
         )
+        let ranked: [String]
+        if let defaultRanker = ranker as? RankingPathRanker {
+            ranked = try await defaultRanker.rank(
+                prepared: snapshot.prepared,
+                query: query,
+                limit: resultLimit,
+                signals: signals
+            )
+        } else {
+            ranked = try await ranker.rank(
+                entries: snapshot.entries,
+                query: query,
+                limit: resultLimit,
+                signals: signals
+            )
+        }
 
         var rows = ranked.enumerated().map { index, path in
             item(
@@ -572,26 +771,274 @@ public final class FilesPluginCore: @unchecked Sendable {
 
     // MARK: - Invoke
 
+    /// Every successful activation of a files row is a selection signal for
+    /// frecency ranking. The host performs the actual open/reveal/copy; file
+    /// operations come back here as custom actions.
     public func invoke(
         actionID: String,
         actionValue: JSONValue?,
-        host: any FilesHost
+        itemID: String = "",
+        host: (any FilesActionHost)? = nil
     ) async throws -> PluginInvokeResult {
-        let value = actionValue?.stringValue
-        guard actionID == "install" || value == "install" else {
+        if Self.handledCustomActions.contains(actionID) {
+            return await performFileAction(
+                actionID: actionID,
+                actionValue: actionValue,
+                itemID: itemID,
+                host: host
+            )
+        }
+        recordSelection(path: itemID)
+        return PluginInvokeResult()
+    }
+
+    // MARK: - File operations
+
+    private func performFileAction(
+        actionID: String,
+        actionValue: JSONValue?,
+        itemID: String,
+        host: (any FilesActionHost)?
+    ) async -> PluginInvokeResult {
+        guard let host else {
+            return PluginInvokeResult(ok: false, message: "File actions need a host")
+        }
+        let paths = FileOperations.paths(from: actionValue)
+        switch actionID {
+        case "trash":
+            return await trash(path: paths.first, host: host)
+        case "trash-selected":
+            return await trashSelected(paths: paths, host: host)
+        case "rename":
+            guard paths.count == 1 else {
+                return await reportFailure("Action needs one path", host: host)
+            }
+            return await rename(path: paths[0], host: host)
+        case "duplicate":
+            guard paths.count == 1 else {
+                return await reportFailure("Action needs one path", host: host)
+            }
+            return await duplicate(path: paths[0], host: host)
+        case "move-to":
+            guard paths.count == 1 else {
+                return await reportFailure("Action needs one path", host: host)
+            }
+            return await transfer(path: paths[0], move: true, host: host)
+        case "copy-to":
+            guard paths.count == 1 else {
+                return await reportFailure("Action needs one path", host: host)
+            }
+            return await transfer(path: paths[0], move: false, host: host)
+        case "move-selected":
+            return await transferSelected(paths: paths, move: true, host: host)
+        case "copy-selected":
+            return await transferSelected(paths: paths, move: false, host: host)
+        default:
             return PluginInvokeResult()
         }
-        let opened = try await host.openTerminal(command: ["brew", "install", "fd", "fzf"])
-        return opened
-            ? PluginInvokeResult()
-            : PluginInvokeResult(ok: false, message: "Could not open a terminal")
+    }
+
+    private func reportFailure(_ message: String, host: any FilesActionHost) async -> PluginInvokeResult {
+        await host.notify(message, level: "error")
+        return PluginInvokeResult(ok: false, message: message)
+    }
+
+    private func errorMessage(_ error: Error) -> String {
+        (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+    }
+
+    private func trash(path: String?, host: any FilesActionHost) async -> PluginInvokeResult {
+        guard let path else { return await reportFailure("Action is missing a path", host: host) }
+        let source: URL
+        do {
+            source = try FileOperations.validateSource(path)
+        } catch {
+            return await reportFailure(errorMessage(error), host: host)
+        }
+        let confirmed = await host.confirm(
+            title: "Move “\(source.lastPathComponent)” to the Trash?",
+            message: "You can restore it from the Trash.",
+            confirmTitle: "Move to Trash",
+            destructive: true
+        )
+        guard confirmed else { return PluginInvokeResult() }
+        do {
+            _ = try FileOperations.trash(source.path)
+        } catch {
+            return await reportFailure(errorMessage(error), host: host)
+        }
+        invalidateAfterMutation()
+        await host.notify("Moved “\(source.lastPathComponent)” to the Trash")
+        return PluginInvokeResult()
+    }
+
+    private func trashSelected(paths: [String], host: any FilesActionHost) async -> PluginInvokeResult {
+        guard !paths.isEmpty else {
+            return await reportFailure("No items are selected", host: host)
+        }
+        let sources: [URL]
+        do {
+            sources = try paths.map { try FileOperations.validateSource($0) }
+        } catch {
+            return await reportFailure(errorMessage(error), host: host)
+        }
+        let count = sources.count
+        let confirmed = await host.confirm(
+            title: "Move \(count) \(count == 1 ? "item" : "items") to the Trash?",
+            message: "You can restore them from the Trash.",
+            confirmTitle: "Move to Trash",
+            destructive: true
+        )
+        guard confirmed else { return PluginInvokeResult() }
+        var moved = 0
+        do {
+            for source in sources {
+                _ = try FileOperations.trash(source.path)
+                moved += 1
+            }
+        } catch {
+            if moved > 0 { invalidateAfterMutation() }
+            let prefix = moved > 0 ? "Moved \(moved) of \(count); " : ""
+            return await reportFailure("\(prefix)\(errorMessage(error))", host: host)
+        }
+        invalidateAfterMutation()
+        await host.notify("Moved \(count) \(count == 1 ? "item" : "items") to the Trash")
+        return PluginInvokeResult()
+    }
+
+    private func rename(path: String, host: any FilesActionHost) async -> PluginInvokeResult {
+        let source: URL
+        do {
+            source = try FileOperations.validateSource(path)
+        } catch {
+            return await reportFailure(errorMessage(error), host: host)
+        }
+        guard let entered = await host.prompt(
+            title: "Rename “\(source.lastPathComponent)”",
+            placeholder: source.lastPathComponent
+        ) else { return PluginInvokeResult() }
+        do {
+            let destination = try FileOperations.rename(source.path, to: entered)
+            if destination.path == source.path {
+                await host.notify("Name unchanged")
+                return PluginInvokeResult()
+            }
+            invalidateAfterMutation()
+            await host.notify("Renamed “\(source.lastPathComponent)” to “\(destination.lastPathComponent)”")
+            return PluginInvokeResult()
+        } catch {
+            return await reportFailure(errorMessage(error), host: host)
+        }
+    }
+
+    private func duplicate(path: String, host: any FilesActionHost) async -> PluginInvokeResult {
+        let source: URL
+        do {
+            source = try FileOperations.validateSource(path)
+        } catch {
+            return await reportFailure(errorMessage(error), host: host)
+        }
+        do {
+            let destination = try FileOperations.duplicate(source.path)
+            invalidateAfterMutation()
+            await host.notify("Duplicated as “\(destination.lastPathComponent)”")
+            return PluginInvokeResult()
+        } catch {
+            return await reportFailure(errorMessage(error), host: host)
+        }
+    }
+
+    private func transfer(path: String, move: Bool, host: any FilesActionHost) async -> PluginInvokeResult {
+        let source: URL
+        do {
+            source = try FileOperations.validateSource(path)
+        } catch {
+            return await reportFailure(errorMessage(error), host: host)
+        }
+        let verb = move ? "Move" : "Copy"
+        guard let entered = await host.prompt(
+            title: "\(verb) “\(source.lastPathComponent)” to folder",
+            placeholder: "~/Desktop"
+        ) else { return PluginInvokeResult() }
+        do {
+            let destination = move
+                ? try FileOperations.move(source.path, toDirectory: entered, home: configurationHome())
+                : try FileOperations.copy(source.path, toDirectory: entered, home: configurationHome())
+            invalidateAfterMutation()
+            await host.notify("\(move ? "Moved" : "Copied") “\(source.lastPathComponent)” to “\(destination.lastPathComponent)”")
+            return PluginInvokeResult()
+        } catch {
+            return await reportFailure(errorMessage(error), host: host)
+        }
+    }
+
+    private func transferSelected(paths: [String], move: Bool, host: any FilesActionHost) async -> PluginInvokeResult {
+        guard !paths.isEmpty else {
+            return await reportFailure("No items are selected", host: host)
+        }
+        let sources: [URL]
+        do {
+            sources = try paths.map { try FileOperations.validateSource($0) }
+        } catch {
+            return await reportFailure(errorMessage(error), host: host)
+        }
+        let verb = move ? "Move" : "Copy"
+        let count = sources.count
+        guard let entered = await host.prompt(
+            title: "\(verb) \(count) \(count == 1 ? "item" : "items") to folder",
+            placeholder: "~/Desktop"
+        ) else { return PluginInvokeResult() }
+        do {
+            _ = try FileOperations.validateDestinationDirectory(entered, home: configurationHome())
+        } catch {
+            return await reportFailure(errorMessage(error), host: host)
+        }
+        var destinations: [URL] = []
+        do {
+            for source in sources {
+                let destination = move
+                    ? try FileOperations.move(source.path, toDirectory: entered, home: configurationHome())
+                    : try FileOperations.copy(source.path, toDirectory: entered, home: configurationHome())
+                destinations.append(destination)
+            }
+        } catch {
+            if !destinations.isEmpty { invalidateAfterMutation() }
+            let prefix = destinations.isEmpty ? "" : "\(move ? "Moved" : "Copied") \(destinations.count) of \(count); "
+            return await reportFailure("\(prefix)\(errorMessage(error))", host: host)
+        }
+        invalidateAfterMutation()
+        await host.notify("\(move ? "Moved" : "Copied") \(count) \(count == 1 ? "item" : "items")")
+        return PluginInvokeResult()
+    }
+
+    private func configurationHome() -> String {
+        currentState().configuration.home
+    }
+
+    /// A mutation makes the in-memory snapshot stale. Mark it dirty and use
+    /// the existing background refresh path; a refresh already running picks
+    /// the dirty flag up when it finishes.
+    private func invalidateAfterMutation() {
+        let snapshot = currentState()
+        if snapshot.index.noteChange() {
+            startRefresh(snapshot)
+        }
+    }
+
+    private func recordSelection(path: String, now: Date = Date()) {
+        guard path.hasPrefix("/") else { return }
+        let state = currentState()
+        let (usage, store) = state.usage.record(path: path, now: now)
+        usageSaveQueue.async {
+            store.save(usage)
+        }
     }
 
     // MARK: - Capability helpers
 
     /// Roots of the active scope, expanded and canonical for callers.
     public func roots() -> [String] {
-        currentState().scope.expandedRoots.map { FDEnumerator.canonicalPath($0) }
+        currentState().scope.expandedRoots.map { PathCanonical.canonicalPath($0) }
     }
 
     public var scopeName: String {
@@ -678,6 +1125,12 @@ public final class FilesPluginCore: @unchecked Sendable {
             kind: "custom",
             value: .object(["path": .string(terminalPath)])
         ))
+        let fileActionValue: JSONValue = .object(["path": .string(path)])
+        actions.append(PluginAction(id: "rename", title: "Rename…", kind: "custom", value: fileActionValue))
+        actions.append(PluginAction(id: "duplicate", title: "Duplicate", kind: "custom", value: fileActionValue))
+        actions.append(PluginAction(id: "move-to", title: "Move to…", kind: "custom", value: fileActionValue))
+        actions.append(PluginAction(id: "copy-to", title: "Copy to…", kind: "custom", value: fileActionValue))
+        actions.append(PluginAction(id: "trash", title: "Move to Trash…", kind: "custom", value: fileActionValue))
 
         // Editor rows should not pretend a second project opens in its own
         // window when the editor can only reuse the one that is open.
@@ -693,6 +1146,7 @@ public final class FilesPluginCore: @unchecked Sendable {
             badge: isDirectory ? "folder" : (ext.isEmpty ? nil : ext.uppercased()),
             score: 1_000 - Double(rank),
             preview: .files([path]),
+            selectable: true,
             path: path,
             isDirectory: isDirectory,
             size: metadata.size,
@@ -702,9 +1156,9 @@ public final class FilesPluginCore: @unchecked Sendable {
     }
 
     private func directoryWithinScope(_ dir: String, scope: Scope) -> Bool {
-        let target = FDEnumerator.canonicalPath(dir)
+        let target = PathCanonical.canonicalPath(dir)
         for root in scope.expandedRoots {
-            let canonical = FDEnumerator.canonicalPath(root)
+            let canonical = PathCanonical.canonicalPath(root)
             if target == canonical { return true }
             let prefix = canonical == "/" ? "/" : canonical + "/"
             if target.hasPrefix(prefix) { return true }
@@ -714,7 +1168,7 @@ public final class FilesPluginCore: @unchecked Sendable {
 
     /// `~/dev/` browses that directory breadth-first: direct children first,
     /// then the next level. This keeps navigation predictable instead of
-    /// letting fzf scatter deep paths above the folder you are standing in.
+    /// letting deep matches scatter above the folder you are standing in.
     private func browseItems(
         for query: String,
         limit: Int,
@@ -815,27 +1269,6 @@ public final class FilesPluginCore: @unchecked Sendable {
                 detail: "Palette only walks ~ after you opt in.",
                 settingsAnchor: "providers-indexing"
             )
-        )
-    }
-
-    private func installRow(
-        missing: [String],
-        configuration: FilesPluginConfiguration
-    ) -> PluginRow {
-        PluginRow(
-            id: "install-tools",
-            title: "Install fd",
-            subtitle: "Missing \(missing.joined(separator: " and ")) — run brew install fd fzf",
-            icon: .symbol("exclamationmark.triangle"),
-            score: 10_000,
-            actions: [
-                PluginAction(
-                    id: "install",
-                    title: "Open Terminal and Install",
-                    kind: "custom",
-                    value: .string("install")
-                ),
-            ]
         )
     }
 }

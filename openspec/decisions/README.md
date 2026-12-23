@@ -43,6 +43,7 @@ needs an ADR; a routine implementation detail does not. See
 | [0010](0010-archive-after-verification.md) | Archive an OpenSpec change only after merged-tree verification | accepted |
 | [0011](0011-plugin-transport-jsonrpc.md) | Plugins speak JSON-RPC 2.0 over stdio | proposed |
 | [0012](0012-capabilities-over-tools.md) | Model capabilities, not one prefix per tool | proposed |
+| [0013](0013-opt-in-developer-id-signing.md) | Opt-in, secret-gated Developer ID signing and notarization in release CI | accepted |
 
 ## Other maps
 

@@ -61,19 +61,22 @@ public final class MCPHandler: @unchecked Sendable {
     private let serverVersion: String
     private let supportedProtocolVersions: [String]
     private let log: (@Sendable (String) -> Void)?
+    private let onClientInfo: (@Sendable (PaletteClientInfo) -> Void)?
 
     public init(
         invoker: @escaping MCPToolInvoker,
         serverName: String = "palette",
-        serverVersion: String = "3.1.0",
+        serverVersion: String = "3.2.0",
         supportedProtocolVersions: [String] = MCPHandler.supportedProtocolVersions,
-        log: (@Sendable (String) -> Void)? = nil
+        log: (@Sendable (String) -> Void)? = nil,
+        onClientInfo: (@Sendable (PaletteClientInfo) -> Void)? = nil
     ) {
         self.invoker = invoker
         self.serverName = serverName
         self.serverVersion = serverVersion
         self.supportedProtocolVersions = supportedProtocolVersions
         self.log = log
+        self.onClientInfo = onClientInfo
     }
 
     // MARK: Tools
@@ -424,6 +427,14 @@ public final class MCPHandler: @unchecked Sendable {
         } else {
             negotiated = supportedProtocolVersions.first ?? MCPHandler.latestProtocolVersion
         }
+        var clientInfo = PaletteClientInfo(name: "mcp", version: serverVersion)
+        if let rawClient = object["clientInfo"], let objectClient = rawClient.objectValue {
+            if let name = objectClient["name"]?.stringValue, !name.isEmpty {
+                let version = objectClient["version"]?.stringValue ?? "unknown"
+                clientInfo = PaletteClientInfo(name: name, version: version)
+            }
+        }
+        onClientInfo?(clientInfo)
         return .object([
             "protocolVersion": .string(negotiated),
             "capabilities": .object(["tools": .object([:])]),

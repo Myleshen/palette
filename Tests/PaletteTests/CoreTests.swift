@@ -503,7 +503,7 @@ final class CoreTests: XCTestCase {
         let table = try TOMLTable(string: ConfigWriter.render(config))
         var diagnostics: [Diagnostic] = []
         let parsed = try ConfigLoader.parse(table, diagnostics: &diagnostics)
-        XCTAssertEqual(parsed.clipboard.maxText, 100)
+        XCTAssertEqual(parsed.clipboard.maxText, 5000)
         XCTAssertEqual(parsed.webSearchEngines.map(\.name), config.webSearchEngines.map(\.name))
         XCTAssertEqual(parsed.clipboardHotkey, config.clipboardHotkey)
         XCTAssertEqual(parsed.terminalHotkey, config.terminalHotkey)

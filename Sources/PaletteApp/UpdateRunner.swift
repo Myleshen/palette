@@ -127,7 +127,12 @@ enum UpdateRunner {
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        try process.run()
+        do {
+            try process.run()
+        } catch {
+            try? fileManager.removeItem(at: scriptURL)
+            throw error
+        }
         return log
     }
 }

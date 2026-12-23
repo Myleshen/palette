@@ -726,6 +726,13 @@ public final class ProviderRegistry: @unchecked Sendable {
         try await provider.activate(item, action: action)
     }
 
+    /// Tell the row's provider that an action succeeded, for providers that
+    /// rank by their own usage history.
+    public func didPerform(item: PaletteItem, action: PaletteAction) async {
+        guard let observer = byID[item.providerID] as? any ActionObservingProvider else { return }
+        await observer.didPerform(item: item, action: action)
+    }
+
     public func shutdown() async {
         for provider in providers {
             if let shutdownable = provider as? any ShutdownableProvider {

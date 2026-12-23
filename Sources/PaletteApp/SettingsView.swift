@@ -1441,7 +1441,8 @@ struct SettingsView: View {
             .init(title: "Editor", tab: .general, anchor: "row-Editor", keywords: "editor neovide vscode cursor zed"),
             .init(title: "Terminal", tab: .general, anchor: "row-Terminal", keywords: "terminal binary zellij project command embedded"),
             .init(title: "Terminal app", tab: .general, anchor: "row-Terminal app", keywords: "terminal kitty ghostty ssh docker github external app"),
-            .init(title: "Clipboard history", tab: .general, anchor: "row-Record clipboard history", keywords: "clipboard history entries text images files poll clear retention secrets"),
+            .init(title: "Clipboard history", tab: .general, anchor: "row-Record clipboard history", keywords: "clipboard history entries text images files poll clear retention secrets restore plain auto keywords tags filter"),
+            .init(title: "Snippets", tab: .general, anchor: "general-snippets", keywords: "snippet snippets trigger expand text expander auto expansion keyword"),
             .init(title: "Ignored clipboard apps", tab: .general, anchor: "row-Never record from", keywords: "clipboard ignore apps password manager 1password secrets bundle id"),
             .init(title: "Commands", tab: .general, anchor: "general-commands", keywords: "command prefix provider slash"),
             .init(title: "Command prefix", tab: .general, anchor: "row-Command prefix", keywords: "prefix provider command slash"),
@@ -1471,7 +1472,7 @@ struct SettingsView: View {
             .init(title: "Screenshot shortcuts", tab: .shortcuts, anchor: "shortcuts-capture", keywords: "screenshot screen region window recording hotkey"),
             .init(title: "Screenshots and recording", tab: .shortcuts, anchor: "shortcuts-capture", keywords: "screenshot screen region window recording capture hotkey"),
             .init(title: "Providers & actions", tab: .shortcuts, anchor: "shortcuts-catalog", keywords: "providers actions catalog command shortcuts"),
-            .init(title: "Custom hotkeys", tab: .shortcuts, anchor: "shortcuts-bindings", keywords: "binding launch command provider url shortcut hotkey"),
+            .init(title: "Custom hotkeys", tab: .shortcuts, anchor: "shortcuts-bindings", keywords: "binding launch command provider url selection selected text universal actions shortcut hotkey"),
             .init(title: "Web search", tab: .search, anchor: "row-Show web results in search", keywords: "web search engine google duckduckgo github youtube"),
             .init(title: "Search engines", tab: .search, anchor: "search-engines", keywords: "engine url keyword bang !g"),
             .init(title: "Ask provider", tab: .ask, anchor: "row-Provider", keywords: "ask endpoint model"),
@@ -1674,7 +1675,8 @@ struct SettingsView: View {
         next.bindings = config.bindings.enumerated().compactMap { index, binding in
             let keys = binding.keys.trimmingCharacters(in: .whitespaces)
             let value = binding.value.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !keys.isEmpty, !value.isEmpty, bindingIssue(keys: keys, index: index) == nil else {
+            guard !keys.isEmpty, !value.isEmpty || binding.action == .selection,
+                  bindingIssue(keys: keys, index: index) == nil else {
                 return nil
             }
             return binding
@@ -1988,6 +1990,10 @@ struct SettingsView: View {
                         Button(release.isChannelSwitch ? "Switch to \(release.channel.title)" : "Update") {
                             onUpdatePalette()
                         }
+                        if !updates.isUpdateNoticeDismissed {
+                            Button("Dismiss Notice") { updates.dismissUpdateNotice() }
+                                .help("Hide the menu-bar update notice for this version")
+                        }
                     }
                     if updates.status == .checking {
                         PaletteSpinner()
@@ -2000,8 +2006,13 @@ struct SettingsView: View {
                 Text(lastCheckedText)
                     .font(.caption)
                     .foregroundStyle(muted)
+                if updates.isUpdateNoticeDismissed {
+                    Text("Update notice dismissed for this version.")
+                        .font(.caption)
+                        .foregroundStyle(muted)
+                }
             } footer: {
-                Text("Palette checks the selected release channel and never installs anything itself. Updates and channel switches run Homebrew in the background; the detached updater survives Palette quitting during a cask switch, logs to update.log in the state folder, and reopens Palette when Homebrew finishes.")
+                Text("Palette checks the selected release channel every 12 hours and never installs anything itself. Updates and channel switches run Homebrew in the background; the detached updater survives Palette quitting during a cask switch, logs to update.log in the state folder, and reopens Palette when Homebrew finishes.")
             }
 
             card("Apps", anchor: "general-apps") {
@@ -2039,13 +2050,16 @@ struct SettingsView: View {
                            in: 200...2_000, step: 50, unit: "ms")
                 numericRow("Clear copied secrets after", value: clearAfterSecondsBinding,
                            in: 0...300, step: 5, unit: "s")
+                toggleRow("Restore clipboard after paste", isOn: $config.clipboard.restoreAfterPaste)
+                numericRow("Clear clipboard after paste", value: $config.clipboard.autoClearSeconds,
+                           in: 0...300, step: 5, unit: "s")
                 numericRow("Delete history older than", value: $config.clipboard.retentionDays,
                            in: 0...3_650, step: 1, unit: "days")
                 numericRow("Image storage cap", value: maxClipboardImageMBBinding,
                            in: 0...2_048, step: 50, unit: "MB")
                 ignoredAppsRow
             } footer: {
-                Text("Text, images and file selections are limited separately, so a run of screenshots never evicts text. Pinned entries are always kept. Copies an app marks concealed or transient are never recorded, even when that app is allowed below. Zero seconds keeps secrets until you clear the history.")
+                Text("Text, images and file selections are limited separately, so a run of screenshots never evicts text. Pinned entries are always kept. Copies an app marks concealed, transient or auto-generated are never recorded, even when that app is allowed below. Zero seconds keeps secrets until you clear the history. Restoring puts your previous clipboard back after a successful paste; clearing after paste applies while restoring is off or the restored clipboard is untouched.")
             }
             .task {
                 if ignoredAppChoices.isEmpty {
@@ -2059,6 +2073,12 @@ struct SettingsView: View {
             .onReceive(NSWorkspace.shared.notificationCenter.publisher(
                 for: NSWorkspace.didTerminateApplicationNotification
             ).receive(on: RunLoop.main)) { _ in refreshRunningAppChoices() }
+
+            card("Snippets", anchor: "general-snippets") {
+                toggleRow("Expand snippet triggers in any app", isOn: $config.snippets.autoExpand)
+            } footer: {
+                Text("Type a snippet's trigger (set with trigger = \";sig\" in snippets.toml) followed by a space, tab or newline in any app to replace it with the expanded text. Off by default; needs Accessibility and Input Monitoring permission. Palette never expands in password fields or its own window.")
+            }
 
             card("Commands", anchor: "general-commands") {
                 fieldRow("Command prefix", error: providerPrefixIssue) {
@@ -3492,7 +3512,7 @@ struct SettingsView: View {
 
             card("Custom hotkeys", anchor: "shortcuts-bindings") {
                 if config.bindings.isEmpty {
-                    Text("Run an app, a shell command, a provider trigger, or a URL from a global key. Example: ctrl+alt+g → open Ghostty.")
+                    Text("Run an app, a shell command, a provider trigger, a URL, or the actions for your selected text from a global key. Example: ctrl+alt+g → open Ghostty.")
                         .font(.caption)
                         .foregroundStyle(muted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -3544,6 +3564,7 @@ struct SettingsView: View {
                     text: bindingValue(index: index, id: id)
                 )
                 .settingsField()
+                .disabled(config.bindings[index].action == .selection)
                 .focused($focusedBindingID, equals: id)
                 .onSubmit { commitBindingValue(id) }
                 Button {
@@ -3596,6 +3617,7 @@ struct SettingsView: View {
         case .command: return "Shell command"
         case .provider: return "Provider trigger, e.g. calc"
         case .url: return "https://…"
+        case .selection: return "Uses the selected text or Finder files"
         }
     }
 
@@ -5713,6 +5735,7 @@ struct SettingsView: View {
             config.timer = TimerConfig()
             config.updates = UpdateConfig()
             config.clipboard = ClipboardConfig()
+            config.snippets = SnippetsConfig()
             config.providerPrefix = defaults.providerPrefix
             appsMessage = nil
         case .launcher:

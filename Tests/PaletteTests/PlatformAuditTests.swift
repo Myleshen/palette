@@ -153,10 +153,6 @@ final class PlatformAuditTests: XCTestCase {
         try "child".write(to: child, atomically: true, encoding: .utf8)
         let outsideFile = outside.appendingPathComponent("other.txt")
         try "other".write(to: outsideFile, atomically: true, encoding: .utf8)
-        let fd: @Sendable (String) -> String? = { tool in
-            tool == "fd" ? "/usr/bin/true" : nil
-        }
-
         let denied = FilesPluginCore(
             configuration: FilesPluginConfiguration(
                 id: "files", kind: .any, scopeName: "home",
@@ -164,8 +160,7 @@ final class PlatformAuditTests: XCTestCase {
             ),
             scope: Scope(roots: [allowed.path], maxDepth: 4),
             cacheDirectory: cache,
-            enumerator: PlatformAuditEnumerator(),
-            toolPath: fd
+            enumerator: PlatformAuditEnumerator()
         )
         let deniedRows = try await denied.search(query: "~/", isBound: true, limit: 20)
         XCTAssertTrue(deniedRows.contains { $0.id == "files:home-consent" }, "\(deniedRows.map(\.id))")
@@ -177,8 +172,7 @@ final class PlatformAuditTests: XCTestCase {
             ),
             scope: Scope(roots: [allowed.path], maxDepth: 4),
             cacheDirectory: cache.appendingPathComponent("counter"),
-            enumerator: deniedEnumerator,
-            toolPath: fd
+            enumerator: deniedEnumerator
         )
         _ = try await deniedWithCounter.search(query: "~/", isBound: true, limit: 20)
         XCTAssertEqual(deniedEnumerator.enumerations, 0, "no home browse without consent")
@@ -194,8 +188,7 @@ final class PlatformAuditTests: XCTestCase {
             ),
             scope: Scope(roots: [allowed.path], maxDepth: 4),
             cacheDirectory: cache.appendingPathComponent("restricted"),
-            enumerator: restrictedEnumerator,
-            toolPath: fd
+            enumerator: restrictedEnumerator
         )
         _ = try await restricted.search(query: outside.path + "/", isBound: true, limit: 20)
         XCTAssertEqual(restrictedEnumerator.enumerations, 0, "non-freeform browse outside scope roots must not enumerate")
@@ -213,8 +206,7 @@ final class PlatformAuditTests: XCTestCase {
             ),
             scope: Scope(roots: [allowed.path], maxDepth: 4),
             cacheDirectory: cache.appendingPathComponent("freeform"),
-            enumerator: freeformEnumerator,
-            toolPath: fd
+            enumerator: freeformEnumerator
         )
         let freeformRows = try await freeform.search(query: outside.path + "/", isBound: true, limit: 20)
         XCTAssertEqual(freeformEnumerator.enumerations, 1, "freeform browsing stays unrestricted")

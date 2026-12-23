@@ -143,6 +143,7 @@ public actor PaletteStore {
             at: URL(fileURLWithPath: path).deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
+        imageFiles.ensurePrivateDirectories()
         var handle: OpaquePointer?
         guard sqlite3_open(path, &handle) == SQLITE_OK else {
             throw ProviderError.failed("Could not open the Palette database")
@@ -225,7 +226,8 @@ public actor PaletteStore {
             pinned INTEGER NOT NULL DEFAULT 0,
             kind TEXT NOT NULL DEFAULT 'text',
             width INTEGER NOT NULL DEFAULT 0,
-            height INTEGER NOT NULL DEFAULT 0
+            height INTEGER NOT NULL DEFAULT 0,
+            keywords TEXT NOT NULL DEFAULT ''
         );
 
         CREATE TABLE IF NOT EXISTS meta (
@@ -353,6 +355,9 @@ public actor PaletteStore {
         }
         if try !hasColumn("clipboard", "height", on: database) {
             try execute("ALTER TABLE clipboard ADD COLUMN height INTEGER NOT NULL DEFAULT 0;", on: database)
+        }
+        if try !hasColumn("clipboard", "keywords", on: database) {
+            try execute("ALTER TABLE clipboard ADD COLUMN keywords TEXT NOT NULL DEFAULT '';", on: database)
         }
         if try !hasColumn("ask_chat_messages", "sources", on: database) {
             try execute("ALTER TABLE ask_chat_messages ADD COLUMN sources TEXT;", on: database)
@@ -548,10 +553,11 @@ public actor PaletteStore {
                 pinned INTEGER NOT NULL DEFAULT 0,
                 kind TEXT NOT NULL DEFAULT 'text',
                 width INTEGER NOT NULL DEFAULT 0,
-                height INTEGER NOT NULL DEFAULT 0
+                height INTEGER NOT NULL DEFAULT 0,
+                keywords TEXT NOT NULL DEFAULT ''
             );
-            INSERT INTO clipboard_new (id, hash, text, created, pinned, kind, width, height)
-                SELECT id, hash, text, created, pinned, kind, width, height FROM clipboard;
+            INSERT INTO clipboard_new (id, hash, text, created, pinned, kind, width, height, keywords)
+                SELECT id, hash, text, created, pinned, kind, width, height, keywords FROM clipboard;
             """, on: database)
             let after = try intValue(database, "SELECT COUNT(*) FROM clipboard_new;")
             guard after == before else {
@@ -1114,6 +1120,15 @@ public actor PaletteStore {
         clipboardRevisionValue += 1
     }
 
+    public func setClipboardKeywords(id: String, keywords: [String]) throws {
+        let statement = try prepare("UPDATE clipboard SET keywords = ? WHERE id = ?;")
+        defer { sqlite3_finalize(statement) }
+        bind(statement, 1, ClipboardKeywords.serialize(keywords))
+        bind(statement, 2, id)
+        try step(statement)
+        clipboardRevisionValue += 1
+    }
+
     public func clearClipboard() throws {
         let ids = try stringValues("SELECT id FROM clipboard WHERE pinned = 0;")
         let paths = try imageRelativePaths(forIDs: ids)
@@ -1132,7 +1147,7 @@ public actor PaletteStore {
     /// capped in SQL so a 1 MB clipboard costs one prefix, not one megabyte.
     public func clipboardSearchRows(limit: Int) throws -> [ClipboardSearchRow] {
         let statement = try prepare("""
-        SELECT id, substr(text, 1, 4096), kind, pinned, created, width, height
+        SELECT id, substr(text, 1, 4096), kind, pinned, created, width, height, keywords
         FROM clipboard
         ORDER BY created DESC
         LIMIT ?;
@@ -1145,6 +1160,7 @@ public actor PaletteStore {
             guard let idText = sqlite3_column_text(statement, 0),
                   let text = sqlite3_column_text(statement, 1) else { continue }
             let kind = sqlite3_column_text(statement, 2).map { String(cString: $0) } ?? "text"
+            let keywordsText = sqlite3_column_text(statement, 7).map { String(cString: $0) } ?? ""
             rows.append(ClipboardSearchRow(
                 id: String(cString: idText),
                 textPrefix: String(cString: text),
@@ -1152,7 +1168,8 @@ public actor PaletteStore {
                 pinned: sqlite3_column_int(statement, 3) != 0,
                 kind: ClipboardKind(rawValue: kind) ?? .text,
                 imageWidth: Int(sqlite3_column_int(statement, 5)),
-                imageHeight: Int(sqlite3_column_int(statement, 6))
+                imageHeight: Int(sqlite3_column_int(statement, 6)),
+                keywords: ClipboardKeywords.parse(stored: keywordsText)
             ))
         }
         return rows
@@ -1181,7 +1198,7 @@ public actor PaletteStore {
 
     private static let clipboardSelect = """
     SELECT c.id, c.text, c.created, c.pinned, c.kind, c.width, c.height,
-           ci.relative_path, ci.thumb_relative_path
+           ci.relative_path, ci.thumb_relative_path, c.keywords
     FROM clipboard c
     LEFT JOIN clipboard_images ci ON ci.clipboard_id = c.id
     """
@@ -1203,6 +1220,7 @@ public actor PaletteStore {
                 thumbnail = try legacyThumbnail(id: id)
             }
         }
+        let keywordsText = sqlite3_column_text(statement, 9).map { String(cString: $0) } ?? ""
         return ClipboardEntry(
             id: id,
             text: String(cString: bodyText),
@@ -1211,7 +1229,8 @@ public actor PaletteStore {
             kind: kind,
             imageWidth: Int(sqlite3_column_int(statement, 5)),
             imageHeight: Int(sqlite3_column_int(statement, 6)),
-            thumbnailPNG: thumbnail
+            thumbnailPNG: thumbnail,
+            keywords: ClipboardKeywords.parse(stored: keywordsText)
         )
     }
 

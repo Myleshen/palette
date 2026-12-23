@@ -354,14 +354,34 @@ final class PaletteCLITests: XCTestCase {
         )
         XCTAssertEqual(
             try PaletteCLI.parse(arguments: [
+                "plugins", "test", "./demo", "--query", "hello", "--trigger", "/hash", "--action", "open",
+                "--allow", "clipboard", "--allow=files", "--timeout", "2.5",
+            ]),
+            .pluginsTest(path: "./demo", query: "hello", actionID: "open", trigger: "hash", allow: ["clipboard", "files"], timeout: 2.5)
+        )
+        XCTAssertEqual(
+            try PaletteCLI.parse(arguments: [
                 "plugins", "test", "./demo", "--query", "hello", "--action", "open",
                 "--allow", "clipboard", "--allow=files", "--timeout", "2.5",
             ]),
-            .pluginsTest(path: "./demo", query: "hello", actionID: "open", allow: ["clipboard", "files"], timeout: 2.5)
+            .pluginsTest(path: "./demo", query: "hello", actionID: "open", trigger: nil, allow: ["clipboard", "files"], timeout: 2.5)
         )
         XCTAssertEqual(
             try PaletteCLI.parse(arguments: ["plugins", "test", "./demo"]),
-            .pluginsTest(path: "./demo", query: "test", actionID: nil, allow: [], timeout: 5)
+            .pluginsTest(path: "./demo", query: "test", actionID: nil, trigger: nil, allow: [], timeout: 5)
+        )
+        XCTAssertEqual(try PaletteCLI.parse(arguments: ["plugins", "doctor"]), .pluginsDoctor)
+        XCTAssertEqual(
+            try PaletteCLI.parse(arguments: ["plugins", "link", "./demo", "--force"]),
+            .pluginsLink(path: "./demo", force: true)
+        )
+        XCTAssertEqual(
+            try PaletteCLI.parse(arguments: ["plugins", "new", "com.example.cmd", "--template", "command"]),
+            .pluginsNew(id: "com.example.cmd", name: nil, template: .command, parentDirectory: nil, force: false)
+        )
+        XCTAssertEqual(
+            try PaletteCLI.parse(arguments: ["plugins", "install", "git+file:///tmp/p", "--rev", "a1b2c3d"]),
+            .pluginsInstall(spec: "git+file:///tmp/p", ref: "a1b2c3d", force: false)
         )
     }
 
@@ -401,8 +421,17 @@ final class PaletteCLITests: XCTestCase {
         assertUsageError(["plugins", "install", "git+-bad"], contains: "must not start")
         assertUsageError(["plugins", "install", "git+file:///tmp/p", "--ref"], contains: "Missing value for --ref")
         assertUsageError(["plugins", "install", "git+file:///tmp/p", "--ref", "-bad"], contains: "invalid --ref")
+        assertUsageError(["plugins", "install", "git+file:///tmp/p", "--ref", "a..b"], contains: "invalid --ref")
+        assertUsageError(["plugins", "install", "git+file:///tmp/p", "--ref", "bad ref"], contains: "invalid --ref")
+        assertUsageError(["plugins", "install", "git+file:///tmp/p", "--ref", "bad~1"], contains: "invalid --ref")
+        assertUsageError(["plugins", "install", "git+file:///tmp/p", "--rev"], contains: "Missing value for --rev")
         assertUsageError(["plugins", "install", "git+file:///tmp/p", "extra"], contains: "Too many arguments")
         assertUsageError(["plugins", "install", "git+file:///tmp/p", "--bogus"], contains: "Unknown option: --bogus")
+        assertUsageError(["plugins", "doctor", "extra"], contains: "Too many arguments")
+        assertUsageError(["plugins", "doctor", "--bogus"], contains: "Unknown option: --bogus")
+        assertUsageError(["plugins", "link"], contains: "Missing plugin path")
+        assertUsageError(["plugins", "link", "a", "b"], contains: "Too many arguments")
+        assertUsageError(["plugins", "link", "./p", "--bogus"], contains: "Unknown option: --bogus")
         assertUsageError(["mcp", "extra"], contains: "Too many arguments")
         assertUsageError(["skills"], contains: "Missing skills subcommand")
         assertUsageError(["skills", "bogus"], contains: "Unknown command: skills bogus")
@@ -467,6 +496,7 @@ final class PaletteCLITests: XCTestCase {
         assertUsageError(["plugins", "test", "./demo", "--timeout", "abc"], contains: "Invalid timeout")
         assertUsageError(["plugins", "test", "./demo", "--timeout"], contains: "Missing value for --timeout")
         assertUsageError(["plugins", "test", "./demo", "--allow="], contains: "Missing value for --allow")
+        assertUsageError(["plugins", "test", "./demo", "--trigger="], contains: "Missing value for --trigger")
         assertUsageError(["plugins", "test", "./demo", "--bogus"], contains: "Unknown option: --bogus")
     }
 
@@ -663,7 +693,7 @@ final class PaletteCLITests: XCTestCase {
         XCTAssertTrue(invalidLimit.stderr.joined(separator: "\n").contains("Invalid limit"))
 
         let helpText = help.stdout.joined(separator: "\n")
-        XCTAssertTrue(helpText.contains("3.1.0"))
+        XCTAssertTrue(helpText.contains("3.2.0"))
         for expected in [
             "palette agent list",
             "palette agent allow",
@@ -1461,7 +1491,14 @@ final class PaletteCLITests: XCTestCase {
         let result = runCLI(["plugins", "install", "git+file://\(repo.path)"], paths: paths)
         XCTAssertEqual(result.code, 0, "stderr: \(result.stderr)")
         let installedDir = paths.pluginsDir.appendingPathComponent("acme.plugin", isDirectory: true)
-        XCTAssertEqual(result.stdout, ["Installed acme.plugin 1.2.3 at \(installedDir.path)"])
+        let head = try runGit(["rev-parse", "HEAD"], in: repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(result.stdout, ["Installed acme.plugin 1.2.3 at \(installedDir.path) (commit \(String(head.prefix(12))))"])
+        let records = try PalettePluginInstaller.installRecords(paths: paths)
+        XCTAssertEqual(records["acme.plugin"]?.commit, head)
+        XCTAssertEqual(records["acme.plugin"]?.ref, nil)
+        let recordsFile = PalettePluginInstaller.installRecordsFile(paths: paths)
+        let mode = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: recordsFile.path)[.posixPermissions] as? NSNumber).intValue
+        XCTAssertEqual(mode & 0o777, 0o600)
 
         let manifest = try installedManifest(in: paths.pluginsDir, id: "acme.plugin")
         XCTAssertEqual(manifest.id, "acme.plugin")
@@ -1584,5 +1621,318 @@ final class PaletteCLITests: XCTestCase {
         XCTAssertTrue(tomlResult.stderr.joined(separator: "\n").contains("Invalid plugin manifest"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
         assertNoStagingLeftovers(in: paths.pluginsDir)
+    }
+
+    func testInstallPinnedCommitAndRevAlias() throws {
+        let repo = try makeGitRepo(id: "acme.plugin", version: "1.0.0")
+        let first = try runGit(["rev-parse", "HEAD"], in: repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        try commitFile(in: repo, path: "plugin.toml", contents: pluginTOML(id: "acme.plugin", version: "2.0.0"))
+        let second = try runGit(["rev-parse", "HEAD"], in: repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertNotEqual(first, second)
+
+        let root = try makeTempDirectory("palette-cli-install-pin")
+        let paths = makePaths(root: root)
+
+        let pinned = runCLI(["plugins", "install", "git+file://\(repo.path)", "--ref", first], paths: paths)
+        XCTAssertEqual(pinned.code, 0, "stderr: \(pinned.stderr)")
+        XCTAssertEqual(try installedManifest(in: paths.pluginsDir, id: "acme.plugin").version, "1.0.0")
+        XCTAssertTrue(pinned.stdout.first?.contains("commit \(first.prefix(12))") == true, "\(pinned.stdout)")
+        var records = try PalettePluginInstaller.installRecords(paths: paths)
+        XCTAssertEqual(records["acme.plugin"]?.commit, first)
+        XCTAssertEqual(records["acme.plugin"]?.ref, first)
+        let recordsFile = PalettePluginInstaller.installRecordsFile(paths: paths)
+        let mode = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: recordsFile.path)[.posixPermissions] as? NSNumber).intValue
+        XCTAssertEqual(mode & 0o777, 0o600)
+        assertNoStagingLeftovers(in: paths.pluginsDir)
+
+        // --rev is an alias, accepts abbreviated commit hashes and replaces with --force.
+        let short = String(first.prefix(10))
+        let replaced = runCLI(["plugins", "install", "git+file://\(repo.path)", "--rev", short, "--force"], paths: paths)
+        XCTAssertEqual(replaced.code, 0, "stderr: \(replaced.stderr)")
+        XCTAssertEqual(try installedManifest(in: paths.pluginsDir, id: "acme.plugin").version, "1.0.0")
+        records = try PalettePluginInstaller.installRecords(paths: paths)
+        XCTAssertEqual(records["acme.plugin"]?.commit, first)
+        XCTAssertEqual(records["acme.plugin"]?.ref, short)
+        assertNoStagingLeftovers(in: paths.pluginsDir)
+
+        // Unknown commit fails visibly and leaves the installed plugin untouched.
+        let missing = runCLI([
+            "plugins", "install", "git+file://\(repo.path)",
+            "--ref", String(repeating: "0", count: 40), "--force",
+        ], paths: paths)
+        XCTAssertEqual(missing.code, 1)
+        XCTAssertTrue(missing.stderr.joined(separator: "\n").contains("not found"), "\(missing.stderr)")
+        XCTAssertEqual(try installedManifest(in: paths.pluginsDir, id: "acme.plugin").version, "1.0.0")
+        assertNoStagingLeftovers(in: paths.pluginsDir)
+    }
+
+    func testInstallRejectsEscapingSymlinksButAllowsInternalOnes() throws {
+        let root = try makeTempDirectory("palette-cli-install-symlink")
+        let paths = makePaths(root: root)
+        let outside = root.appendingPathComponent("outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        let secret = outside.appendingPathComponent("secret.txt")
+        try "secret".write(to: secret, atomically: true, encoding: .utf8)
+
+        let repo = try makeGitRepo(id: "acme.plugin", version: "1.0.0")
+        try FileManager.default.createSymbolicLink(
+            atPath: repo.appendingPathComponent("leak.txt").path,
+            withDestinationPath: secret.path
+        )
+        try runGit(["add", "-A"], in: repo)
+        try runGit(["commit", "-m", "add escaping symlink"], in: repo)
+        let rejected = runCLI(["plugins", "install", "git+file://\(repo.path)"], paths: paths)
+        XCTAssertEqual(rejected.code, 1)
+        let message = rejected.stderr.joined(separator: "\n")
+        XCTAssertTrue(message.contains("Unsafe symlink"), message)
+        XCTAssertTrue(message.contains("escapes the plugin directory"), message)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.pluginsDir.appendingPathComponent("acme.plugin").path))
+        assertNoStagingLeftovers(in: paths.pluginsDir)
+
+        // A relative symlink that resolves outside the plugin root is rejected too.
+        let relativeRepo = try makeGitRepo(id: "acme.plugin", version: "1.0.0")
+        try FileManager.default.createSymbolicLink(
+            atPath: relativeRepo.appendingPathComponent("bin").appendingPathComponent("escape").path,
+            withDestinationPath: "../../outside/secret.txt"
+        )
+        try runGit(["add", "-A"], in: relativeRepo)
+        try runGit(["commit", "-m", "add relative escaping symlink"], in: relativeRepo)
+        let relativeRejected = runCLI(["plugins", "install", "git+file://\(relativeRepo.path)"], paths: paths)
+        XCTAssertEqual(relativeRejected.code, 1)
+        XCTAssertTrue(relativeRejected.stderr.joined().contains("Unsafe symlink"), "\(relativeRejected.stderr)")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.pluginsDir.appendingPathComponent("acme.plugin").path))
+        assertNoStagingLeftovers(in: paths.pluginsDir)
+
+        // A symlink that stays inside the plugin directory is copied as-is.
+        let goodRepo = try makeGitRepo(id: "acme.plugin", version: "1.2.0")
+        try FileManager.default.createSymbolicLink(
+            atPath: goodRepo.appendingPathComponent("bin").appendingPathComponent("alias").path,
+            withDestinationPath: "run"
+        )
+        try runGit(["add", "-A"], in: goodRepo)
+        try runGit(["commit", "-m", "add internal symlink"], in: goodRepo)
+        let accepted = runCLI(["plugins", "install", "git+file://\(goodRepo.path)"], paths: paths)
+        XCTAssertEqual(accepted.code, 0, "stderr: \(accepted.stderr)")
+        XCTAssertEqual(try installedManifest(in: paths.pluginsDir, id: "acme.plugin").version, "1.2.0")
+        let alias = paths.pluginsDir.appendingPathComponent("acme.plugin/bin/alias")
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: alias.path), "run")
+        assertNoStagingLeftovers(in: paths.pluginsDir)
+    }
+
+    func testInstallFailureLeavesExistingPluginUntouched() throws {
+        let repo = try makeGitRepo(id: "acme.plugin", version: "1.0.0")
+        let root = try makeTempDirectory("palette-cli-install-preserve")
+        let paths = makePaths(root: root)
+        let first = runCLI(["plugins", "install", "git+file://\(repo.path)"], paths: paths)
+        XCTAssertEqual(first.code, 0, "stderr: \(first.stderr)")
+        let installedDir = paths.pluginsDir.appendingPathComponent("acme.plugin", isDirectory: true)
+        let marker = installedDir.appendingPathComponent("marker.txt")
+        try "keep".write(to: marker, atomically: true, encoding: .utf8)
+
+        // Broken new manifest: --force must validate before replacing.
+        try commitFile(in: repo, path: "plugin.toml", contents: pluginTOML(id: "acme.plugin", version: "2.0.0", protocolVersion: 2))
+        let broken = runCLI(["plugins", "install", "git+file://\(repo.path)", "--force"], paths: paths)
+        XCTAssertEqual(broken.code, 1)
+        XCTAssertTrue(broken.stderr.joined().contains("Invalid plugin manifest"), "\(broken.stderr)")
+        XCTAssertEqual(try installedManifest(in: paths.pluginsDir, id: "acme.plugin").version, "1.0.0")
+        XCTAssertEqual(try String(contentsOf: marker, encoding: .utf8), "keep")
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: installedDir.appendingPathComponent("bin/run").path))
+        assertNoStagingLeftovers(in: paths.pluginsDir)
+    }
+
+    func testPluginsLinkCreatesAndReplacesSymlink() throws {
+        let root = try makeTempDirectory("palette-cli-link")
+        let paths = makePaths(root: root)
+        let missing = URL(fileURLWithPath: "/tmp/palette-missing-\(UUID().uuidString).sock")
+        let source = root.appendingPathComponent("dev/acme.plugin", isDirectory: true)
+        try writeLocalPlugin(
+            directory: source,
+            id: "acme.plugin",
+            version: "1.0.0",
+            capabilities: ["command"],
+            trigger: "uuid"
+        )
+
+        let linked = runCLI(["plugins", "link", source.path], socketPath: missing, paths: paths)
+        XCTAssertEqual(linked.code, 0, "stderr: \(linked.stderr)")
+        let target = paths.pluginsDir.appendingPathComponent("acme.plugin")
+        let expectedSource = source.resolvingSymlinksInPath().path
+        XCTAssertEqual(linked.stdout, ["Linked acme.plugin at \(target.path) -> \(expectedSource)"])
+        let destination = try FileManager.default.destinationOfSymbolicLink(atPath: target.path)
+        XCTAssertEqual(destination, expectedSource)
+        XCTAssertEqual(try installedManifest(in: paths.pluginsDir, id: "acme.plugin").version, "1.0.0")
+
+        // Edits in the development directory are seen through the link.
+        try writeLocalPlugin(
+            directory: source,
+            id: "acme.plugin",
+            version: "2.0.0",
+            capabilities: ["command"],
+            trigger: "uuid"
+        )
+        XCTAssertEqual(try installedManifest(in: paths.pluginsDir, id: "acme.plugin").version, "2.0.0")
+
+        let doctor = runCLI(["plugins", "doctor"], socketPath: missing, paths: paths)
+        XCTAssertEqual(doctor.code, 0, "stdout: \(doctor.stdout)")
+        XCTAssertTrue(doctor.stdout.contains { $0.contains("doctor: no problems found") }, "\(doctor.stdout)")
+
+        let refused = runCLI(["plugins", "link", source.path], socketPath: missing, paths: paths)
+        XCTAssertEqual(refused.code, 1)
+        XCTAssertTrue(refused.stderr.joined().contains("already installed"), "\(refused.stderr)")
+        let forced = runCLI(["plugins", "link", source.path, "--force"], socketPath: missing, paths: paths)
+        XCTAssertEqual(forced.code, 0, "stderr: \(forced.stderr)")
+        XCTAssertEqual(
+            try FileManager.default.destinationOfSymbolicLink(atPath: target.path),
+            expectedSource
+        )
+        assertNoStagingLeftovers(in: paths.pluginsDir)
+
+        // Invalid manifest, missing source and self-link all fail visibly.
+        let brokenSource = root.appendingPathComponent("dev/broken.plugin", isDirectory: true)
+        try FileManager.default.createDirectory(at: brokenSource, withIntermediateDirectories: true)
+        try "id = \"broken.plugin\"\n".write(
+            to: brokenSource.appendingPathComponent("plugin.toml"),
+            atomically: true,
+            encoding: .utf8
+        )
+        let invalid = runCLI(["plugins", "link", brokenSource.path], socketPath: missing, paths: paths)
+        XCTAssertEqual(invalid.code, 1)
+        XCTAssertTrue(invalid.stderr.joined().contains("Invalid plugin manifest"), "\(invalid.stderr)")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths.pluginsDir.appendingPathComponent("broken.plugin").path))
+
+        let missingSource = runCLI(["plugins", "link", root.appendingPathComponent("nope").path], socketPath: missing, paths: paths)
+        XCTAssertEqual(missingSource.code, 1)
+        XCTAssertTrue(missingSource.stderr.joined().contains("Plugin directory not found"), "\(missingSource.stderr)")
+
+        let selfLink = runCLI(["plugins", "link", target.path, "--force"], socketPath: missing, paths: paths)
+        XCTAssertEqual(selfLink.code, 1)
+        XCTAssertTrue(selfLink.stderr.joined().contains("already the installed plugins directory entry"), "\(selfLink.stderr)")
+        XCTAssertEqual(try installedManifest(in: paths.pluginsDir, id: "acme.plugin").version, "2.0.0")
+    }
+
+    func testPluginsDoctorReportsProblemsAndCleanState() throws {
+        let root = try makeTempDirectory("palette-cli-doctor")
+        let paths = makePaths(root: root)
+        let missing = URL(fileURLWithPath: "/tmp/palette-missing-\(UUID().uuidString).sock")
+
+        let clean = runCLI(["plugins", "doctor"], socketPath: missing, paths: paths)
+        XCTAssertEqual(clean.code, 0, "stdout: \(clean.stdout)")
+        XCTAssertTrue(clean.stdout.contains { $0.hasPrefix("ok:") }, "\(clean.stdout)")
+        XCTAssertTrue(clean.stdout.last?.contains("doctor: no problems found") == true, "\(clean.stdout)")
+
+        try FileManager.default.createDirectory(at: paths.pluginsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: paths.stateDir, withIntermediateDirectories: true)
+        try writeLocalPlugin(
+            directory: paths.pluginsDir.appendingPathComponent("cmda"),
+            id: "cmda",
+            version: "1.0.0",
+            capabilities: ["command"],
+            trigger: "shared"
+        )
+        try writeLocalPlugin(
+            directory: paths.pluginsDir.appendingPathComponent("cmdb"),
+            id: "cmdb",
+            version: "1.0.0",
+            capabilities: ["command"],
+            trigger: "shared"
+        )
+        let broken = paths.pluginsDir.appendingPathComponent("broken", isDirectory: true)
+        try FileManager.default.createDirectory(at: broken, withIntermediateDirectories: true)
+        try "id = \"broken\"\nname = \"Broken\"\n".write(
+            to: broken.appendingPathComponent("plugin.toml"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try FileManager.default.createDirectory(
+            at: paths.pluginsDir.appendingPathComponent(".palette-install-cmda-123", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createSymbolicLink(
+            atPath: paths.pluginsDir.appendingPathComponent("dead").path,
+            withDestinationPath: root.appendingPathComponent("missing-source").path
+        )
+        let db = paths.pluginsDatabaseFile
+        try Data("db".utf8).write(to: db)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: db.path)
+        try Data("key".utf8).write(to: paths.stateDir.appendingPathComponent("plugins.db.key"))
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o600],
+            ofItemAtPath: paths.stateDir.appendingPathComponent("plugins.db.key").path
+        )
+        try Data("not a socket".utf8).write(to: paths.socketFile)
+        try "{not json".write(
+            to: PalettePluginInstaller.installRecordsFile(paths: paths),
+            atomically: true,
+            encoding: .utf8
+        )
+        try FileManager.default.createDirectory(at: paths.configDir, withIntermediateDirectories: true)
+        try """
+        [capabilities]
+        command = "cmda"
+        passwords = "ghost"
+        """.write(to: paths.configFile, atomically: true, encoding: .utf8)
+
+        let messy = runCLI(["plugins", "doctor"], socketPath: missing, paths: paths)
+        XCTAssertEqual(messy.code, 1, "stdout: \(messy.stdout)")
+        let output = messy.stdout.joined(separator: "\n")
+        XCTAssertTrue(output.contains("stale staging entry"), output)
+        XCTAssertTrue(output.contains("plugin 'broken': error"), output)
+        XCTAssertTrue(output.contains("plugin link 'dead' points to a missing directory"), output)
+        XCTAssertTrue(output.contains("trigger '/shared' is claimed by cmda, cmdb"), output)
+        XCTAssertTrue(output.contains("plugins.db permissions are 644 (expected 600)"), output)
+        XCTAssertTrue(output.contains("socket path exists but is not a socket"), output)
+        XCTAssertTrue(output.contains("plugin-installs.json is not readable"), output)
+        XCTAssertTrue(output.contains("Capability 'command' has no generic trigger"), output)
+        XCTAssertTrue(output.contains("[capabilities] passwords selects 'ghost'"), output)
+        XCTAssertTrue(output.contains("doctor: "), output)
+        XCTAssertTrue(messy.stderr.isEmpty, "\(messy.stderr)")
+
+        // Fix the errors (warnings such as the trigger collision may remain).
+        try FileManager.default.removeItem(at: broken)
+        try FileManager.default.removeItem(at: paths.pluginsDir.appendingPathComponent("dead"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: db.path)
+        try FileManager.default.removeItem(at: paths.socketFile)
+        try FileManager.default.removeItem(at: paths.configFile)
+        try FileManager.default.removeItem(at: PalettePluginInstaller.installRecordsFile(paths: paths))
+        let recovered = runCLI(["plugins", "doctor"], socketPath: missing, paths: paths)
+        XCTAssertEqual(recovered.code, 0, "stdout: \(recovered.stdout)")
+        let recoveredOutput = recovered.stdout.joined(separator: "\n")
+        XCTAssertTrue(recoveredOutput.contains("plugins.db permissions are 600"), recoveredOutput)
+        XCTAssertTrue(recoveredOutput.contains("plugins.db.key permissions are 600"), recoveredOutput)
+        XCTAssertTrue(recoveredOutput.contains("warning: trigger '/shared' is claimed by cmda, cmdb"), recoveredOutput)
+        XCTAssertTrue(recoveredOutput.contains("doctor: no problems found (2 warnings)"), recoveredOutput)
+    }
+
+    private func writeLocalPlugin(
+        directory: URL,
+        id: String,
+        version: String,
+        capabilities: [String],
+        trigger: String
+    ) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: directory.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        let entry = directory.appendingPathComponent("bin/run")
+        try "#!/bin/sh\nexit 0\n".write(to: entry, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: entry.path)
+        let capability = capabilities.first ?? "command"
+        let toml = """
+        id = "\(id)"
+        name = "\(id)"
+        version = "\(version)"
+        protocol = 1
+        entry = ["./bin/run"]
+        capabilities = [\(capabilities.map { "\"\($0)\"" }.joined(separator: ", "))]
+
+        [[triggers]]
+        trigger = "\(trigger)"
+        capability = "\(capability)"
+        label = "\(id)"
+        """
+        try (toml + "\n").write(
+            to: directory.appendingPathComponent("plugin.toml"),
+            atomically: true,
+            encoding: .utf8
+        )
     }
 }

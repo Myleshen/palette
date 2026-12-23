@@ -520,6 +520,11 @@ final class AgentFakeSocketBackend: PaletteSocketBackend, PaletteAgentSocketBack
     let base = FakeSocketBackend()
     private let lock = NSLock()
     private var _calls: [(method: String, params: JSONValue, client: PaletteClientInfo?)] = []
+    private let agentHandler: (@Sendable (String, JSONValue, PaletteClientInfo?) async throws -> JSONValue)?
+
+    init(agentHandler: (@Sendable (String, JSONValue, PaletteClientInfo?) async throws -> JSONValue)? = nil) {
+        self.agentHandler = agentHandler
+    }
 
     var calls: [(method: String, params: JSONValue, client: PaletteClientInfo?)] {
         lock.lock()
@@ -587,6 +592,9 @@ final class AgentFakeSocketBackend: PaletteSocketBackend, PaletteAgentSocketBack
         lock.lock()
         _calls.append((method: method, params: params, client: client))
         lock.unlock()
+        if let agentHandler {
+            return try await agentHandler(method, params, client)
+        }
         if method == "agent.fail" {
             throw JSONRPCError(code: .permissionDenied, message: "agent backend denied")
         }
@@ -1323,4 +1331,117 @@ final class PaletteSocketTests: XCTestCase {
 
         XCTAssertEqual(backend.calls.map(\.method), ["agent.list", "agent.audit"])
     }
+
+    // MARK: Option A cancellation and approval timeout
+
+    func testClientTimeoutSendsCancelNotificationAndCancelsBackend() async throws {
+        let cancelled = TestBox(false)
+        let started = TestBox(false)
+        let backend = AgentFakeSocketBackend { method, _, _ in
+            if method == "snippets.list" {
+                started.withLock { $0 = true }
+                do {
+                    try await Task.sleep(nanoseconds: 2_000_000_000)
+                } catch {
+                    cancelled.withLock { $0 = true }
+                    throw error
+                }
+            }
+            return .object([:])
+        }
+        let directory = try makeTempDirectory()
+        let socket = directory.appendingPathComponent("palette.sock")
+        let server = PaletteSocketServer(path: socket, backend: backend)
+        try server.start()
+        addTeardownBlock { server.stop() }
+
+        let client = PaletteSocketClient(path: socket, timeout: 3)
+        try client.connect()
+        addTeardownBlock { client.close() }
+        _ = try await client.handshake()
+
+        do {
+            _ = try await client.request(
+                method: "snippets.list",
+                params: .object([:]),
+                timeout: 0.05
+            )
+            XCTFail("expected timeout")
+        } catch let error as JSONRPCError {
+            XCTAssertEqual(error.code, JSONRPCErrorCode.timeout.rawValue)
+        }
+        let didStart = await waitFor { started.current }
+        XCTAssertTrue(didStart)
+        let didCancel = await waitFor { cancelled.current }
+        XCTAssertTrue(didCancel, "timeout must cancel the server task")
+    }
+
+    func testClientDisconnectCancelsInFlightBackendRequest() async throws {
+        let cancelled = TestBox(false)
+        let started = TestBox(false)
+        let backend = AgentFakeSocketBackend { method, _, _ in
+            if method == "snippets.list" {
+                started.withLock { $0 = true }
+                do {
+                    try await Task.sleep(nanoseconds: 5_000_000_000)
+                } catch {
+                    cancelled.withLock { $0 = true }
+                    throw error
+                }
+            }
+            return .object([:])
+        }
+        let directory = try makeTempDirectory()
+        let socket = directory.appendingPathComponent("palette.sock")
+        let server = PaletteSocketServer(path: socket, backend: backend)
+        try server.start()
+        addTeardownBlock { server.stop() }
+
+        let client = PaletteSocketClient(path: socket, timeout: 10)
+        try client.connect()
+        _ = try await client.handshake()
+
+        let task = Task { () -> Error? in
+            do {
+                _ = try await client.request("snippets.list", params: .object([:]))
+                return nil
+            } catch {
+                return error
+            }
+        }
+        let didStart = await waitFor { started.current }
+        XCTAssertTrue(didStart)
+        client.close()
+        _ = await task.value
+        let didCancel = await waitFor { cancelled.current }
+        XCTAssertTrue(didCancel, "disconnect must cancel the in-flight request")
+    }
+
+    func testApprovalMethodsUseApprovalTimeoutWhileOtherMethodsUseClientTimeout() async throws {
+        let backend = AgentFakeSocketBackend { _, _, _ in
+            try await Task.sleep(nanoseconds: 250_000_000)
+            return .object(["ok": .bool(true)])
+        }
+        let directory = try makeTempDirectory()
+        let socket = directory.appendingPathComponent("palette.sock")
+        let server = PaletteSocketServer(path: socket, backend: backend)
+        try server.start()
+        addTeardownBlock { server.stop() }
+
+        let client = PaletteSocketClient(path: socket, timeout: 0.05)
+        try client.connect()
+        addTeardownBlock { client.close() }
+        _ = try await client.handshake()
+
+        let saved = try await client.request(PaletteSocketProtocol.snippetsSaveMethod, params: .object([:]))
+        XCTAssertEqual(saved["ok"]?.boolValue, true)
+
+        do {
+            _ = try await client.request("snippets.list", params: .object([:]))
+            XCTFail("expected short timeout")
+        } catch let error as JSONRPCError {
+            XCTAssertEqual(error.code, JSONRPCErrorCode.timeout.rawValue)
+        }
+    }
+
 }

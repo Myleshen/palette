@@ -96,5 +96,10 @@ jobs:
       # Full `swift test` (including the 1000-entry local scale suite) and the
       # e2e/layout gates run locally before opening a PR and on release tags.
       - name: Smoke tests
-        run: swift test --filter 'CoreTests|QueryDisplayTests|SearchSelectionResetTests|StaleCacheTests|TransparencyContrastTests|WallpaperVariantTests|RecordingRegionTests|AtlasBulkSelectionTests|PreviewLayoutTests|UpdateTests|UpdateChannelTests|SettingsLogicTests|SettingsSearchCoverageTests|StatusPanelMenuTests|PaletteMenuTests|PaletteMenuControllerTests|PluginHostTests|PaletteSocketBackendJSONTests|ClipboardCaptureTests|AgentPolicyTests|SnippetStoreTests|PluginAuthoringTests|AppAgentToolsTests|PaletteCLITests|PaletteMCPTests'
+        run: swift test --filter 'CoreTests|QueryDisplayTests|SearchSelectionResetTests|StaleCacheTests|TransparencyContrastTests|WallpaperVariantTests|RecordingRegionTests|AtlasBulkSelectionTests|PreviewLayoutTests|UpdateTests|UpdateChannelTests|SettingsLogicTests|SettingsSearchCoverageTests|StatusPanelMenuTests|PaletteMenuTests|PaletteMenuControllerTests|PluginHostTests|PaletteSocketBackendJSONTests|ClipboardCaptureTests|AgentPolicyTests|SnippetStoreTests|PluginAuthoringTests|AppAgentToolsTests|PaletteCLITests|PaletteMCPTests|PermissionPromptTests'
+
+      # Deterministic pure-logic suites: no UI, TCC grants, network or scale
+      # fixtures. Reuses the warmed build cache from the smoke step.
+      - name: Logic tests
+        run: swift test --filter 'CoreTests|SearchRankingTests|ClipboardCaptureTests|ClipboardSearchIndexTests|PathsEngineTests|PluginManifestTests|CapabilityRegistryTests|JSONRPCTests|UpdateTests|UpdateChannelTests|SnippetStoreTests|SettingsLogicTests|StorageTests|PersistenceSafetyTests|QueryMemoryTests|WindowGeometryTests|PermissionPromptTests|StatusPanelMenuTests'
 

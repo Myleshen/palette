@@ -12,6 +12,15 @@ public enum PaletteSocketProtocol {
     public static let defaultClientName = "palette-cli"
     public static let defaultClientVersion = "1.0"
     public static let notRunningMessage = "Palette is not running"
+    /// Longer socket timeout for agent mutations that may show a consent alert
+    /// and wait for a human response.
+    public static let agentApprovalTimeout: TimeInterval = 120
+    public static let agentApprovalMethods: Set<String> = [
+        snippetsSaveMethod, snippetsDeleteMethod,
+        bookmarksAddMethod, bookmarksRemoveMethod,
+        webappsAddMethod, webappsRemoveMethod,
+        cronRunMethod, cronEnableMethod, cronDisableMethod, cronRemoveMethod,
+    ]
 
     /// Request: query, limit?, bound?; result: `{items, parsed{scope, text}}`.
     public static let searchMethod = "search"

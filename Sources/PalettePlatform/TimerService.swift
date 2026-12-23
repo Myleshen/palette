@@ -208,6 +208,7 @@ public final class TimerService {
         let body = label.isEmpty ? "Your timer is done." : "\(label) is done."
         Task.detached(priority: .utility) {
             let center = UNUserNotificationCenter.current()
+            await MainActor.run { SystemPermissionPromptGuard.shared.begin() }
             _ = try? await center.requestAuthorization(options: [.alert, .sound])
             let content = UNMutableNotificationContent()
             content.title = "Timer finished"

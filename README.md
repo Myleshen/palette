@@ -12,7 +12,7 @@ Dock icon, no script layer holding the core together.
 
 ## Status
 
-v3.1.0 on the stable channel.
+v3.2.0 on the stable channel; v3.2.0-beta.2 is no longer the current beta.
 `main` carries 3.x: stable tags publish to the `palette` Homebrew cask and
 prerelease tags to `palette@beta`. Prerelease tags may be pushed from any
 branch that exists on `origin`, so an unmerged beta PR branch can be released
@@ -58,6 +58,7 @@ Where each headline feature landed. Every fix, and everything before 1.8, is in
 
 | Feature | Version |
 |---|---|
+| Plugin command capability + `/utils`, native file search/ranking/ops, Calculator 2.0, clipboard history upgrades, snippet auto-expansion, selection actions, quicklinks/`palette://`, system/process/dictionary/contacts/calendar/reminders/menus/now-playing, browser tabs/history/bookmarks plugin, TCC/updates/signing/CI polish | 3.2.0 |
 | Agent operations policy/approval/audit, app-surface CLI/MCP tools (snippets, bookmarks, web apps, cron, agent), plugin scaffolding/test harness, prerelease tags from pushed branches | 3.1.0 |
 | Provider/plugin platform — JSON-RPC 2.0 plugins, capabilities, bundled Swift plugins, Settings → Plugins, `palette` CLI/socket/MCP | 3.0.0 |
 | Scheduled scripts (`/cron`), Linkwarden (`/lw`, `/lwc`, `/lwt`), GitHub branches (`/ghb`), auto wallpaper, one Appearance setting, port preview/search | 2.25.0 |
@@ -109,16 +110,16 @@ Where each headline feature landed. Every fix, and everything before 1.8, is in
 
 | Tool | Why | Install |
 |---|---|---|
-| `fd` | filesystem enumeration for `/edit` and `/editf` | `brew install fd` |
-| `fzf` | ranking for path results | `brew install fzf` |
 | `zellij` | `/zj` sessions | `brew install zellij` |
 | `kitty` | terminal used by `/zj` | `brew install --cask kitty` |
 | `bw` | Bitwarden provider plugin | `brew install bitwarden-cli` |
 | `gh` | `/gh`, `/ghr`, `/ghp`, `/ghi`, `/gha`, `/ghn` | `brew install gh` |
 | `devx` | `/ghb`, `/proj` | `brew install Myleshen/tap/devx` |
 
-Only `fd` and `fzf` are needed for the core file workflows. Missing tools are
-surfaced as an install row inside the launcher; nothing is installed silently.
+`/edit` and `/editf` need no external tools: Palette indexes and ranks paths
+natively. Other tools are only required by their own providers. Missing tools
+are surfaced as an install row inside the launcher; nothing is installed
+silently.
 
 ## Build and install
 
@@ -129,12 +130,15 @@ make run        # build and launch the bundle in build/
 make test       # run the test suite
 ```
 
-The app is ad-hoc signed. macOS may ask for Accessibility permission again
-after a rebuild; that is expected without a Developer ID certificate. Because
-there is no signing identity to anchor to, TCC grants are keyed only to the
-bundle identifier: any app built with the same identifier can inherit a grant
-you gave Palette, and the app runs without the hardened runtime or library
-validation. Only run builds you made or downloaded from the release page.
+The default local build (`make app`) is ad-hoc signed. macOS may ask for
+Accessibility permission again after a rebuild; that is expected without a
+Developer ID certificate. Because there is no signing identity to anchor to,
+TCC grants are keyed only to the bundle identifier: any app built with the same
+identifier can inherit a grant you gave Palette, and the app runs without the
+hardened runtime or library validation. Only run builds you made or downloaded
+from the release page. Release CI keeps that ad-hoc fallback unless the opt-in
+Developer ID secrets are configured (see **Optional Developer ID signing and
+notarization** under Publishing a release below).
 
 ### Homebrew
 
@@ -186,7 +190,7 @@ brew upgrade --cask palette        # stable
 brew upgrade --cask palette@beta   # beta
 ```
 
-Palette asks GitHub once a day whether a newer release exists on the selected
+Palette asks GitHub every 12 hours whether a newer release exists on the selected
 channel. The channel follows the installed build (prerelease builds use Beta,
 stable builds use Stable) until you pick one in Settings → General → **Updates**
 → **Release channel**, or set `[updates] channel = "stable"` / `"beta"`.
@@ -194,8 +198,12 @@ Stable checks the latest stable release and never offers prereleases; Beta
 checks the releases list for the highest version, including newer prereleases
 and a newer stable release.
 
-When there is one, the menu bar offers **Palette <version> available — Update…**,
-which runs `brew update && brew upgrade --cask palette` (or `palette@beta` on a
+When there is one, the menu bar offers **Palette <version> available — Update…**
+plus **Dismiss Update Notice**. Dismissing hides those menu rows for that
+version across relaunches (a newer version brings the notice back); Settings →
+General → **Updates** always keeps the explicit **Update** / **Switch** button.
+The menu action runs `brew update && brew upgrade --cask palette` (or
+`palette@beta` on a
 beta build) in the same detached background script. If the target is on the
 other channel, the menu and Settings offer **Switch to Beta** / **Switch to
 Stable** instead, running `brew uninstall --cask <installed> && brew install
@@ -228,12 +236,50 @@ branch can be tagged and released without merging. Prereleases record track
 `beta`, update only `palette@beta` and are never marked latest. See
 `CONTRIBUTING.md` and `packaging/homebrew/README.md`.
 
+### Optional Developer ID signing and notarization
+
+Ad-hoc signing stays the default when the secrets below are absent. To publish
+a Developer ID signed, hardened-runtime, notarized and stapled build, add all
+five of these repository (or `release` environment) secrets:
+
+| Secret | Value |
+| --- | --- |
+| `MACOS_CERTIFICATE_P12` | base64 of a `.p12` holding your **Developer ID Application** certificate and its private key (`base64 -i cert.p12`) |
+| `MACOS_CERTIFICATE_PASSWORD` | password for that `.p12` |
+| `APPLE_ID` | Apple ID of the developer account |
+| `APPLE_APP_SPECIFIC_PASSWORD` | app-specific password for `notarytool` |
+| `APPLE_TEAM_ID` | 10-character team ID |
+
+Setting some but not all five fails the release early with an
+`Incomplete signing secrets` error; setting none keeps the ad-hoc fallback.
+With all five, the workflow imports the certificate into a temporary keychain,
+finds the `Developer ID Application` identity, builds with
+`CODESIGN_IDENTITY=… make app` (hardened runtime, secure timestamp,
+`Resources/Palette.entitlements`, nested helper and plugin executables signed
+bottom-up without `--deep`), submits `Palette.app` to
+`xcrun notarytool submit … --wait`, runs `xcrun stapler staple` and
+`xcrun stapler validate`, checks `codesign --verify --strict` and
+`spctl --assess --type execute`, and deletes the keychain. The post-release
+smoke job runs `spctl` and `xcrun stapler validate` as well whenever the
+downloaded app carries a Developer ID authority.
+
+For a local signed build, export `CODESIGN_IDENTITY="Developer ID Application: …"`
+before `make app`, then run `Scripts/verify-signing.sh build/Palette.app`.
+Once the first notarized release ships, update the Homebrew cask `postflight`
+and caveats in the tap (and `packaging/homebrew/` here) so they stop clearing
+the quarantine flag and describing the app as ad-hoc; that manual follow-up is
+intentionally not automatic. `TAP_DEPLOY_KEY` is still required in both modes.
+See `openspec/decisions/0013-opt-in-developer-id-signing.md`.
+
 ### Release integrity
 
 Releases are published as a draft first, carry GitHub build provenance, and
 include a `SHA256SUMS` asset; a post-release job downloads them back and checks
 the checksum, verifies provenance with `gh attestation verify`, verifies the
-deep code signature and confirms the app version matches the tag. To verify a
+deep code signature and confirms the app version matches the tag. When the
+optional Developer ID secrets are configured, the app in that zip is also
+notarized and stapled and the job checks its notarization ticket with
+`spctl` and `xcrun stapler validate`. To verify a
 download yourself, grab the zip and `SHA256SUMS` from the release page, then
 run:
 
@@ -293,6 +339,7 @@ Configuration lives in `~/.config/palette`:
 ~/.config/palette/
   config.toml
   bookmarks.toml            # /bookmark entries, seeded with an example
+  quicklinks.toml           # /ql URL templates with arguments, seeded with an example
   providers/                # legacy command provider.toml providers (optional)
   plugins/                  # user plugins override bundled ones by id
   themes/                   # optional user themes
@@ -330,7 +377,11 @@ live in `~/Library/Caches/Palette`.
 | `⌘R` | reload config, themes, and providers after manual file edits |
 
 Application rows expose Open, Show in Finder, Copy Bundle ID, and Copy Path in
-`⌘K`; files and folders expose their own open/reveal/copy actions.
+`⌘K`; files and folders expose their own open/reveal/copy actions plus Rename…,
+Duplicate, Move to…, Copy to…, and Move to Trash… in `⌘K`. Space toggles
+selectable file rows and a selected-items row offers batch Copy Paths, Move to…,
+Copy to…, and Move to Trash…; existing file and folder rows can be dragged out
+to Finder or another app.
 
 ### Provider rail
 
@@ -386,10 +437,22 @@ trigger word:
 | `/web <query>` | saved web apps; type a domain to add one |
 | `/cron [query]` | scheduled scripts from `cron.toml`: list/filter, `add`, run now, view output, enable/disable, delete |
 | `/bookmark <query>` | bookmarks from `bookmarks.toml`, opened as normal browser windows |
-| `/emoji <query>` | emoji picker |
-| `/sys <query>` | settings, lock, sleep, trash, reload, quit |
+| `/tabs <query>` | open tabs from running Safari, Chrome, Chromium, Brave, Edge, Arc and Helium windows, plus Firefox, Zen, LibreWolf, Waterfox and Floorp sessions |
+| `/history <query>` | recent browser history from Chromium-family, Safari and Firefox-family profiles, newest first |
+| `/books <query>`, `/bmarks <query>` | browser bookmarks from Chromium-family, Safari and Firefox-family profiles, including folder paths |
+| `/ql <keyword> <arguments>` | quicklinks from `quicklinks.toml`, opened as normal browser windows |
+| `/selection` | actions for the last captured text or Finder selection |
+| `/emoji <query>` | emoji picker; recently and frequently used emoji rank first |
+| `/sys <query>` | lock, sleep, log out, screen saver, volume, mute, dark/light mode, Wi-Fi, eject volumes, empty trash, reload, quit |
+| `/ps <query>` | running processes by name, PID or arguments; confirmed SIGTERM/SIGKILL |
+| `/dict <word>` | system dictionary definition, copied with Enter |
+| `/now` | current Music or Spotify track; play/pause, next, previous |
+| `/contact <query>` | contacts by name, email or phone; email or copy details |
+| `/cal <query>` | upcoming calendar events for the next 14 days |
+| `/rem <query>` | incomplete reminders, soonest due first |
+| `/menu <query>` | frontmost app's menu bar commands via Accessibility |
 | `/theme <query>` | switch themes live |
-| `/calc <expr>` | calculator (also works unprefixed) |
+| `/calc <expr>` | calculator: arithmetic, units, currency, time zones, dates, bases, CSS and colour (also works unprefixed) |
 | `/timer <duration>` | countdown timer: `25m`, `1h30m`, `1:30`, or stop |
 | `/shot` | screenshot the screen, a region, or a window |
 | `/shots` | browse screenshots and recordings from the capture directory |
@@ -422,12 +485,54 @@ triggers keep working alongside the generic trigger. `/clip` (clipboard) and
 and `/rec` are bundled capture plugins whose UI and permissions stay in the
 kernel.
 
+Some utility providers ask macOS for privacy access the first time you use
+them: `/contact` needs Contacts, `/cal` needs Calendars, `/rem` needs
+Reminders, `/menu` needs Accessibility, `/tabs` needs Automation for each
+running browser it reads through AppleScript (Safari, Chrome, Chromium, Brave,
+Edge, Arc, Helium). Firefox-family tabs (Firefox, Zen, LibreWolf, Waterfox,
+Floorp) are read from the `sessionstore` files instead, with no Automation
+prompt. `/history` plus `/books` / `/bmarks` read browser profile files directly
+— Safari's `History.db` and `Bookmarks.plist`, and Firefox-family
+`places.sqlite` databases, need Full Disk Access for Palette if macOS blocks
+access.
+`/now` plus the `/sys` volume, appearance and log-out commands send Apple
+events to Music, Spotify or System Events. Palette asks only when the command
+runs; a denied permission shows a row saying where to allow it in System
+Settings → Privacy & Security. Browser profiles are opened read-only (a locked
+History or `places.sqlite` database is copied to a temporary file) and nothing
+is read from a browser until `/tabs`, `/history` or `/books` is invoked.
+Bluetooth toggling is not included because macOS has no built-in command-line
+switch for it.
+
 Unprefixed queries search apps (always) plus exactly the providers listed in
 `[providers] global` (default `calc`, `search`, `web`, `win`, `zj`,
 `bookmark`, `pins`, `system`, `timer`, `awake`, `cheat`). Settings → Providers →
 **Plain queries** edits that allowlist, so you can add a provider or drop one — for
 example remove `calc`. `/trigger` still targets one provider. `= 2+2` and bare
 arithmetic also work while `calc` is on the list.
+
+### Calculator
+
+`/calc` (or a leading `=` in a plain query) forces the calculator. Plain
+queries are only answered when they look like math: dates (`2026-05-20`,
+`20/05/2026`), resolutions and ratios (`1920x1080`, `16:9`), phone numbers and
+version numbers are left for other providers.
+
+| Query | Answer |
+|---|---|
+| `2(3+4)`, `2pi`, `2^10`, `5!`, `1½`, `1,000,000 + 1` | implicit multiplication, factorial (up to `170!`), vulgar fractions, digit grouping |
+| `100 + 10%`, `20% of 150`, `200*10%` | relative percent; standalone `50%` is `0.5` |
+| `round(3.14159, 2)`, `log2(8)`, `exp(1)`, `sqrt(9)`, `cbrt(27)` | functions (`sin`, `cos`, `tan`, `ln`, `log`, `abs`, `floor`, `ceil`, `min`, `max`, `pow` also work) |
+| `10 km to miles`, `100 f to c`, `2 gb to mb`, `60 mph to km/h` | length, mass, temperature, speed, volume, data, angle and pressure units |
+| `10 usd to eur`, `50 EUR -> JPY` | live rates: ECB via Frankfurter, falling back to open.er-api.com; no result is guessed if both fail |
+| `time in tokyo`, `10am est to pst`, `3pm london to tokyo` | city/IANA clocks and timezone conversion; the subtitle names the exact zones used |
+| `days until 2026-12-25`, `2026-12-25 - 2026-01-01`, `today + 30 days` | date math |
+| `0xff`, `0b1010`, `0o17`, `255 to hex`, `255 in binary`, `hex(255)` | bases |
+| `16px to rem`, `1.5rem to px` | CSS sizing at a 16px root |
+| `#000 on #fff`, `#5b7cfa to rgb`, `rgb(0, 0, 0) to hex` | WCAG contrast and colour formats |
+
+Paste/copy actions copy the displayed result. Currency rates are cached in
+memory for an hour; `to`, `in`, `as` and `->` are interchangeable separators.
 
 ### Search matching
 
@@ -438,8 +543,10 @@ fox**, `tst` finds a Bitwarden login named **Test**, and `drgn` finds **Dragon**
 This applies to apps, clipboard text and file names, web apps, providers,
 themes, and Bitwarden vault fields. Clipboard search scans the whole configured
 history instead of only doing a SQL prefix match, so non-contiguous searches
-work there too. `/edit` still delegates path ranking to the real `fzf` binary
-with `--scheme=path`.
+work there too. `/edit` and `/editf` rank in-process with the same fuzzy
+matcher: every query term must match the file name or path, file-name matches
+outrank directory-only matches, shallower paths break ties, and files you open
+get a small log-frequency + recency boost (persisted under the cache dir).
 
 Ranking also learns: when a short plain query reliably leads you to one row,
 that row is boosted as a tie-breaker on later queries (never over a clearly
@@ -569,13 +676,14 @@ works, then press `⌘R`.
 
 The built-in shortcuts stay as they are; a `[[binding]]` row adds a general
 binder that maps one global key to an app, a shell command, a provider trigger,
-or a URL. Add rows in Settings → **Shortcuts → Custom hotkeys**, or write them
-directly. An array of tables means keys with `+` need no quoting:
+a URL, or the actions for the current selection. Add rows in Settings →
+**Shortcuts → Custom hotkeys**, or write them directly. An array of tables
+means keys with `+` need no quoting:
 
 ```toml
 [[binding]]
 keys = "ctrl+alt+g"
-action = "launch"      # launch | command | provider | url
+action = "launch"      # launch | command | provider | url | selection
 value = "Ghostty"
 ```
 
@@ -584,6 +692,14 @@ value = "Ghostty"
   are written to the app log.
 - `provider` opens the panel with that trigger, e.g. `value = "calc"`.
 - `url` opens the address in your default browser.
+- `selection` opens actions for the frontmost app's selected text or Finder's
+  selected files. It reads the selection itself, so no `value` is needed:
+
+```toml
+[[binding]]
+keys = "ctrl+alt+s"
+action = "selection"
+```
 
 Bindings use their own key range and do not replace the launcher, capture, or
 web-app shortcuts. An invalid key, a repeated key, or one already taken by a
@@ -627,18 +743,40 @@ selections share one list, newest first, and typing is ordinary search text.
   after which the clipboard browser closes. With Accessibility granted this is
   a real ⌘V; otherwise Palette copies the entry and opens the permission prompt.
 - Text rows preview in full; long entries can be copied in full or pasted.
+  **Paste as Plain Text** writes only plain text before pasting, so rich
+  formatting on the clipboard never reaches the target.
+- After a successful paste Palette restores whatever was on the clipboard
+  before, provided you have not copied something else in the meantime. Toggle
+  this with `restore_after_paste` or Settings → General → **Restore clipboard
+  after paste**.
 - Images store a thumbnail and dimensions, with Copy/Paste Image.
 - Files keep their paths, icon, size, and a `bat` render for text files, with
   Copy/Paste Files and Reveal in Finder.
+- `/clip` searches text, image labels, file names and tags. Narrow the list with
+  `kind:image`, `kind:text`, `kind:files`, `tag:work`, `pin:true` or
+  `is:pinned`; every other word stays ordinary fuzzy search text.
+- **Add Keywords…** / **Edit Keywords…** (`⌘K`) attaches comma-separated tags
+  such as `work, email` to any entry. Tags show as `#work #email` under the row
+  and match both plain search and `tag:` filters.
 
 Pinned entries keep their badge and rank higher in search, while the list
-itself stays chronological. `⌘K` toggles **Pin** and **Delete** for every kind. Retention defaults to 5,000
-entries and is configurable in Settings; images are stored as PNG and files as
-paths in Palette’s SQLite state. Anything marked concealed by another app is
-never recorded. By default Palette also ignores copies from 1Password,
-Bitwarden desktop, Apple Passwords and Keychain Access; change the list with
+itself stays chronological. `⌘K` toggles **Pin** and **Delete** for every kind.
+Pinned entries, keywords and the newest timestamp survive when the same content
+is copied again. The unpinned caps default to 5,000 text entries, 50 images and
+20 file selections, configurable in Settings; images are stored as PNG and
+files as paths in Palette’s SQLite state with owner-only permissions (database
+0600, clipboard folders 0700). Anything marked concealed, transient or
+auto-generated by another app, or carrying 1Password’s marker, is never
+recorded. By default Palette also ignores copies from 1Password, Bitwarden
+desktop, Apple Passwords and Keychain Access; change the list with
 `[clipboard] ignored_apps` in `config.toml` or Settings → General → **Ignored
 clipboard apps**.
+
+Secrets Palette copies itself clear after `clear_after_ms` (30 seconds by
+default). For everything else, `auto_clear_seconds` (0 disables) clears the
+clipboard that many seconds after a Palette write or paste, provided the
+clipboard still holds what Palette put there; restoring the previous clipboard
+takes precedence when both are on.
 
 Values copied from Bitwarden are always written as concealed and clear after 30
 seconds, so they never enter Palette’s clipboard history.
@@ -841,6 +979,96 @@ A bookmark opens the URL as a **normal browser window**, not the `/web` app
 mode, and in the browser you pick. Edit rows in Settings → **Bookmarks**;
 they are written back to the file as you edit.
 
+### Quicklinks
+
+`/ql` lists URL templates from `~/.config/palette/quicklinks.toml`, which is
+seeded with a commented example on first run:
+
+```toml
+[[quicklink]]
+title = "GitHub Search"
+url = "https://github.com/search?q={query}"
+keyword = "gh"
+keywords = ["code", "repos"]
+
+[[quicklink]]
+title = "Open Repository"
+url = "https://github.com/{argument 1}"
+keyword = "repo"
+```
+
+- `/ql` shows every quicklink; type to filter by title, keyword, keywords or
+  URL. Pressing Return on a link that needs arguments without typing any
+  prompts for them, then opens the URL.
+- `/ql gh palette` resolves the `gh` link with the argument `palette`. A plain
+  query that starts with a keyword (`gh palette`) resolves it too; without a
+  keyword or title match, quicklinks only appear when they match the query.
+- Placeholders: `{query}` and `{argument}` (all arguments), `{argument 1}`
+  (one whitespace-separated argument, 1-based), `{clipboard}` or
+  `{{clipboard}}`, and `{{date}}`, `{{time}}`, `{{datetime}}`, `{{uuid}}`,
+  `{{home}}`, `{{user}}`. Substituted values are URL-encoded (`%20` for a
+  space); unknown placeholders fail validation instead of being dropped.
+- Only `http`, `https` and `mailto` templates are allowed. `file:`,
+  `javascript:`, `data:` and other schemes are skipped on load, and nothing is
+  ever run in a shell.
+
+Quicklink rows open in a normal browser window (no web-app mode) and their
+secondary action copies the expanded URL. `quicklink` is in the default
+`[providers] global` list, so keyword matches join plain search. Edit
+`quicklinks.toml` by hand and press `⌘R` to reload; a malformed file shows a
+**Fix quicklinks.toml** setup row instead of failing silently.
+
+### Actions for Selection
+
+Bind a global key to `action = "selection"` to act on whatever is selected in
+the frontmost app:
+
+```toml
+[[binding]]
+keys = "ctrl+alt+s"
+action = "selection"
+```
+
+With text selected, `/selection` offers **Search** rows for each configured web
+engine, **Open URL** when the selection is a single `http(s)` link,
+**Copy/Paste Selection**, **Ask About Selection** (opens Ask with the text as
+the question), and every clipboard transform with Copy/Paste Result actions.
+With files selected in Finder, it lists each item with **Open**, **Reveal in
+Finder**, **Copy Path** and **Copy File**, plus **Copy Files**/**Copy Paths**
+when several items are selected.
+
+Selected text is read through the macOS Accessibility API, so Palette needs
+Accessibility permission (Settings → General → Permissions); without it,
+`/selection` shows a permission row whose Return jumps to Settings and requests
+access. Finder files are read with AppleScript and need Automation permission
+for Finder; a refusal is shown as a row, never dropped. `/selection` reopens the
+last captured context, and **Read Selection Again** recaptures it (using the
+app that was frontmost before Palette opened while the panel stays open).
+
+### `palette://` links
+
+Palette registers the `palette` URL scheme (`CFBundleURLTypes` in
+`Info.plist`) so scripts, bookmarks and other apps can open the launcher
+pre-filled. Only these forms are accepted; anything else is refused with
+visible feedback:
+
+| URL | Opens |
+|---|---|
+| `palette://search?q=hello%20world` | launcher with `hello world` |
+| `palette://provider/gh?q=swift%20ui` | launcher at `/gh swift ui` |
+| `palette://quicklink/gh?arg=palette%20ui` | launcher at `/ql gh palette ui` |
+
+```sh
+open 'palette://search?q=hello%20world'
+open 'palette://provider/calc?q=2%2B2'
+open 'palette://quicklink/gh?arg=palette'
+```
+
+Trigger words and quicklink keywords are one bare token (`A-Za-z0-9._-`);
+query strings and arguments are capped at 2000 characters, and control
+characters are rejected. Links only pre-fill the launcher: nothing runs a
+command or opens an arbitrary URL directly.
+
 ### Clipboard transforms
 
 `⌘K` on any text entry includes **Transform Text…**. Pick a transform and the
@@ -921,13 +1149,38 @@ through Palette, newest first.
 [[snippet]]
 title = "Email signature"
 keywords = ["mail"]
-text = "Best,\nMyles\n{{date}}"
+trigger = ";sig"
+text = "Best,\nMyles\n{{date}}{{cursor}}"
 ```
 
 Snippets are never executed. `⌘K` copies the expanded text, copies the raw
 template, or opens the expansion in the scratchpad. Supported placeholders:
 `{{date}}`, `{{time}}`, `{{datetime}}`, `{{clipboard}}`, `{{uuid}}`,
-`{{home}}`, and `{{user}}`.
+`{{home}}`, `{{user}}`, and `{{cursor}}` (removed from the text; marks where
+the caret lands when auto-expanding).
+
+Auto-expansion is **off by default**. Turn it on in Settings → General →
+**Snippets**, or in `config.toml`:
+
+```toml
+[snippets]
+auto_expand = true
+delimiters = " \t\n"   # characters that finish a trigger; default space, tab, newline
+```
+
+With it on, typing a snippet's `trigger` followed by a delimiter in any app
+replaces the trigger with the expanded snippet and keeps the delimiter.
+`trigger` is separate from the search keywords and must be one printable token
+of up to 32 characters without whitespace; snippets without one never
+auto-expand, and duplicate triggers use the first snippet in the file. The
+character before the trigger must be the start of typing, whitespace, or
+punctuation (`my;sig` does not fire; `;sig` after a space or `(` does). A
+trigger containing a delimiter is ignored, and delimiters must be typed
+explicitly (the default set is space, tab, and newline). Auto-expansion needs
+**Accessibility** and **Input Monitoring** permission for Palette; it never
+runs in secure input/password fields or in Palette's own window, ignores its
+own synthetic keys, and resets its small in-memory key buffer on focus change,
+mouse clicks, shortcuts, and caret-moving keys. Trigger text is never logged.
 
 ### Keep awake
 
@@ -1020,7 +1273,7 @@ changes. Duplicate aliases or triggers are rejected as you set them.
 order = ["apps", "clip", "port", "git", "proj"]
 disabled = []
 global = ["calc", "search", "web", "win", "zj",
-          "bookmark", "pins", "system", "timer", "awake", "cheat"]
+          "bookmark", "quicklink", "pins", "system", "timer", "awake", "cheat"]
 
 [providers.aliases]
 apps = ["launch", "a"]
@@ -1110,7 +1363,7 @@ order = ["apps", "clip", "port", "git", "proj"]
 disabled = []
 global = [
   "calc", "search", "web", "win", "zj",
-  "bookmark", "pins", "system", "timer", "awake", "cheat",
+  "bookmark", "quicklink", "pins", "system", "timer", "awake", "cheat",
 ]                              # plain queries search exactly these; apps always
 
 [providers.aliases]
@@ -1174,9 +1427,18 @@ max_depth = 12
 
 [clipboard]
 enabled = true
-max_entries = 5000
+max_text = 5000
+max_images = 50
+max_files = 20
 poll_ms = 500
 clear_after_ms = 30000
+retention_days = 30
+restore_after_paste = true
+auto_clear_seconds = 0
+ignored_apps = ["com.1password.1password", "com.bitwarden.desktop", "com.apple.Passwords", "com.apple.keychainaccess"]
+
+[snippets]
+auto_expand = false   # type a trigger + delimiter in any app to expand it
 ```
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the full model, [THEMING.md](THEMING.md)
@@ -1191,8 +1453,13 @@ supported.
 Palette v3 plugins are directories with a `plugin.toml` manifest and an
 executable speaking newline-delimited JSON-RPC 2.0 over stdio. A plugin
 declares one or more capabilities — `passwords`, `codehost`, `clipboard`,
-`appindex`, `files`, `snippets`, `capture`, `theme` — and one or more triggers
-per capability. The wire protocol, manifest schema, host services, permission
+`appindex`, `files`, `snippets`, `capture`, `theme`, `command` — and one or
+more triggers per capability. `command` plugins declare their own utility
+triggers (for example `uuid`, `hash`, `epoch`, `base64`, `jwt`, `url`) and have
+no kernel-owned generic trigger; `command` cannot be selected in
+`[capabilities]`, and multiple plugins claiming one trigger use the normal
+precedence (`[plugins.prefer]`, then higher `priority`, then smaller `id`). The
+wire protocol, manifest schema, host services, permission
 list and error codes are in [ARCHITECTURE-PLUGINS.md](ARCHITECTURE-PLUGINS.md);
 the full manifest and protocol reference is in
 [PROVIDERS.md](PROVIDERS.md#1-plugin-manifest), and a complete third-party-style
@@ -1211,8 +1478,13 @@ never installs or launches the plugin):
 
 ```sh
 Palette.app/Contents/Helpers/palette plugins new com.example.hello --name "Hello Plugin" --template python
-# --template swift, --dir PARENT_DIR, --force to replace an existing directory
+# --template python|swift|command, --dir PARENT_DIR, --force to replace an existing directory
 ```
+
+`--template command` scaffolds a Python plugin with `capabilities = ["command"]`:
+add one `[[triggers]]` entry per command word you want and branch on
+`hints.trigger` (see `/uuid`, `/hash`, `/epoch`, `/base64`, `/jwt`, `/url` in
+the bundled `utils` plugin).
 
 Then edit `plugin.toml` and `main.py`. The manual version is:
 
@@ -1336,16 +1608,32 @@ Palette.app/Contents/Helpers/palette plugins test ~/.config/palette/plugins/com.
 `invoke`, and reports declared versus granted permissions. Host service calls
 are denied by default (`-32001`); it uses a temporary `PALETTE_CONFIG_DIR` and
 never touches `plugins.db`, real config or secrets, with bounded output and
-timeout. `--allow PERM` grants a permission for the run, `--action ID` invokes
-a specific action and `--timeout SECONDS` bounds runtime.
+timeout. `--allow PERM` grants a permission for the run, `--trigger WORD`
+searches a specific manifest trigger instead of the first (for multi-command
+plugins such as `utils`), `--action ID` invokes a specific action and
+`--timeout SECONDS` bounds runtime.
 
 3. Install another plugin by copying its directory (the directory name must
-equal `id`), or from git with the helper (also local; it validates before
-installing and refuses an existing id unless `--force` is passed):
+equal `id`), from git, or by linking a local development checkout (all local;
+they validate before installing and refuse an existing id unless `--force` is
+passed):
 
 ```sh
 Palette.app/Contents/Helpers/palette plugins install git+https://example.com/plugin.git --ref main
+Palette.app/Contents/Helpers/palette plugins install git+https://example.com/plugin.git --ref <commit-sha>  # also --rev
+Palette.app/Contents/Helpers/palette plugins link ~/dev/my-plugin
+Palette.app/Contents/Helpers/palette plugins doctor
 ```
+
+`plugins install` accepts a branch, tag or commit hash (`--ref` or `--rev`),
+validates refs and extraction before touching an existing install, rejects
+symlinks that point outside the plugin directory, preserves executable bits,
+reports the resolved commit and records it in
+`$XDG_STATE_HOME/palette/plugin-installs.json` (0600). `plugins link` validates
+the local directory and atomically symlinks it into `~/.config/palette/plugins/<id>`
+so edits are live. `plugins doctor` runs offline and reports invalid
+manifests, dangling or stale entries, trigger collisions, config warnings and
+plugin database/key/socket problems (exit 1 on errors).
 
 4. Palette watches `~/.config/palette/plugins/` and reloads manifests
 automatically (`⌘R` forces a full reload). Type `/hello palette` in the
@@ -1378,12 +1666,14 @@ overrides the bundled one.
 |---|---|---|---|
 | `bitwarden` | `passwords` | `bw`, `bwu`, `bwt`, `bwn`, `bwo` | `bitwarden-plugin`; needs `bw` |
 | `github` | `codehost` | `gh`, `ghp`, `ghi`, `gha`, `ghn`, `ghr`, `ghb` | `github-plugin`; needs `gh` (and `devx` for `ghb`) |
-| `neo` | `files` | `edit` | `files-plugin`; fd + fzf paths engine, kind `any` |
+| `neo` | `files` | `edit` | `files-plugin`; native paths engine (no fd/fzf), kind `any` |
 | `neof` | `files` | `editf` | `files-plugin`; directories only, kind `directories` |
 | `snip` | `snippets` | `snip` | `snippets-plugin`; `snippets.toml` |
 | `theme` | `theme` | `theme` | `theme-plugin`; reads themes, applies through kernel |
 | `shot` | `capture` | `shot` | `capture-plugin`; capture UI stays in kernel |
 | `rec` | `capture` | `rec` | `capture-plugin`; capture UI stays in kernel |
+| `utils` | `command` | `uuid`, `hash`, `epoch`, `base64`, `jwt`, `url` | `utils-plugin`; offline utilities; no permissions, copy/paste via declarative actions |
+| `browser` | `command` | `tabs`, `history`, `books`, `bmarks` | `browser-plugin`; Safari/Chromium tabs via AppleScript/Automation, Firefox-family tabs via sessionstore (Firefox, Zen, LibreWolf, Waterfox, Floorp), history and bookmarks read-only from Chromium, Safari and Firefox-family profiles (Safari and Gecko `places.sqlite` need Full Disk Access if blocked); no plugin permissions, open/copy via declarative actions |
 
 `shot` and `rec` share priority 47, so `/cap` picks `rec` by default; choose
 `shot` with `[capabilities] capture = "shot"` or `[plugins.prefer] cap = "shot"`.
@@ -1452,9 +1742,11 @@ $HELPER plugins list
 $HELPER plugins enable <id>
 $HELPER plugins disable <id>
 $HELPER plugins validate [path]            # local, no app needed
-$HELPER plugins install git+<url> [--ref <branch|tag>] [--force]  # local
-$HELPER plugins new <id> [--name NAME] [--template python|swift] [--dir PARENT_DIR] [--force]
-$HELPER plugins test <path> [--query TEXT] [--action ID] [--allow PERM]... [--timeout SECONDS]
+$HELPER plugins install git+<url> [--ref <branch|tag|commit>] [--force]  # local
+$HELPER plugins new <id> [--name NAME] [--template python|swift|command] [--dir PARENT_DIR] [--force]
+$HELPER plugins test <path> [--query TEXT] [--trigger TRIGGER] [--action ID] [--allow PERM]... [--timeout SECONDS]
+$HELPER plugins link <path> [--force]      # local dev symlink
+$HELPER plugins doctor                     # local health check
 $HELPER snippets list [--json]
 $HELPER snippets get <id>
 $HELPER snippets save [--id ID] --title TITLE (--text TEXT | --text-file PATH) [--keywords CSV] [--language LANG] [--json]
@@ -1631,7 +1923,8 @@ Layout:
 
 ```
 Sources/PaletteCore        models, config, theme, query, ranking, storage contracts
-Sources/PalettePlatform    macOS services: hotkey, panel, clipboard, fd/fzf, launch
+Sources/PalettePathEngine  native walker, SQLite snapshot cache, FSEvents watcher, path ranker
+Sources/PalettePlatform    macOS services: hotkey, panel, clipboard, launch
 Sources/PaletteProviders   native providers (clipboard, apps, linkwarden, cron, …)
 Sources/PaletteRuntime     manifests, plugin host and legacy command shim
 Sources/PalettePluginSDK   NDJSON JSON-RPC plugin server/client helpers
@@ -1651,15 +1944,17 @@ Tests/                     unit, conformance, socket/CLI/MCP and integration tes
 **Nothing happens on the hotkey.** Another app may own it. Change `hotkey` in
 `config.toml`, or quit the conflicting app.
 
-**`fd`/`fzf` not found.** GUI apps do not inherit your shell `PATH`. Palette
-probes `/opt/homebrew/bin`, `/usr/local/bin`, and `~/.local/bin`; if your tools
-live elsewhere, set `tools_path` in `config.toml`.
+**File results are stale.** The file index refreshes in the background when
+FSEvents reports a change (debounced to one walk per quiet second) and at most
+every `refresh_interval` seconds (default 300). The last snapshot is kept in
+SQLite under the cache directory for 24 h. Use `⌘R` to force a reload.
 
 **Paste does nothing.** Grant Accessibility in System Settings → Privacy &
 Security → Accessibility, then relaunch.
 
-**File results are stale.** Palette re-walks on demand and caches briefly. Use
-`⌘R` to force a refresh.
+**A provider's tool is not found.** GUI apps do not inherit your shell `PATH`.
+Palette probes `/opt/homebrew/bin`, `/usr/local/bin`, and `~/.local/bin`; if
+your tools live elsewhere, set `tools_path` in `config.toml`.
 
 **A provider misbehaves.** Check `~/.local/state/palette/logs/palette.log` and
 the provider's stderr in the same log. Settings → Plugins lists plugin status

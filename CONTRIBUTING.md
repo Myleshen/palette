@@ -11,9 +11,9 @@ make run      # build and launch it
 ```
 
 `swift test` runs the whole suite. Provider tests skip themselves when their
-external tool (`fd`, `fzf`, `python3`, `bw`) is missing, so a green run locally
+own external tool (`python3`, `bw`, `gh`) is missing, so a green run locally
 does not prove the provider works; the manual checks for that are in
-`TESTING.md`.
+`TESTING.md`. The files plugins index and rank natively and need no tools.
 
 ## Where things live
 

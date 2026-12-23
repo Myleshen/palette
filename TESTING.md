@@ -7,8 +7,9 @@ make test          # swift test
 make specs         # openspec validate --all --strict
 ```
 
-The suite is pure Swift and does not require a running app. Path and external
-provider tests skip themselves when `fd`, `fzf`, or `python3` is missing.
+The suite is pure Swift and does not require a running app. Path tests use the
+native walker and need no external tools; external provider tests skip
+themselves when their own helper (for example `python3`) is missing.
 
 Behaviour lives in `openspec/specs/`; `make specs` fails on a requirement
 without a WHEN/THEN scenario or an over-long description, and CI runs the same
@@ -17,19 +18,21 @@ command.
 | File | What is covered |
 |---|---|
 | `CoreTests` | query parsing and completion, ranking, frecency math, calculator, scope globs, config defaults, theme composition, app lookup |
-| `UpdateTests`, `UpdateChannelTests` | semantic version ordering and build metadata, release parsing, stable/beta channel selection, offer and command rules, cache restore, channel switching and notifications |
+| `UpdateTests`, `UpdateChannelTests` | semantic version ordering and build metadata, release parsing, stable/beta channel selection, offer and command rules, cache restore, channel switching, notifications, the 12-hour check window and per-version update-notice dismissal |
 | `SettingsLogicTests`, `SettingsSearchCoverageTests` | plugin status and permission presentation, contextual Allow/Reset rules, Settings search coverage and reset behaviour |
 | `StorageTests` | SQLite migrations, frecency round-trip, metadata, clipboard dedupe/cap |
 | `ClipboardCaptureTests` | capture policy (concealed wins, ignored apps, default password-manager exclusions), `ignored_apps` config round-trip and invalid-type diagnostics, copy-only paste targets |
 | `ClipboardSearchIndexTests` | the clipboard search snapshot: rebuild on history change, pinned ranking, folded scoring |
-| `PathsEngineTests` | fd enumeration, excludes, fzf ranking, weird filenames |
+| `PathsEngineTests`, `PathRankingTests` | native enumeration, hidden/exclude/gitignore rules, depth/cap/cancel/partial walks, symlinks, SQLite cache, FSEvents debounce, in-process path ranking, depth/frecency/usage persistence |
 | `ManifestTests` | legacy command provider manifest parsing and validation diagnostics |
 | `PluginManifestTests` | `plugin.toml` manifest parsing and validation diagnostics: id/directory, protocol, capabilities, triggers, permissions, env, requires, settings |
 | `JSONRPCTests` | JSON-RPC 2.0 NDJSON codec: framing, ids, notifications, error codes, 1 MiB frame cap and split reads |
-| `PluginHostTests` | plugin discovery, lifecycle, permissions/consent, encrypted `plugins.db` secrets and key migration, host services, streaming, capability ops and the legacy `provider.toml` shim |
+| `PluginHostTests` | plugin discovery, lifecycle, permissions/consent, encrypted `plugins.db` secrets and key migration, host services, streaming, capability ops, the legacy `provider.toml` shim, handshake timeout, duplicate/out-of-order/stale search responses, malformed plugin output and crash-once recovery |
+| `PermissionPromptTests` | TCC window-level guard: pure restore policy, floating windows lowered while a prompt is expected, original levels restored on timer and after reactivation |
 | `PluginSDKTests`, `PluginSDKRowExtrasTests` | plugin SDK framing, handshake, correlated host requests, capability handlers, row/action extras |
 | `BitwardenPluginIntegrationTests`, `GitHubPluginIntegrationTests`, `GitHubBranchesTests` | bundled `bitwarden` and `github` plugins through the host: triggers, rows, setup/error rows, actions, capability ops and `/ghb` branches |
-| `FilesPluginIntegrationTests` | bundled `neo`/`neof` files plugin: manifest, triggers/generic selection, rows/actions, browse/freeform, missing tools, consent, cache, settings reload and `files.*` ops |
+| `FilesPluginIntegrationTests` | bundled `neo`/`neof` files plugin: manifest, triggers/generic selection, rows/actions, browse/freeform, works with an empty PATH (no fd/fzf), consent, cache, settings reload, `files.*` ops, file operations (rename/duplicate/move/copy/trash confirmation) and multi-select batch actions |
+| `FileOperationsTests` | safe file operations validation, collision naming, rename/duplicate/move/copy/trash, plugin action rows, selection batch rows and drag-out payload resolution |
 | `SnippetsPluginTests`, `ThemePluginTests`, `CapturePluginTests` | bundled `snip`, `theme`, `shot` and `rec` plugins, capability ops (`snippets.*`, `theme.*`, `capture.*`), permissions and capture host boundary |
 | `OnePasswordExamplePluginTests` | `Resources/Examples/plugins/sh.1password` copied to a clean plugins directory: manifest validation, `/pw` rows, copy actions, consent denial, missing secret/`op`, `passwords.*` ops with fake `op` |
 | `CapabilityRegistryTests` | generic triggers, `[capabilities]` selection, fallback reasons, precedence, placeholder rows and Settings picker state |
@@ -489,6 +492,22 @@ mode):
 - `PALETTE_ZELLIJ_SESSIONS=<comma-separated names>` restricts zellij's runtime
   theme switch to those sessions (unset keeps switching all sessions).
 
+### Scripted agent consent
+
+In `PALETTE_SCRIPT` mode only, set
+`PALETTE_AGENT_CONSENT=allowOnce|allowAlways|deny|denyAlways` to answer agent
+approval prompts without the modal alert. A comma, pipe or whitespace separated
+sequence answers successive prompts in order and repeats the last decision;
+when unset or invalid, scripted mode denies. Leave the variable unset outside
+script mode — the real NSAlert prompt is used instead.
+
+Agent write/run requests wait up to 120 seconds for a human decision (other
+socket requests keep the 5-second client timeout). If the client times out,
+cancels or disconnects, the pending prompt is dismissed, no mutation or policy
+persistence runs, and the audit log records `cancelled`. `palette mcp` forwards
+the MCP client's `initialize.clientInfo` as the socket handshake identity so
+audit entries name the MCP client instead of `palette-cli`.
+
 ## Scale and performance budgets
 
 `ProviderScaleTests` (`Tests/PaletteTests/ProviderScaleTests.swift`) runs every
@@ -509,8 +528,8 @@ below are from a 2026-12-18 run on the development Mac (M-series, debug build,
 
 | Provider | Entries | Cold ms | Second query ms | Rows returned |
 |---|---:|---:|---:|---:|
-| paths (fd + in-process ranking) | 1000 files | 114.0 | 7.8 | 1000 |
-| paths (fzf ranker) | 1000 paths | 5.0 | — | 1 |
+| paths (native + in-process ranking) | 1000 files | 255.2 | 12.8 | 1000 |
+| paths (native ranker query, 50k snapshot) | 50000 paths | 290.0 | — | 1 |
 | clip | 1000 rows | 68.3 | 67.3 | 1000 |
 | git | 1020 dirty files / 60 repos | 161.2 | 0.4 | 60 |
 | gh (repo list) | 1000 JSON rows | 169.1 | 0.1 | 1000 |
@@ -565,8 +584,8 @@ make e2e-scale     # Scripts/e2e-scale.sh; builds build/Palette.app if stale
 isolated home and 1000-entry fixtures. It sets `CFFIXED_USER_HOME`, `HOME`,
 `PALETTE_HOME`, `PALETTE_CONFIG_DIR`, `PALETTE_STATE_DIR`, `PALETTE_CACHE_DIR`
 and `PALETTE_SUPPORT_DIR` under one temp dir and puts fake `gh`/`bw`/`lsof`/
-`docker`/`zellij`/`devx`/`kitty` binaries first on `PATH`; real `git`, `fd` and
-`fzf` are used where the provider needs them. Seeded data covers the same
+`docker`/`zellij`/`devx`/`kitty` binaries first on `PATH`; real `git` is used
+where the provider needs it. The files plugins need no helper binaries. Seeded data covers the same
 shapes as the unit fixture (60 real git repos, 1000 apps/themes/bookmarks/
 snippets/commands/SSH hosts/cheatsheets/captures/Atlas entries/projects, a
 1000-row clipboard SQLite store, a 1000-row NDJSON external provider).
@@ -616,7 +635,15 @@ A `smoke` job then downloads the published assets back the way a user does,
 checks `shasum -a 256 -c SHA256SUMS`, verifies build provenance with
 `gh attestation verify`, unzips the app, checks
 `codesign --verify --deep --strict`, and confirms the app's
-`CFBundleShortVersionString` matches the tag. The same commands verify a
+`CFBundleShortVersionString` matches the tag. When the optional signing secrets
+are configured (`MACOS_CERTIFICATE_P12`, `MACOS_CERTIFICATE_PASSWORD`,
+`APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`), the release job
+signs with a Developer ID, notarizes with `xcrun notarytool submit --wait`,
+staples with `xcrun stapler staple`, and the smoke job additionally runs
+`spctl --assess --type execute` and `xcrun stapler validate`. Without them the
+ad-hoc fallback is unchanged; a partial secret set fails the release early.
+`Scripts/verify-signing.sh build/Palette.app` runs the same local checks on a
+bundle. The same commands verify a
 download (`gh attestation verify Palette-<version>.zip --repo Myleshen/palette`
 and `shasum -a 256 -c SHA256SUMS`), documented in README → Release integrity.
 
@@ -648,7 +675,7 @@ Run `make run`, then work through this list. Items marked ⚠ require permission
 - [ ] Files named with spaces and newlines display and open correctly.
 - [ ] `node_modules`, `.git`, `.build`, and `Library` are absent.
 - [ ] Rename a folder while the panel is open; `⌘R` refreshes results.
-- [ ] Remove `fd` from `PATH` temporarily; the install row appears.
+- [ ] With `/opt/homebrew/bin` and `/usr/local/bin` removed from `PATH`, `/edit` still lists files (no install row).
 
 **Clipboard**
 - [ ] Copy text in another app; it appears under `/clip`.
@@ -742,6 +769,56 @@ Run `make run`, then work through this list. Items marked ⚠ require permission
       `Palette is not running`. `$XDG_STATE_HOME/palette/palette.sock` is 0600
       in a 0700 directory. `palette mcp` answers `tools/list` with the four
       Palette tools.
+
+**Permissions and TCC prompt window level**
+- [ ] With Accessibility or Screen Recording not yet granted, open the launcher
+      panel (or trigger a capture/recording from it) so macOS shows the TCC
+      prompt. The system dialog must appear **above** the launcher panel, not
+      behind it. Grant or dismiss it, reactivate Palette, and confirm the panel
+      is floating above other apps again; if Palette never becomes active again
+      it restores after about 20 seconds. A new prompt triggered while one is
+      already in flight must keep the panel below the dialog.
+
+**Updates and upgrade flow**
+- [ ] With an update available, open the status panel: it shows
+      **Palette <version> available — Update…**, **Release notes**, and
+      **Dismiss Update Notice**. Dismissing removes those rows immediately and
+      keeps them hidden after quitting and relaunching for that version; a
+      newer version brings the notice back. Settings → General → **Updates**
+      still offers the explicit Update/Switch button and says the notice was
+      dismissed for this version.
+- [ ] Triggering Update/Switch (ideally against a beta cask or a local cask
+      test) starts the detached runner, Palette may quit while Homebrew runs,
+      and Palette reopens after success. `~/.local/state/palette/update.log`
+      contains `starting`, `command:`, and `completed` lines;
+      `~/.local/state/palette/update/run.zsh` is removed after the run. On a
+      failing command the log ends with `FAILED with exit status N` and a
+      “Palette update failed” notification names the log path.
+- [ ] Automatic checks wait 12 hours between attempts (or reuse the cached
+      release on launch); repeated failures back off 15 minutes, 30 minutes,
+      and so on up to 12 hours. **Check now** ignores both gates and reports
+      failures in Settings.
+- [ ] The update notice never appears over a TCC permission prompt while the
+      panel is lowered.
+
+**Release signing (manual, when secrets are configured)**
+- [ ] With all five signing secrets set, tag a **prerelease** first. The
+      release job logs the imported `Developer ID Application` identity,
+      `notarytool` succeeds, and the smoke job prints
+      “Verified Developer ID signature and notarization ticket”. On a downloaded
+      `Palette.app`, `codesign --verify --strict --verbose=2`,
+      `spctl --assess --type execute --verbose=2`, and
+      `xcrun stapler validate` pass, and `codesign -dv --verbose=4` shows
+      `Authority=Developer ID Application`, `TeamIdentifier`, and runtime flags.
+- [ ] With none of the five secrets set, the same tag logs
+      “Signing secrets absent: using the ad-hoc fallback” and the existing
+      ad-hoc smoke checks pass. With only some secrets set, the job fails
+      before building with `Incomplete signing secrets`.
+- [ ] After the first notarized release, manually update the cask
+      `postflight`/caveats (tap and `packaging/homebrew/`) to stop clearing
+      quarantine and describing the app as ad-hoc; verify a fresh
+      `brew install --cask` on a quarantined download launches without Open
+      Anyway.
 
 **Packaging**
 - [ ] `make install` replaces `~/Applications/Palette.app`.

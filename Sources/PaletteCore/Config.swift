@@ -217,17 +217,25 @@ public struct ClipboardConfig: Sendable, Equatable {
     /// Bundle ids whose copies are never recorded (password managers, token
     /// viewers). Concealed/transient pasteboard types still win over this list.
     public var ignoredApps: [String]
+    /// Put the previous clipboard contents back after a successful paste, so
+    /// pasting an old entry does not replace what the user had copied.
+    public var restoreAfterPaste: Bool
+    /// Clear the clipboard this many seconds after a Palette write or paste
+    /// when the clipboard still holds what Palette put there. 0 disables.
+    public var autoClearSeconds: Int
 
     public init(
         enabled: Bool = true,
-        maxText: Int = 100,
-        maxImages: Int = 20,
+        maxText: Int = 5000,
+        maxImages: Int = 50,
         maxFiles: Int = 20,
         pollMs: Int = 500,
         clearAfterMs: Int = 30_000,
         retentionDays: Int = 30,
         maxImageBytes: Int = 200 * 1024 * 1024,
-        ignoredApps: [String] = ClipboardConfig.defaultIgnoredApps
+        ignoredApps: [String] = ClipboardConfig.defaultIgnoredApps,
+        restoreAfterPaste: Bool = true,
+        autoClearSeconds: Int = 0
     ) {
         self.enabled = enabled
         self.maxText = maxText
@@ -238,6 +246,22 @@ public struct ClipboardConfig: Sendable, Equatable {
         self.retentionDays = retentionDays
         self.maxImageBytes = maxImageBytes
         self.ignoredApps = ignoredApps
+        self.restoreAfterPaste = restoreAfterPaste
+        self.autoClearSeconds = autoClearSeconds
+    }
+}
+
+/// `[snippets]`: auto-expansion of snippet triggers while typing in any app.
+public struct SnippetsConfig: Sendable, Equatable {
+    /// Characters that finish a trigger. Each character is one delimiter.
+    public static let defaultDelimiters = SnippetTriggerMatcher.defaultDelimiters
+
+    public var autoExpand: Bool
+    public var delimiters: String
+
+    public init(autoExpand: Bool = false, delimiters: String = SnippetsConfig.defaultDelimiters) {
+        self.autoExpand = autoExpand
+        self.delimiters = delimiters
     }
 }
 
@@ -434,6 +458,8 @@ public enum HotkeyAction: String, Sendable, Equatable, CaseIterable {
     case command
     case provider
     case url
+    /// Acts on the frontmost app's selected text or Finder selection.
+    case selection
 
     public var title: String {
         switch self {
@@ -441,6 +467,7 @@ public enum HotkeyAction: String, Sendable, Equatable, CaseIterable {
         case .command: return "Run command"
         case .provider: return "Open provider"
         case .url: return "Open URL"
+        case .selection: return "Actions for selection"
         }
     }
 }
@@ -511,6 +538,7 @@ public struct PaletteConfig: Sendable, Equatable {
     public var theme: ThemeSelection
     public var scopes: [String: Scope]
     public var clipboard: ClipboardConfig
+    public var snippets: SnippetsConfig
     public var webSearchEnabled: Bool
     public var webSearchEngines: [WebSearchEngine]
     /// Rank the row the user picked after a short plain query first.
@@ -541,7 +569,7 @@ public struct PaletteConfig: Sendable, Equatable {
     /// Providers a plain query searches out of the box, before user changes.
     public static let defaultGlobalProviders = [
         "calc", "search", "web", "win", "zj",
-        "bookmark", "pins", "system", "timer", "awake", "cheat",
+        "bookmark", "quicklink", "pins", "system", "timer", "awake", "cheat",
     ]
 
     public var terminalSession: TerminalSessionConfig
@@ -580,6 +608,7 @@ public struct PaletteConfig: Sendable, Equatable {
         theme: ThemeSelection = ThemeSelection(),
         scopes: [String: Scope] = ["projects": .projects, "home": .home],
         clipboard: ClipboardConfig = ClipboardConfig(),
+        snippets: SnippetsConfig = SnippetsConfig(),
         webSearchEnabled: Bool = true,
         webSearchEngines: [WebSearchEngine] = WebSearchEngine.defaults,
         learningEnabled: Bool = true,
@@ -627,6 +656,7 @@ public struct PaletteConfig: Sendable, Equatable {
         self.theme = theme
         self.scopes = scopes
         self.clipboard = clipboard
+        self.snippets = snippets
         self.webSearchEnabled = webSearchEnabled
         self.webSearchEngines = webSearchEngines
         self.learningEnabled = learningEnabled
@@ -714,6 +744,7 @@ public struct PalettePaths: Sendable {
 
     public var configFile: URL { configDir.appendingPathComponent("config.toml") }
     public var bookmarksFile: URL { configDir.appendingPathComponent("bookmarks.toml") }
+    public var quicklinksFile: URL { configDir.appendingPathComponent("quicklinks.toml") }
     public var cronFile: URL { configDir.appendingPathComponent("cron.toml") }
     public var providersDir: URL { configDir.appendingPathComponent("providers", isDirectory: true) }
     public var pluginsDir: URL { configDir.appendingPathComponent("plugins", isDirectory: true) }
@@ -1124,12 +1155,20 @@ public enum ConfigLoader {
                 }
                 let id = raw.trimmingCharacters(in: .whitespaces).lowercased()
                 guard !name.isEmpty, !id.isEmpty else { continue }
-                guard PluginCapabilities.supported.contains(name) else {
-                    diagnostics.append(Diagnostic(
-                        .warning,
-                        "Unknown capability '\(name)' in [capabilities]; ignored.",
-                        source: "config"
-                    ))
+                guard PluginCapabilities.selectable.contains(name) else {
+                    if PluginCapabilities.supported.contains(name) {
+                        diagnostics.append(Diagnostic(
+                            .warning,
+                            "Capability '\(name)' has no generic trigger and cannot be selected in [capabilities]; ignored.",
+                            source: "config"
+                        ))
+                    } else {
+                        diagnostics.append(Diagnostic(
+                            .warning,
+                            "Unknown capability '\(name)' in [capabilities]; ignored.",
+                            source: "config"
+                        ))
+                    }
                     continue
                 }
                 parsed[name] = id
@@ -1152,10 +1191,11 @@ public enum ConfigLoader {
                 let keys = (entry.str("keys") ?? "").trimmingCharacters(in: .whitespaces)
                 let actionName = (entry.str("action") ?? "").lowercased()
                 let bindingValue = (entry.str("value") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !keys.isEmpty, !bindingValue.isEmpty, let action = HotkeyAction(rawValue: actionName) else {
+                guard !keys.isEmpty, let action = HotkeyAction(rawValue: actionName),
+                      !bindingValue.isEmpty || action == .selection else {
                     diagnostics.append(Diagnostic(
                         .warning,
-                        "Binding #\(index + 1) needs keys, a known action (launch | command | provider | url), and a value; skipped.",
+                        "Binding #\(index + 1) needs keys, a known action (launch | command | provider | url | selection), and a value; skipped.",
                         source: "config"
                     ))
                     continue
@@ -1315,20 +1355,28 @@ public enum ConfigLoader {
             clipboard.enabled = clipboardTable.bool("enabled") ?? clipboard.enabled
             // `max_entries` was one global cap before the per-kind limits; it
             // now maps to text and is dropped the next time the file is written.
-            clipboard.maxText = max(
-                10,
-                clipboardTable.int("max_text")
-                    ?? clipboardTable.int("max_entries")
-                    ?? clipboard.maxText
+            clipboard.maxText = min(
+                100_000,
+                max(
+                    10,
+                    clipboardTable.int("max_text")
+                        ?? clipboardTable.int("max_entries")
+                        ?? clipboard.maxText
+                )
             )
-            clipboard.maxImages = max(1, clipboardTable.int("max_images") ?? clipboard.maxImages)
-            clipboard.maxFiles = max(1, clipboardTable.int("max_files") ?? clipboard.maxFiles)
+            clipboard.maxImages = min(1_000, max(1, clipboardTable.int("max_images") ?? clipboard.maxImages))
+            clipboard.maxFiles = min(1_000, max(1, clipboardTable.int("max_files") ?? clipboard.maxFiles))
             clipboard.pollMs = max(150, clipboardTable.int("poll_ms") ?? clipboard.pollMs)
             clipboard.clearAfterMs = max(0, clipboardTable.int("clear_after_ms") ?? clipboard.clearAfterMs)
             clipboard.retentionDays = max(0, clipboardTable.int("retention_days") ?? clipboard.retentionDays)
             if let bytes = clipboardTable.int("max_image_bytes") {
                 clipboard.maxImageBytes = max(0, bytes)
             }
+            clipboard.restoreAfterPaste = clipboardTable.bool("restore_after_paste") ?? clipboard.restoreAfterPaste
+            clipboard.autoClearSeconds = min(
+                86_400,
+                max(0, clipboardTable.int("auto_clear_seconds") ?? clipboard.autoClearSeconds)
+            )
             if let rawIgnored = clipboardTable["ignored_apps"] {
                 if let ignored = rawIgnored.array {
                     let strings = ignored.compactMap(\.string)
@@ -1353,6 +1401,15 @@ public enum ConfigLoader {
             config.clipboard = clipboard
         }
 
+        if let snippetsTable = table.table("snippets") {
+            var snippets = config.snippets
+            snippets.autoExpand = snippetsTable.bool("auto_expand") ?? snippets.autoExpand
+            if let delimiters = snippetsTable.str("delimiters"), !delimiters.isEmpty {
+                snippets.delimiters = delimiters
+            }
+            config.snippets = snippets
+        }
+
         if config.providerPrefix.count != 1 {
             diagnostics.append(Diagnostic(.warning, "provider_prefix should be one character; using '/'.", source: "config"))
             config.providerPrefix = "/"
@@ -1368,7 +1425,7 @@ public enum ConfigLoader {
         "meta", "window", "typography", "capture", "cheatsheets", "timer",
         "updates", "providers", "plugins", "capabilities", "indexing",
         "terminal_session", "web_search", "search", "ask", "theme", "theming",
-        "linkwarden", "scopes", "clipboard",
+        "linkwarden", "scopes", "clipboard", "snippets",
     ]
 
     private static let arrayKeys: [String] = ["tools_path", "binding", "shortcut"]
@@ -1422,8 +1479,15 @@ public enum ConfigLoader {
         # built-in hotkeys: use a key that is not already taken.
         # [[binding]]
         # keys = "ctrl+alt+g"
-        # action = "launch"            # launch | command | provider | url
+        # action = "launch"            # launch | command | provider | url | selection
         # value = "Ghostty"
+        #
+        # "selection" opens actions for the frontmost app's selected text or
+        # Finder's selected files and needs no value.
+        # [[binding]]
+        # keys = "ctrl+alt+a"
+        # action = "selection"
+        # value = ""
 
         # Give any provider or app command its own key. Add rows in Settings >
         # Shortcuts; keys = "" keeps a command explicitly unbound.
@@ -1431,7 +1495,7 @@ public enum ConfigLoader {
         # command = "provider.calc"
         # keys = "ctrl+alt+c"
 
-        # Extra directories to search for fd, fzf, bw, zellij, kitty.
+        # Extra directories to search for bw, gh, devx, zellij, kitty.
         tools_path = []
 
         # Terminal used by /zj and /bw (kitty or Terminal), and the app name
@@ -1514,7 +1578,7 @@ public enum ConfigLoader {
         # targets one.
         global = [
           "calc", "search", "web", "win", "zj",
-          "bookmark", "pins", "system", "timer", "awake", "cheat",
+          "bookmark", "quicklink", "pins", "system", "timer", "awake", "cheat",
         ]
         # Providers whose missing-tool prompt was already answered.
         missing_tool_acknowledged = []
@@ -1631,14 +1695,22 @@ public enum ConfigLoader {
         [clipboard]
         enabled = true
         # Unpinned entries kept per kind; pinned rows are always kept.
-        max_text = 100
-        max_images = 20
+        max_text = 5000
+        max_images = 50
         max_files = 20
         poll_ms = 500
         clear_after_ms = 30000
         retention_days = 30
         max_image_bytes = 209715200
+        restore_after_paste = true
+        auto_clear_seconds = 0
         ignored_apps = [\(ClipboardConfig.defaultIgnoredApps.map { "\"\($0)\"" }.joined(separator: ", "))]
+
+        # Auto-expansion: type a snippet's trigger (set in snippets.toml) followed
+        # by a delimiter in any app to replace it with the expanded text.
+        [snippets]
+        auto_expand = false
+        delimiters = " \\t\\n"
 
         # Written by Palette. Missing means the file predates schema versioning.
         [meta]
@@ -1854,7 +1926,13 @@ public enum ConfigWriter {
         out.append("clear_after_ms = \(config.clipboard.clearAfterMs)")
         out.append("retention_days = \(config.clipboard.retentionDays)")
         out.append("max_image_bytes = \(config.clipboard.maxImageBytes)")
+        out.append("restore_after_paste = \(config.clipboard.restoreAfterPaste)")
+        out.append("auto_clear_seconds = \(config.clipboard.autoClearSeconds)")
         out.append("ignored_apps = [\(config.clipboard.ignoredApps.map(quote).joined(separator: ", "))]")
+        out.append("")
+        out.append("[snippets]")
+        out.append("auto_expand = \(config.snippets.autoExpand)")
+        out.append("delimiters = \(quote(config.snippets.delimiters))")
         out.append("")
         if !config.plugins.isEmpty {
             out.append("[plugins]")
