@@ -389,7 +389,7 @@ trigger word:
 | `/emoji <query>` | emoji picker |
 | `/sys <query>` | settings, lock, sleep, trash, reload, quit |
 | `/theme <query>` | switch themes live |
-| `/calc <expr>` | calculator (also works unprefixed) |
+| `/calc <expr>` | calculator: arithmetic, units, currency, time zones, dates, bases, CSS and colour (also works unprefixed) |
 | `/timer <duration>` | countdown timer: `25m`, `1h30m`, `1:30`, or stop |
 | `/shot` | screenshot the screen, a region, or a window |
 | `/shots` | browse screenshots and recordings from the capture directory |
@@ -428,6 +428,29 @@ Unprefixed queries search apps (always) plus exactly the providers listed in
 **Plain queries** edits that allowlist, so you can add a provider or drop one — for
 example remove `calc`. `/trigger` still targets one provider. `= 2+2` and bare
 arithmetic also work while `calc` is on the list.
+
+### Calculator
+
+`/calc` (or a leading `=` in a plain query) forces the calculator. Plain
+queries are only answered when they look like math: dates (`2026-05-20`,
+`20/05/2026`), resolutions and ratios (`1920x1080`, `16:9`), phone numbers and
+version numbers are left for other providers.
+
+| Query | Answer |
+|---|---|
+| `2(3+4)`, `2pi`, `2^10`, `5!`, `1½`, `1,000,000 + 1` | implicit multiplication, factorial (up to `170!`), vulgar fractions, digit grouping |
+| `100 + 10%`, `20% of 150`, `200*10%` | relative percent; standalone `50%` is `0.5` |
+| `round(3.14159, 2)`, `log2(8)`, `exp(1)`, `sqrt(9)`, `cbrt(27)` | functions (`sin`, `cos`, `tan`, `ln`, `log`, `abs`, `floor`, `ceil`, `min`, `max`, `pow` also work) |
+| `10 km to miles`, `100 f to c`, `2 gb to mb`, `60 mph to km/h` | length, mass, temperature, speed, volume, data, angle and pressure units |
+| `10 usd to eur`, `50 EUR -> JPY` | live rates: ECB via Frankfurter, falling back to open.er-api.com; no result is guessed if both fail |
+| `time in tokyo`, `10am est to pst`, `3pm london to tokyo` | city/IANA clocks and timezone conversion; the subtitle names the exact zones used |
+| `days until 2026-12-25`, `2026-12-25 - 2026-01-01`, `today + 30 days` | date math |
+| `0xff`, `0b1010`, `0o17`, `255 to hex`, `255 in binary`, `hex(255)` | bases |
+| `16px to rem`, `1.5rem to px` | CSS sizing at a 16px root |
+| `#000 on #fff`, `#5b7cfa to rgb`, `rgb(0, 0, 0) to hex` | WCAG contrast and colour formats |
+
+Paste/copy actions copy the displayed result. Currency rates are cached in
+memory for an hour; `to`, `in`, `as` and `->` are interchangeable separators.
 
 ### Search matching
 

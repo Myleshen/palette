@@ -368,7 +368,7 @@ chosen. Bundled groups come from `plugin.toml` (`group_order`); legacy
 | ID | Trigger | Backend | Notes |
 |---|---|---|---|
 | `apps` | — | kernel | applications, always searched for plain queries; the **Apps** rail row opens it without a prefix; `/apps` generic `appindex` trigger |
-| `calc` | `calc` | native | arithmetic; unprefixed by default |
+| `calc` | `calc` | native | arithmetic, units, currency, time zones, dates, bases, CSS and colour; unprefixed by default |
 | `pins` | — | native | pinned items, in the default allowlist |
 | `neo` | `edit` | plugin (`neo`) | files plugin: files and folders across home, freeform, opens in the configured editor (`/neo` alias, generic `/files`) |
 | `neof` | `editf` | plugin (`neof`) | files plugin: folders only (`/neof` alias, selectable for `/files`) |
