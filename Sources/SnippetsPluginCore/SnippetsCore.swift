@@ -20,13 +20,23 @@ public struct SnippetsCore: Sendable {
         public var keywords: [String]
         public var text: String
         public var language: String?
+        /// Typed token that auto-expands this snippet when followed by a delimiter.
+        public var trigger: String?
 
-        public init(id: String, title: String, keywords: [String] = [], text: String, language: String? = nil) {
+        public init(
+            id: String,
+            title: String,
+            keywords: [String] = [],
+            text: String,
+            language: String? = nil,
+            trigger: String? = nil
+        ) {
             self.id = id
             self.title = title
             self.keywords = keywords
             self.text = text
             self.language = language
+            self.trigger = trigger
         }
     }
 
@@ -91,7 +101,8 @@ public struct SnippetsCore: Sendable {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return snippets }
         return snippets.filter { snippet in
-            let haystack = ([snippet.title] + snippet.keywords + [snippet.text]).joined(separator: " ")
+            let haystack = ([snippet.title, snippet.trigger ?? ""] + snippet.keywords + [snippet.text])
+                .joined(separator: " ")
             return Ranking.score(query: trimmed, candidate: haystack) != nil
         }
     }
@@ -247,6 +258,28 @@ public struct SnippetsCore: Sendable {
                 throw JSONRPCError(code: .invalidParams, message: "snippets.save language must be a string")
             }
         }
+        var triggerProvided = false
+        var triggerValue: String?
+        if let rawTrigger = object["trigger"] {
+            triggerProvided = true
+            if case .null = rawTrigger {
+                triggerValue = nil
+            } else if let string = rawTrigger.stringValue {
+                let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    triggerValue = nil
+                } else if let normalized = SnippetTrigger.normalize(trimmed) {
+                    triggerValue = normalized
+                } else {
+                    throw JSONRPCError(
+                        code: .invalidParams,
+                        message: "snippets.save trigger must be one printable token without whitespace (at most 32 characters)"
+                    )
+                }
+            } else {
+                throw JSONRPCError(code: .invalidParams, message: "snippets.save trigger must be a string or null")
+            }
+        }
 
         var snippets = try loadOrThrow()
         if let rawID = object["id"]?.stringValue, !rawID.isEmpty {
@@ -260,7 +293,8 @@ public struct SnippetsCore: Sendable {
                 title: title,
                 keywords: keywordsUpdate ?? existing.keywords,
                 text: text,
-                language: languageProvided ? languageValue : existing.language
+                language: languageProvided ? languageValue : existing.language,
+                trigger: triggerProvided ? triggerValue : existing.trigger
             )
             snippets[index] = updated
             try write(snippets)
@@ -275,7 +309,8 @@ public struct SnippetsCore: Sendable {
             title: title,
             keywords: keywordsUpdate ?? [],
             text: text,
-            language: languageValue
+            language: languageValue,
+            trigger: triggerValue
         )
         snippets.append(created)
         try write(snippets)
@@ -332,7 +367,8 @@ public struct SnippetsCore: Sendable {
                 title: title,
                 keywords: keywords,
                 text: body,
-                language: (language?.isEmpty ?? true) ? nil : language
+                language: (language?.isEmpty ?? true) ? nil : language,
+                trigger: SnippetTrigger.normalize(row["trigger"]?.string)
             )
         }
     }
@@ -350,6 +386,9 @@ public struct SnippetsCore: Sendable {
             lines.append("[[snippet]]")
             lines.append("title = \(Self.quote(snippet.title))")
             lines.append("keywords = [\(snippet.keywords.map(Self.quote).joined(separator: ", "))]")
+            if let trigger = snippet.trigger, !trigger.isEmpty {
+                lines.append("trigger = \(Self.quote(trigger))")
+            }
             lines.append("text = \(Self.quote(snippet.text))")
             if let language = snippet.language, !language.isEmpty {
                 lines.append("language = \(Self.quote(language))")
@@ -420,9 +459,13 @@ public struct SnippetsCore: Sendable {
     # [[snippet]]
     # title = "Email signature"
     # keywords = ["mail", "signature"]
-    # text = "Best,\nMyles\n{{date}}"
+    # trigger = ";sig"
+    # text = "Best,\nMyles\n{{date}}{{cursor}}"
     #
     # Placeholders:
-    #   {{date}} {{time}} {{datetime}} {{clipboard}} {{uuid}} {{home}} {{user}}
+    #   {{date}} {{time}} {{datetime}} {{clipboard}} {{uuid}} {{home}} {{user}} {{cursor}}
+    #
+    # Type a trigger followed by a space, tab or newline in any app to expand it.
+    # Turn on Settings > General > Snippets (or [snippets] auto_expand in config.toml).
     """
 }

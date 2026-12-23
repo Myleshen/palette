@@ -182,6 +182,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var launcher: LauncherService!
     private var pasteboard: PasteboardService!
     private var clipboardMonitor: ClipboardMonitor?
+    private var snippetExpander: SnippetAutoExpander?
+    private var lastSnippetsModification: Date?
     private var registry: ProviderRegistry!
     /// Every loaded provider, including disabled ones, so Settings can edit
     /// their aliases and show their real names and triggers.
@@ -713,6 +715,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installHotKey()
         checkDefaultProviderTools()
         configureClipboard()
+        configureSnippetExpansion()
         buildStatusItem()
         updates.onAvailabilityChange = { [weak self] in self?.statusPanel?.refreshSoon() }
         updates.start(
@@ -2137,6 +2140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         KittyFontCache.shared.stop()
         cronScheduler?.stop()
         clipboardMonitor?.stop()
+        snippetExpander?.stop()
         stopSocketServer()
         hotkeyManagers.values.forEach { $0.unregister() }
         // A draft that was never explicitly closed must survive the quit.
@@ -3935,6 +3939,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         clipboardMonitor = monitor
     }
 
+    /// Snippet auto-expansion stays off unless `[snippets] auto_expand = true`.
+    /// Scripted runs never start the event tap.
+    private func configureSnippetExpansion() {
+        guard !isScriptMode, configuration.snippets.autoExpand else {
+            snippetExpander?.stop()
+            return
+        }
+        let expander: SnippetAutoExpander
+        if let existing = snippetExpander {
+            expander = existing
+        } else {
+            let created = SnippetAutoExpander()
+            created.onStatus = { [weak self] message in
+                Task { @MainActor [weak self] in
+                    self?.searchController?.setStatus(message, duration: 8)
+                }
+            }
+            snippetExpander = created
+            expander = created
+        }
+        expander.configure(
+            enabled: true,
+            snippets: loadSnippetsForExpansion(),
+            delimiters: configuration.snippets.delimiters
+        )
+    }
+
+    private func reloadSnippetsForExpansion() {
+        guard !isScriptMode, configuration.snippets.autoExpand, let expander = snippetExpander else { return }
+        expander.reload(
+            snippets: loadSnippetsForExpansion(),
+            delimiters: configuration.snippets.delimiters
+        )
+    }
+
+    private func loadSnippetsForExpansion() -> [SnippetRecord] {
+        let store = SnippetStore(fileURL: paths.configDir.appendingPathComponent("snippets.toml"))
+        do {
+            return try store.load()
+        } catch {
+            Log.shared.warn(
+                "Could not load snippets for auto-expansion: \(error.localizedDescription)",
+                source: "snippets"
+            )
+            return []
+        }
+    }
+
     private func providerSettingsInfo() -> [ProviderSettingsInfo] {
         registry.providers.map {
             ProviderSettingsInfo(
@@ -5321,6 +5373,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         watcherSetupTask?.cancel()
         let configURL = paths.configFile
         let cronURL = paths.cronFile
+        let snippetsURL = paths.configDir.appendingPathComponent("snippets.toml")
         let themesURL = paths.themesDir
         let providersURL = paths.providersDir
         let pluginsURL = paths.pluginsDir
@@ -5329,6 +5382,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 (
                     Self.modificationDate(configURL),
                     Self.modificationDate(cronURL),
+                    Self.modificationDate(snippetsURL),
                     Self.themesSignature(at: themesURL),
                     Self.providersSignature(at: providersURL),
                     Self.pluginsSignature(at: pluginsURL)
@@ -5337,9 +5391,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard !Task.isCancelled, let self else { return }
             self.lastConfigModification = baseline.0
             self.lastCronModification = baseline.1
-            self.lastThemesSignature = baseline.2
-            self.lastProvidersSignature = baseline.3
-            self.lastPluginsSignature = baseline.4
+            self.lastSnippetsModification = baseline.2
+            self.lastThemesSignature = baseline.3
+            self.lastProvidersSignature = baseline.4
+            self.lastPluginsSignature = baseline.5
             self.startWatchers()
         }
     }
@@ -5372,9 +5427,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func handleConfigWatch() {
         let configURL = paths.configFile
         let cronURL = paths.cronFile
+        let snippetsURL = paths.configDir.appendingPathComponent("snippets.toml")
         Task { @MainActor [weak self] in
             let stamps = await Task.detached(priority: .utility) {
-                (Self.modificationDate(configURL), Self.modificationDate(cronURL))
+                (
+                    Self.modificationDate(configURL),
+                    Self.modificationDate(cronURL),
+                    Self.modificationDate(snippetsURL)
+                )
             }.value
             guard let self else { return }
             if stamps.0 != self.lastConfigModification {
@@ -5385,6 +5445,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if stamps.1 != self.lastCronModification {
                 self.lastCronModification = stamps.1
                 Task { @MainActor [weak self] in await self?.cronScheduler?.reload() }
+            }
+            if stamps.2 != self.lastSnippetsModification {
+                self.lastSnippetsModification = stamps.2
+                self.reloadSnippetsForExpansion()
             }
         }
     }
@@ -5563,6 +5627,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Scripted runs leave Carbon alone.
         installHotKey()
         configureClipboard()
+        configureSnippetExpansion()
         if refreshSettings { refreshSettingsWindow() }
         if let parseError = configErrorMessage {
             // Never say "reloaded" when defaults were substituted for a file

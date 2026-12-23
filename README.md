@@ -966,13 +966,38 @@ through Palette, newest first.
 [[snippet]]
 title = "Email signature"
 keywords = ["mail"]
-text = "Best,\nMyles\n{{date}}"
+trigger = ";sig"
+text = "Best,\nMyles\n{{date}}{{cursor}}"
 ```
 
 Snippets are never executed. `⌘K` copies the expanded text, copies the raw
 template, or opens the expansion in the scratchpad. Supported placeholders:
 `{{date}}`, `{{time}}`, `{{datetime}}`, `{{clipboard}}`, `{{uuid}}`,
-`{{home}}`, and `{{user}}`.
+`{{home}}`, `{{user}}`, and `{{cursor}}` (removed from the text; marks where
+the caret lands when auto-expanding).
+
+Auto-expansion is **off by default**. Turn it on in Settings → General →
+**Snippets**, or in `config.toml`:
+
+```toml
+[snippets]
+auto_expand = true
+delimiters = " \t\n"   # characters that finish a trigger; default space, tab, newline
+```
+
+With it on, typing a snippet's `trigger` followed by a delimiter in any app
+replaces the trigger with the expanded snippet and keeps the delimiter.
+`trigger` is separate from the search keywords and must be one printable token
+of up to 32 characters without whitespace; snippets without one never
+auto-expand, and duplicate triggers use the first snippet in the file. The
+character before the trigger must be the start of typing, whitespace, or
+punctuation (`my;sig` does not fire; `;sig` after a space or `(` does). A
+trigger containing a delimiter is ignored, and delimiters must be typed
+explicitly (the default set is space, tab, and newline). Auto-expansion needs
+**Accessibility** and **Input Monitoring** permission for Palette; it never
+runs in secure input/password fields or in Palette's own window, ignores its
+own synthetic keys, and resets its small in-memory key buffer on focus change,
+mouse clicks, shortcuts, and caret-moving keys. Trigger text is never logged.
 
 ### Keep awake
 
@@ -1228,6 +1253,9 @@ retention_days = 30
 restore_after_paste = true
 auto_clear_seconds = 0
 ignored_apps = ["com.1password.1password", "com.bitwarden.desktop", "com.apple.Passwords", "com.apple.keychainaccess"]
+
+[snippets]
+auto_expand = false   # type a trigger + delimiter in any app to expand it
 ```
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the full model, [THEMING.md](THEMING.md)

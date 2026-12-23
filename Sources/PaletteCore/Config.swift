@@ -251,6 +251,20 @@ public struct ClipboardConfig: Sendable, Equatable {
     }
 }
 
+/// `[snippets]`: auto-expansion of snippet triggers while typing in any app.
+public struct SnippetsConfig: Sendable, Equatable {
+    /// Characters that finish a trigger. Each character is one delimiter.
+    public static let defaultDelimiters = SnippetTriggerMatcher.defaultDelimiters
+
+    public var autoExpand: Bool
+    public var delimiters: String
+
+    public init(autoExpand: Bool = false, delimiters: String = SnippetsConfig.defaultDelimiters) {
+        self.autoExpand = autoExpand
+        self.delimiters = delimiters
+    }
+}
+
 public struct TypographyConfig: Sendable, Equatable {
     public var uiFamily: String
     public var monoFamily: String
@@ -521,6 +535,7 @@ public struct PaletteConfig: Sendable, Equatable {
     public var theme: ThemeSelection
     public var scopes: [String: Scope]
     public var clipboard: ClipboardConfig
+    public var snippets: SnippetsConfig
     public var webSearchEnabled: Bool
     public var webSearchEngines: [WebSearchEngine]
     /// Rank the row the user picked after a short plain query first.
@@ -590,6 +605,7 @@ public struct PaletteConfig: Sendable, Equatable {
         theme: ThemeSelection = ThemeSelection(),
         scopes: [String: Scope] = ["projects": .projects, "home": .home],
         clipboard: ClipboardConfig = ClipboardConfig(),
+        snippets: SnippetsConfig = SnippetsConfig(),
         webSearchEnabled: Bool = true,
         webSearchEngines: [WebSearchEngine] = WebSearchEngine.defaults,
         learningEnabled: Bool = true,
@@ -637,6 +653,7 @@ public struct PaletteConfig: Sendable, Equatable {
         self.theme = theme
         self.scopes = scopes
         self.clipboard = clipboard
+        self.snippets = snippets
         self.webSearchEnabled = webSearchEnabled
         self.webSearchEngines = webSearchEngines
         self.learningEnabled = learningEnabled
@@ -1379,6 +1396,15 @@ public enum ConfigLoader {
             config.clipboard = clipboard
         }
 
+        if let snippetsTable = table.table("snippets") {
+            var snippets = config.snippets
+            snippets.autoExpand = snippetsTable.bool("auto_expand") ?? snippets.autoExpand
+            if let delimiters = snippetsTable.str("delimiters"), !delimiters.isEmpty {
+                snippets.delimiters = delimiters
+            }
+            config.snippets = snippets
+        }
+
         if config.providerPrefix.count != 1 {
             diagnostics.append(Diagnostic(.warning, "provider_prefix should be one character; using '/'.", source: "config"))
             config.providerPrefix = "/"
@@ -1394,7 +1420,7 @@ public enum ConfigLoader {
         "meta", "window", "typography", "capture", "cheatsheets", "timer",
         "updates", "providers", "plugins", "capabilities", "indexing",
         "terminal_session", "web_search", "search", "ask", "theme", "theming",
-        "linkwarden", "scopes", "clipboard",
+        "linkwarden", "scopes", "clipboard", "snippets",
     ]
 
     private static let arrayKeys: [String] = ["tools_path", "binding", "shortcut"]
@@ -1668,6 +1694,12 @@ public enum ConfigLoader {
         auto_clear_seconds = 0
         ignored_apps = [\(ClipboardConfig.defaultIgnoredApps.map { "\"\($0)\"" }.joined(separator: ", "))]
 
+        # Auto-expansion: type a snippet's trigger (set in snippets.toml) followed
+        # by a delimiter in any app to replace it with the expanded text.
+        [snippets]
+        auto_expand = false
+        delimiters = " \\t\\n"
+
         # Written by Palette. Missing means the file predates schema versioning.
         [meta]
         config_version = 2
@@ -1885,6 +1917,10 @@ public enum ConfigWriter {
         out.append("restore_after_paste = \(config.clipboard.restoreAfterPaste)")
         out.append("auto_clear_seconds = \(config.clipboard.autoClearSeconds)")
         out.append("ignored_apps = [\(config.clipboard.ignoredApps.map(quote).joined(separator: ", "))]")
+        out.append("")
+        out.append("[snippets]")
+        out.append("auto_expand = \(config.snippets.autoExpand)")
+        out.append("delimiters = \(quote(config.snippets.delimiters))")
         out.append("")
         if !config.plugins.isEmpty {
             out.append("[plugins]")

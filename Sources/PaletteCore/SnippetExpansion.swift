@@ -1,5 +1,18 @@
 import Foundation
 
+/// Result of expanding a snippet template. `cursorUTF16Offset` is where the
+/// first `{{cursor}}` sat in `text`, so auto-expansion can put the caret back
+/// there after typing.
+public struct ExpandedSnippet: Equatable, Sendable {
+    public var text: String
+    public var cursorUTF16Offset: Int?
+
+    public init(text: String, cursorUTF16Offset: Int? = nil) {
+        self.text = text
+        self.cursorUTF16Offset = cursorUTF16Offset
+    }
+}
+
 public enum SnippetExpansion {
     /// `DateFormatter` is expensive to build and not thread-safe, so one
     /// serialized instance per format is reused across snippets.
@@ -33,6 +46,40 @@ public enum SnippetExpansion {
     }
 
     private static let formatters = Formatters()
+    private static let cursorToken = "{{cursor}}"
+
+    /// Expands the small, deterministic placeholder set used by snippets.
+    /// Unknown placeholders are left untouched so a typo is visible instead of
+    /// silently deleting text. `{{cursor}}` is removed from the text and its
+    /// position reported instead.
+    public static func expandWithCursor(
+        _ text: String,
+        now: Date = Date(),
+        clipboard: String = "",
+        home: String = NSHomeDirectory(),
+        user: String = NSUserName()
+    ) -> ExpandedSnippet {
+        let formatted = formatters.strings(for: now)
+        var result = text
+        let replacements = [
+            "{{date}}": formatted.date,
+            "{{time}}": formatted.time,
+            "{{datetime}}": formatted.datetime,
+            "{{clipboard}}": clipboard,
+            "{{uuid}}": UUID().uuidString,
+            "{{home}}": home,
+            "{{user}}": user,
+        ]
+        for (placeholder, value) in replacements {
+            result = result.replacingOccurrences(of: placeholder, with: value)
+        }
+        var cursorOffset: Int?
+        if let first = result.range(of: cursorToken) {
+            cursorOffset = first.lowerBound.utf16Offset(in: result)
+        }
+        result = result.replacingOccurrences(of: cursorToken, with: "")
+        return ExpandedSnippet(text: result, cursorUTF16Offset: cursorOffset)
+    }
 
     /// Expands the small, deterministic placeholder set used by snippets.
     /// Unknown placeholders are left untouched so a typo is visible instead of
@@ -44,21 +91,6 @@ public enum SnippetExpansion {
         home: String = NSHomeDirectory(),
         user: String = NSUserName()
     ) -> String {
-        let formatted = formatters.strings(for: now)
-        var result = text
-        let replacements = [
-            "{{date}}": formatted.date,
-            "{{time}}": formatted.time,
-            "{{datetime}}": formatted.datetime,
-            "{{clipboard}}": clipboard,
-            "{{uuid}}": UUID().uuidString,
-            "{{home}}": home,
-            "{{user}}": user,
-            "{{cursor}}": "",
-        ]
-        for (placeholder, value) in replacements {
-            result = result.replacingOccurrences(of: placeholder, with: value)
-        }
-        return result
+        expandWithCursor(text, now: now, clipboard: clipboard, home: home, user: user).text
     }
 }
