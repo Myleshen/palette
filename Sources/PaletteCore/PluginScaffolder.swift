@@ -5,6 +5,7 @@ import Foundation
 public enum PluginScaffoldTemplate: String, CaseIterable, Sendable {
     case python
     case swift
+    case command
 }
 
 public enum PluginScaffolderError: Error, Equatable, LocalizedError, Sendable {
@@ -82,7 +83,25 @@ public enum PluginScaffolder {
         do {
             switch template {
             case .python:
-                try writePythonTemplate(id: id, name: displayName, directory: staged)
+                try writePythonTemplate(
+                    id: id,
+                    name: displayName,
+                    directory: staged,
+                    capability: "snippets",
+                    templateName: "python",
+                    icon: "hand.wave",
+                    details: "The executable entry is `main.py` (Python 3, standard library only). It serves the `snippets` capability with the `hello` trigger and answers `search`, `invoke` and `reload` over the NDJSON JSON-RPC 2.0 protocol. Keep stdout for protocol frames only and log diagnostics to stderr."
+                )
+            case .command:
+                try writePythonTemplate(
+                    id: id,
+                    name: displayName,
+                    directory: staged,
+                    capability: "command",
+                    templateName: "command",
+                    icon: "terminal",
+                    details: "The executable entry is `main.py` (Python 3, standard library only). It declares the `command` capability: triggers live in `plugin.toml`, not in a kernel-owned generic trigger. Add one `[[triggers]]` entry per command word you want to serve (for example `uuid`, `hash`, `base64`) and branch on `hints.trigger` in `search`. It answers `search`, `invoke` and `reload` over the NDJSON JSON-RPC 2.0 protocol. Keep stdout for protocol frames only and log diagnostics to stderr."
+                )
             case .swift:
                 try writeSwiftTemplate(id: id, name: displayName, directory: staged)
             }
@@ -182,20 +201,28 @@ public enum PluginScaffolder {
 
     // MARK: - Templates
 
-    private static func writePythonTemplate(id: String, name: String, directory: URL) throws {
+    private static func writePythonTemplate(
+        id: String,
+        name: String,
+        directory: URL,
+        capability: String,
+        templateName: String,
+        icon: String,
+        details: String
+    ) throws {
         let manifest = """
         id = "\(escapeTOML(id))"
         name = "\(escapeTOML(name))"
         version = "0.1.0"
         protocol = 1
         entry = ["./main.py"]
-        capabilities = ["snippets"]
+        capabilities = ["\(escapeTOML(capability))"]
 
         [[triggers]]
         trigger = "hello"
-        capability = "snippets"
+        capability = "\(escapeTOML(capability))"
         label = "\(escapeTOML(name))"
-        icon = "hand.wave"
+        icon = "\(escapeTOML(icon))"
         """
         try writeFile(manifest + "\n", to: directory.appendingPathComponent("plugin.toml"), executable: false)
 
@@ -208,7 +235,7 @@ public enum PluginScaffolder {
 
         PLUGIN = {"id": \#(pythonString(id)), "name": \#(pythonString(name)), "version": "0.1.0"}
         TRIGGER = "hello"
-        CAPABILITY = "snippets"
+        CAPABILITY = \#(pythonString(capability))
 
 
         def send(message):
@@ -309,8 +336,9 @@ public enum PluginScaffolder {
         try writeReadme(
             id: id,
             name: name,
-            template: "python",
-            details: "The executable entry is `main.py` (Python 3, standard library only). It serves the `snippets` capability with the `hello` trigger and answers `search`, `invoke` and `reload` over the NDJSON JSON-RPC 2.0 protocol. Keep stdout for protocol frames only and log diagnostics to stderr.",
+            template: templateName,
+            capability: capability,
+            details: details,
             to: directory.appendingPathComponent("README.md")
         )
     }
@@ -450,16 +478,24 @@ public enum PluginScaffolder {
             id: id,
             name: name,
             template: "swift",
+            capability: "snippets",
             details: "The executable entry is `main`, a small shell wrapper that runs the Foundation-only `main.swift` with the Swift interpreter (`swift main.swift`). No Palette SDK, package build or external dependency is needed; run `swift main.swift` directly while developing, or replace the wrapper with a compiled binary later. Keep stdout for protocol frames only and log diagnostics to stderr.",
             to: directory.appendingPathComponent("README.md")
         )
     }
 
-    private static func writeReadme(id: String, name: String, template: String, details: String, to url: URL) throws {
+    private static func writeReadme(
+        id: String,
+        name: String,
+        template: String,
+        capability: String,
+        details: String,
+        to url: URL
+    ) throws {
         let text = """
         # \(name) (`\(id)`)
 
-        Palette plugin scaffolded from the \(template) template. It speaks newline-delimited JSON-RPC 2.0 over stdio (protocol 1) and serves the `snippets` capability with the `hello` trigger.
+        Palette plugin scaffolded from the \(template) template. It speaks newline-delimited JSON-RPC 2.0 over stdio (protocol 1) and serves the `\(capability)` capability with the `hello` trigger.
 
         \(details)
 

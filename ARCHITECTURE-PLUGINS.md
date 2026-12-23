@@ -16,9 +16,11 @@ supersedes the provider half of `ARCHITECTURE.md`; the rest of that file
    Jira provider ships from its own repository, is installed by dropping a
    directory in place, and needs nothing from this repo.
 2. **Generic capabilities.** Passwords, CodeHost, Clipboard, AppIndex, Files,
-   Snippets, Capture and Theme are interfaces, not providers. The user picks the
-   implementation; the trigger, the rail row and the keybindings stay the same
-   when they switch from Bitwarden to 1Password.
+   Snippets, Capture, Theme and Command (user-invocable plugin utilities) are
+   interfaces, not providers. The user picks the implementation; the trigger,
+   the rail row and the keybindings stay the same when they switch from
+   Bitwarden to 1Password. Command is the exception with no generic trigger:
+   each command plugin declares its own words in `plugin.toml`.
 3. **One process, two roles.** Any CLI or TUI can be a plugin (it answers
    queries) and a client (it asks Palette to search or to run an action),
    because both speak the same JSON-RPC dialect.
@@ -37,7 +39,7 @@ supersedes the provider half of `ARCHITECTURE.md`; the rest of that file
 │              action runner · config · permissions · sockets      │
 ├──────────────────────────────────────────────────────────────────┤
 │ capability   passwords · codehost · clipboard · appindex         │
-│ API          files · snippets · capture · theme                  │
+│ API          files · snippets · capture · theme · command        │
 ├──────────────────────────────────────────────────────────────────┤
 │ plugin host  discovery · supervision · JSON-RPC over stdio       │
 └──────────────────────────────────────────────────────────────────┘
@@ -363,6 +365,26 @@ alongside the generic trigger, and switching the selection changes only where
 the generic trigger routes. `/clip` and `/apps` always serve the kernel
 providers.
 
+### 4.7 Command
+
+`command` is the user-invocable utility capability: a plugin implements its own
+triggers (for example `/uuid`, `/hash`, `/epoch`, `/base64`, `/jwt`, `/url`) and
+handles `search` and `invoke` for each `[[triggers]]` entry whose
+`capability = "command"`. Unlike the eight capabilities above, `command` has no
+kernel-owned generic trigger, no `<capability>.<op>` operations, and no
+selection slot: triggers live entirely in the plugin manifest, and
+`[capabilities] command = "…"` is ignored with a config warning (Settings →
+Plugins does not list it as a picker). The host grants `command` in the
+handshake and passes `hints.capability = "command"` plus `hints.trigger` for the
+matched word; the plugin answers `search`/`invoke` like any other provider.
+Rows use the ordinary action set, so a command plugin can copy or paste results
+with declarative `copy_text`/`paste_text` actions and needs no permissions at
+all unless it calls host services. Multiple plugins claiming the same command
+trigger use the ordinary precedence (`[plugins.prefer]` by trigger, then higher
+`priority`, then the lexicographically smaller `id`) and produce a collision
+warning; the loser stays callable through its other triggers. Bundled
+implementation: `utils` (`uuid`, `hash`, `epoch`, `base64`, `jwt`, `url`).
+
 ## 5. Manifest
 
 `plugin.toml` is canonical and the only plugin manifest format — one config language across Palette.
@@ -407,8 +429,8 @@ default = "Personal"
 | `version` | semver; used by pinning and `requires.plugin` |
 | `protocol` | integer; `1` is the only accepted value |
 | `entry` | non-empty argv; first element resolved against the plugin directory; must be executable; no shell |
-| `capabilities` | subset of the kernel's capability names; at least one |
-| `triggers` | `^[a-z0-9][a-z0-9._-]*$`, lowercase, unique within the manifest, one or more per capability allowed (the capability's generic trigger stays owned by the kernel), and each must name a declared capability; optional `label`, `short_name`, `icon` for rail metadata |
+| `capabilities` | subset of the kernel's capability names (`passwords`, `codehost`, `clipboard`, `appindex`, `files`, `snippets`, `capture`, `theme`, `command`); at least one |
+| `triggers` | `^[a-z0-9][a-z0-9._-]*$`, lowercase, unique within the manifest, one or more per capability allowed (the capability's generic trigger stays owned by the kernel; `command` has none, so all its triggers come from the manifest), and each must name a declared capability; optional `label`, `short_name`, `icon` for rail metadata |
 | `permissions` | subset of §7; each `secret.<key>` matches `^secret\.[a-z0-9._-]+$` |
 | `requires` | `platform`, `tool[]` (resolved by ToolLocator), `plugin` (`id@range`) |
 | `settings` | flat JSON Schema: `string`, `integer`, `number`, `boolean`, `enum`; defaults delivered to the plugin through `initialize`/`reload` |
@@ -436,11 +458,14 @@ dropping the plugin silently.
 - **Bundled plugins.** `Resources/Plugins/` ships `bitwarden` (`passwords`:
   `bw`, `bwu`, `bwt`, `bwn`, `bwo`), `github` (`codehost`: `gh`, `ghp`,
   `ghi`, `gha`, `ghn`, `ghr`, `ghb`), `neo`/`neof` (`files`: `edit`/`editf`),
-  `snip` (`snippets`: `snip`), `theme` (`theme`: `theme`) and `shot`/`rec`
-  (`capture`: `shot`/`rec`). `shot` and `rec` share priority 47, so the id
+  `snip` (`snippets`: `snip`), `theme` (`theme`: `theme`), `shot`/`rec`
+  (`capture`: `shot`/`rec`) and `utils` (`command`: `uuid`, `hash`, `epoch`,
+  `base64`, `jwt`, `url`). `shot` and `rec` share priority 47, so the id
   tie-break selects `rec` for `/cap`; select `shot` via `[capabilities]` or
   `[plugins.prefer]`. `clipboard` and `appindex` stay kernel providers, as do
-  `/shots` and `/ocr`.
+  `/shots` and `/ocr`. Command triggers are collision-checked with the same
+  precedence as every other trigger; `command` is never selectable in
+  `[capabilities]`.
 - **Capability selection.** `[capabilities] <capability> = "<id>"` picks the
   implementation the generic trigger routes to. If that plugin is disabled,
   missing, invalid, pinned out or does not declare the capability, Palette
@@ -461,11 +486,20 @@ dropping the plugin silently.
 - **Version pinning.** `[plugins.pin] "sh.1password" = ">=1.2,<2"`; a manifest
   outside its range is refused with a visible diagnostic.
 - **Install from git.** `palette plugins install git+https://… [--ref
-  <branch|tag>] [--force]` shallow-clones, validates, atomically moves the tree
-  into `plugins/<id>/` and refuses an existing id unless `--force`; the app
-  discovers the plugin on its next refresh and asks for its permissions on
+  <branch|tag|commit>] [--force]` (with `--rev` as an alias) validates the ref,
+  shallow-clones branches/tags or clones and detaches a commit hash, rejects
+  symlinks that escape the plugin directory, validates, atomically moves the
+  tree into `plugins/<id>/` and refuses an existing id unless `--force`. A
+  failure leaves an existing install untouched. The resolved commit is reported
+  and recorded in `$XDG_STATE_HOME/palette/plugin-installs.json` (0600). The
+  app discovers the plugin on its next refresh and asks for its permissions on
   first use. `palette plugins validate [path]` runs the same validation locally
-  without the app (defaulting to the user plugins directory).
+  without the app (defaulting to the user plugins directory). For development,
+  `palette plugins link <path> [--force]` validates a local plugin directory
+  and atomically symlinks it to `plugins/<id>/` so edits are live.
+  `palette plugins doctor` checks the config, plugin directory and state files
+  offline (invalid manifests, dangling or stale entries, trigger collisions,
+  plugin database/key permissions, socket type, install metadata).
 
 ## 7. Permissions and secrets
 
@@ -547,8 +581,12 @@ CLI (packaged at `Palette.app/Contents/Helpers/palette`, built from the
 palette search "github pr" [--json] [--limit 20] [--trigger ghp]
 palette action "gh:pr:1842" [--action open]
 palette watch "github pr"    # search updates as JSON lines until final or Ctrl-C
+palette plugins new <id> [--name NAME] [--template python|swift|command] [--dir PARENT_DIR] [--force]
+palette plugins test <path> [--query TEXT] [--trigger TRIGGER] [--action ID] [--allow PERM]... [--timeout SECONDS]
 palette plugins list|validate|enable|disable [id|path]
-palette plugins install git+https://… [--ref <branch|tag>] [--force]
+palette plugins install git+https://… [--ref <branch|tag|commit>] [--force]
+palette plugins link <path> [--force]
+palette plugins doctor
 palette skills list|path
 palette skills install <name>... [--dir <dir>] [--force]
 palette mcp                  # MCP server on stdio
@@ -627,9 +665,11 @@ What shipped relative to the original RFC, and current known limits:
   `plugin.json`/`manifest.yaml`). Triggers allow one or more per capability
   with optional `label`/`short_name`/`icon`; `priority` and `group_order` are
   top-level fields; `[env]` maps env names to granted `secret.<key>` values.
-- **Capabilities.** `passwords`, `codehost`, `files`, `snippets`, `capture`
-  and `theme` are implemented by bundled Swift plugins; `clipboard` and
-  `appindex` remain kernel providers behind the same API. Capture plugins only
+- **Capabilities.** `passwords`, `codehost`, `files`, `snippets`, `capture`,
+  `theme` and (since 3.2.0) `command` are implemented by bundled Swift plugins;
+  `clipboard` and `appindex` remain kernel providers behind the same API.
+  Command plugins declare their own triggers in `plugin.toml`; `command` has
+  no generic trigger and is not selectable in `[capabilities]`. Capture plugins only
   render rows and call `capture.begin`/`stop`/`list`/`open`; capture UI, TCC,
   display chooser, annotator, recording bars/boundary and OCR stay in the
   kernel, and `/shots` and `/ocr` remain kernel providers.
@@ -651,5 +691,12 @@ What shipped relative to the original RFC, and current known limits:
   plugins, but Settings → Plugins does not yet render arbitrary plugin settings
   or edit secret values; secrets are written by plugins through the `secret`
   service and sealed in `plugins.db` with a `0600` key file beside it.
+- **Authoring and install (3.2.0).** `palette plugins new --template command`
+  scaffolds a Python command plugin; `plugins test --trigger <word>` selects a
+  manifest trigger; `plugins install` accepts branch/tag/commit refs and
+  `--rev`, records the resolved commit, and rejects escaping symlinks;
+  `plugins link` symlinks a local development plugin; `plugins doctor` reports
+  config, manifest, staging, socket and permission problems. The bundled
+  `utils` plugin ships `uuid`, `hash`, `epoch`, `base64`, `jwt` and `url`.
 - **Not yet.** Plugin signing/content hashes, a marketplace UI, remote
   transport, a WASM sandbox and a secret editor UI remain future work.

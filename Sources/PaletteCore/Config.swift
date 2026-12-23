@@ -1124,12 +1124,20 @@ public enum ConfigLoader {
                 }
                 let id = raw.trimmingCharacters(in: .whitespaces).lowercased()
                 guard !name.isEmpty, !id.isEmpty else { continue }
-                guard PluginCapabilities.supported.contains(name) else {
-                    diagnostics.append(Diagnostic(
-                        .warning,
-                        "Unknown capability '\(name)' in [capabilities]; ignored.",
-                        source: "config"
-                    ))
+                guard PluginCapabilities.selectable.contains(name) else {
+                    if PluginCapabilities.supported.contains(name) {
+                        diagnostics.append(Diagnostic(
+                            .warning,
+                            "Capability '\(name)' has no generic trigger and cannot be selected in [capabilities]; ignored.",
+                            source: "config"
+                        ))
+                    } else {
+                        diagnostics.append(Diagnostic(
+                            .warning,
+                            "Unknown capability '\(name)' in [capabilities]; ignored.",
+                            source: "config"
+                        ))
+                    }
                     continue
                 }
                 parsed[name] = id

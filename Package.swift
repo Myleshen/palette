@@ -16,6 +16,7 @@ let package = Package(
         .executable(name: "GitHubPlugin", targets: ["GitHubPlugin"]),
         .executable(name: "FilesPlugin", targets: ["FilesPlugin"]),
         .executable(name: "CapturePlugin", targets: ["CapturePlugin"]),
+        .executable(name: "UtilsPlugin", targets: ["UtilsPlugin"]),
     ],
     dependencies: [
         .package(url: "https://github.com/LebJe/TOMLKit.git", from: "0.5.0"),
@@ -101,6 +102,14 @@ let package = Package(
             dependencies: ["PaletteCore", "PalettePluginSDK", "CapturePluginCore"]
         ),
         .target(
+            name: "UtilsPluginCore",
+            dependencies: ["PaletteCore", "PalettePluginSDK"]
+        ),
+        .executableTarget(
+            name: "UtilsPlugin",
+            dependencies: ["PaletteCore", "PalettePluginSDK", "UtilsPluginCore"]
+        ),
+        .target(
             name: "PaletteProviders",
             dependencies: [
                 "PaletteCore", "PalettePlatform", "PalettePathEngine",
@@ -145,7 +154,7 @@ let package = Package(
                 "PaletteApp", "PaletteCore", "PalettePlatform", "PaletteProviders", "PaletteRuntime",
                 "PalettePluginSDK", "BitwardenPluginCore",
                 "SnippetsPluginCore", "ThemePluginCore", "GitHubPluginCore",
-                "FilesPluginCore", "CapturePluginCore", "PalettePathEngine",
+                "FilesPluginCore", "CapturePluginCore", "UtilsPluginCore", "PalettePathEngine",
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
             ]
         ),

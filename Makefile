@@ -58,6 +58,8 @@ define assemble_bundle
 	chmod +x "$(1)/Contents/Resources/Plugins/shot/capture-plugin"
 	cp "$(3)/CapturePlugin" "$(1)/Contents/Resources/Plugins/rec/capture-plugin"
 	chmod +x "$(1)/Contents/Resources/Plugins/rec/capture-plugin"
+	cp "$(3)/UtilsPlugin" "$(1)/Contents/Resources/Plugins/utils/utils-plugin"
+	chmod +x "$(1)/Contents/Resources/Plugins/utils/utils-plugin"
 endef
 
 app: build

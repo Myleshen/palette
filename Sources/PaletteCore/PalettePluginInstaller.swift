@@ -11,6 +11,8 @@ public enum PalettePluginInstallerError: Error, LocalizedError, Equatable, Senda
     case entryNotExecutable(String)
     case alreadyInstalled(id: String, path: String)
     case ioFailed(String)
+    case unsafeSymlink(String)
+    case sourceMissing(String)
 
     public var errorDescription: String? {
         switch self {
@@ -32,6 +34,10 @@ public enum PalettePluginInstallerError: Error, LocalizedError, Equatable, Senda
             return "Plugin '\(id)' is already installed at \(path) (use --force to replace)"
         case .ioFailed(let message):
             return message
+        case .unsafeSymlink(let message):
+            return "Unsafe symlink in plugin repository: \(message)"
+        case .sourceMissing(let path):
+            return "Plugin directory not found: \(path)"
         }
     }
 }
@@ -42,17 +48,80 @@ public struct PalettePluginInstallResult: Equatable, Sendable {
     public var version: String
     public var directory: URL
     public var replaced: Bool
+    /// Resolved commit installed from git, when the source was a repository.
+    public var commit: String?
 
-    public init(id: String, name: String, version: String, directory: URL, replaced: Bool) {
+    public init(
+        id: String,
+        name: String,
+        version: String,
+        directory: URL,
+        replaced: Bool,
+        commit: String? = nil
+    ) {
         self.id = id
         self.name = name
         self.version = version
         self.directory = directory
         self.replaced = replaced
+        self.commit = commit
+    }
+}
+
+public struct PalettePluginLinkResult: Equatable, Sendable {
+    public var id: String
+    public var linkURL: URL
+    public var sourceURL: URL
+
+    public init(id: String, linkURL: URL, sourceURL: URL) {
+        self.id = id
+        self.linkURL = linkURL
+        self.sourceURL = sourceURL
+    }
+}
+
+/// Last install record kept in `$XDG_STATE_HOME/palette/plugin-installs.json` (0600).
+public struct PluginInstallRecord: Codable, Equatable, Sendable {
+    public var id: String
+    public var version: String
+    public var commit: String?
+    public var ref: String?
+    public var source: String?
+    public var installedAt: String
+
+    public init(
+        id: String,
+        version: String,
+        commit: String? = nil,
+        ref: String? = nil,
+        source: String? = nil,
+        installedAt: String
+    ) {
+        self.id = id
+        self.version = version
+        self.commit = commit
+        self.ref = ref
+        self.source = source
+        self.installedAt = installedAt
     }
 }
 
 public enum PalettePluginInstaller {
+    public static let installRecordsFileName = "plugin-installs.json"
+
+    public static func installRecordsFile(paths: PalettePaths) -> URL {
+        paths.stateDir.appendingPathComponent(installRecordsFileName)
+    }
+
+    /// Reads the recorded install metadata. Returns an empty map when the file
+    /// does not exist; throws when it exists but cannot be decoded.
+    public static func installRecords(paths: PalettePaths) throws -> [String: PluginInstallRecord] {
+        let url = installRecordsFile(paths: paths)
+        guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
+        let data = try Data(contentsOf: url)
+        return try JSONDecoder().decode([String: PluginInstallRecord].self, from: data)
+    }
+
     /// Accepts `git+<url>` and returns the URL passed to `git clone`.
     /// Only ordinary transports are allowed: `https://`, `ssh://`, `file://`,
     /// scp-style `git@host:path`, and an absolute local path. Git's
@@ -101,10 +170,27 @@ public enum PalettePluginInstaller {
         )
     }
 
+    /// Branch, tag or full/abbreviated commit hash. Rejects option-like values
+    /// and git revision syntax that could be misread as a path or ref range.
     public static func validateRef(_ ref: String) throws -> String {
         let trimmed = ref.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.hasPrefix("-") else {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-+")
+        guard !trimmed.isEmpty,
+              trimmed.count <= 256,
+              !trimmed.hasPrefix("-"),
+              !trimmed.hasPrefix("/"),
+              !trimmed.hasSuffix("/"),
+              !trimmed.hasSuffix("."),
+              !trimmed.contains(".."),
+              !trimmed.contains("//"),
+              !trimmed.contains("@{"),
+              trimmed.unicodeScalars.allSatisfy({ allowed.contains($0) }) else {
             throw PalettePluginInstallerError.invalidSpec("invalid --ref value")
+        }
+        for component in trimmed.split(separator: "/") {
+            if component.hasPrefix(".") || component.hasSuffix(".lock") {
+                throw PalettePluginInstallerError.invalidSpec("invalid --ref value")
+            }
         }
         return trimmed
     }
@@ -142,9 +228,12 @@ public enum PalettePluginInstaller {
         }
         defer { try? fm.removeItem(at: tempRoot) }
 
-        // With --ref, resolve the branch/tag first so a typo fails fast with a
-        // clear message instead of a clone that dies while upload-pack waits.
-        if let validatedRef {
+        let checkout = tempRoot.appendingPathComponent("checkout", isDirectory: true)
+        let commitOnly = validatedRef.map(isCommitHash) ?? false
+
+        if let validatedRef, !commitOnly {
+            // With --ref, resolve the branch/tag first so a typo fails fast with a
+            // clear message instead of a clone that dies while upload-pack waits.
             let check = try await runGit(
                 ["git", "ls-remote", "--exit-code", "--heads", "--tags", "--", url, validatedRef],
                 timeout: 30
@@ -161,10 +250,14 @@ public enum PalettePluginInstaller {
             }
         }
 
-        let checkout = tempRoot.appendingPathComponent("checkout", isDirectory: true)
-        var arguments = ["git", "clone", "--depth", "1"]
-        if let validatedRef {
-            arguments.append(contentsOf: ["--branch", validatedRef])
+        var arguments = ["git", "clone"]
+        if commitOnly {
+            arguments.append("--no-checkout")
+        } else {
+            arguments.append(contentsOf: ["--depth", "1"])
+            if let validatedRef {
+                arguments.append(contentsOf: ["--branch", validatedRef])
+            }
         }
         arguments.append(contentsOf: ["--", url, checkout.path])
 
@@ -176,6 +269,21 @@ public enum PalettePluginInstaller {
             let detail = lastLine(result.stderrString) ?? lastLine(result.stdoutString) ?? "exit status \(result.status)"
             throw PalettePluginInstallerError.cloneFailed(detail)
         }
+        if commitOnly, let validatedRef {
+            let checkoutResult = try await runGit(
+                ["git", "-C", checkout.path, "checkout", "--detach", validatedRef],
+                timeout: 60
+            )
+            if checkoutResult.timedOut {
+                throw PalettePluginInstallerError.cloneFailed("timed out checking out commit \(validatedRef)")
+            }
+            guard checkoutResult.status == 0 else {
+                throw PalettePluginInstallerError.cloneFailed("commit '\(validatedRef)' not found")
+            }
+        }
+        let commit = await resolveHeadCommit(in: checkout)
+
+        try validateNoEscapingSymlinks(in: checkout)
 
         let manifestURL = checkout.appendingPathComponent(PluginManifestLoader.manifestFileName)
         var isDirectory: ObjCBool = false
@@ -234,7 +342,7 @@ public enum PalettePluginInstaller {
         }
 
         let target = pluginsDir.appendingPathComponent(manifest.id, isDirectory: true)
-        let existed = fm.fileExists(atPath: target.path)
+        let existed = entryExists(at: target.path)
         if existed && !force {
             throw PalettePluginInstallerError.alreadyInstalled(id: manifest.id, path: target.path)
         }
@@ -242,6 +350,7 @@ public enum PalettePluginInstaller {
         // Keep the installed directory clean and avoid leaking remote URLs or
         // tokens that may live in .git/config.
         try? fm.removeItem(at: validationDirectory.appendingPathComponent(".git"))
+        try validateNoEscapingSymlinks(in: validationDirectory)
 
         let staging = pluginsDir.appendingPathComponent(".palette-install-\(manifest.id)-\(UUID().uuidString)", isDirectory: true)
         do {
@@ -281,19 +390,181 @@ public enum PalettePluginInstaller {
             throw error
         } catch {
             try? fm.removeItem(at: staging)
-            if let backup, !fm.fileExists(atPath: target.path) {
+            if let backup, !entryExists(at: target.path) {
                 try? fm.moveItem(at: backup, to: target)
             }
             throw PalettePluginInstallerError.ioFailed("could not replace plugin: \(error.localizedDescription)")
         }
+
+        let record = PluginInstallRecord(
+            id: manifest.id,
+            version: manifest.version,
+            commit: commit,
+            ref: validatedRef,
+            source: url,
+            installedAt: ISO8601DateFormatter().string(from: Date())
+        )
+        try recordInstall(record, paths: resolvedPaths)
 
         return PalettePluginInstallResult(
             id: manifest.id,
             name: manifest.name,
             version: manifest.version,
             directory: target,
-            replaced: existed
+            replaced: existed,
+            commit: commit
         )
+    }
+
+    /// Symlinks a local plugin directory into `plugins/<id>` for development.
+    /// Validates the manifest first and atomically replaces an existing entry
+    /// only with `force`.
+    public static func link(
+        pluginDirectory: URL,
+        force: Bool = false,
+        pluginsDirectory: URL? = nil,
+        paths: PalettePaths? = nil
+    ) throws -> PalettePluginLinkResult {
+        let fm = FileManager.default
+        let source = pluginDirectory.standardizedFileURL
+        var isDirectory: ObjCBool = false
+        guard fm.fileExists(atPath: source.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw PalettePluginInstallerError.sourceMissing(source.path)
+        }
+        let loadResult = PluginManifestLoader.load(fromDirectory: source)
+        guard loadResult.isValid, let manifest = loadResult.manifest else {
+            let diagnostics = loadResult.diagnostics.filter { $0.level == .error }.map(\.rendered)
+            let detail = diagnostics.isEmpty ? "validation failed" : diagnostics.joined(separator: "; ")
+            throw PalettePluginInstallerError.manifestInvalid(detail)
+        }
+        guard manifest.id == source.lastPathComponent else {
+            throw PalettePluginInstallerError.manifestInvalid("plugin id \"\(manifest.id)\" must match its directory name")
+        }
+        let resolvedPaths = paths ?? PalettePaths.resolve()
+        let pluginsDir = pluginsDirectory ?? resolvedPaths.pluginsDir
+        do {
+            try fm.createDirectory(at: pluginsDir, withIntermediateDirectories: true)
+        } catch {
+            throw PalettePluginInstallerError.ioFailed("could not create plugins directory \(pluginsDir.path): \(error.localizedDescription)")
+        }
+        let target = pluginsDir.appendingPathComponent(manifest.id, isDirectory: true)
+        let sourcePath = source.standardizedFileURL.path
+        let targetPath = target.standardizedFileURL.path
+        guard sourcePath != targetPath else {
+            throw PalettePluginInstallerError.ioFailed("Plugin directory \(source.path) is already the installed plugins directory entry")
+        }
+        let existed = entryExists(at: target.path)
+        if existed && !force {
+            throw PalettePluginInstallerError.alreadyInstalled(id: manifest.id, path: target.path)
+        }
+
+        let sourceResolved = source.resolvingSymlinksInPath().standardizedFileURL
+        let staging = pluginsDir.appendingPathComponent(".palette-link-\(manifest.id)-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try fm.createSymbolicLink(atPath: staging.path, withDestinationPath: sourceResolved.path)
+        } catch {
+            throw PalettePluginInstallerError.ioFailed("could not create plugin link: \(error.localizedDescription)")
+        }
+        var backup: URL?
+        do {
+            if existed {
+                let backupURL = pluginsDir.appendingPathComponent(".palette-backup-\(manifest.id)-\(UUID().uuidString)", isDirectory: true)
+                try fm.moveItem(at: target, to: backupURL)
+                backup = backupURL
+            }
+            do {
+                try fm.moveItem(at: staging, to: target)
+            } catch {
+                if let backup {
+                    try? fm.moveItem(at: backup, to: target)
+                }
+                try? fm.removeItem(at: staging)
+                throw PalettePluginInstallerError.ioFailed("could not move plugin link into place: \(error.localizedDescription)")
+            }
+            if let backup {
+                try? fm.removeItem(at: backup)
+            }
+        } catch let error as PalettePluginInstallerError {
+            throw error
+        } catch {
+            try? fm.removeItem(at: staging)
+            if let backup, !entryExists(at: target.path) {
+                try? fm.moveItem(at: backup, to: target)
+            }
+            throw PalettePluginInstallerError.ioFailed("could not replace plugin link: \(error.localizedDescription)")
+        }
+        return PalettePluginLinkResult(id: manifest.id, linkURL: target, sourceURL: sourceResolved)
+    }
+
+    private static func recordInstall(_ record: PluginInstallRecord, paths: PalettePaths) throws {
+        let fm = FileManager.default
+        let file = installRecordsFile(paths: paths)
+        do {
+            try fm.createDirectory(at: paths.stateDir, withIntermediateDirectories: true)
+            var records = (try? installRecords(paths: paths)) ?? [:]
+            records[record.id] = record
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(records)
+            try data.write(to: file, options: .atomic)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        } catch {
+            throw PalettePluginInstallerError.ioFailed(
+                "plugin installed, but could not record install metadata at \(file.path): \(error.localizedDescription)"
+            )
+        }
+    }
+
+    private static func isCommitHash(_ ref: String) -> Bool {
+        guard (7...40).contains(ref.count) else { return false }
+        return ref.unicodeScalars.allSatisfy { scalar in
+            let value = scalar.value
+            return (value >= 48 && value <= 57) || (value >= 65 && value <= 70) || (value >= 97 && value <= 102)
+        }
+    }
+
+    private static func resolveHeadCommit(in checkout: URL) async -> String? {
+        guard let result = try? await runGit(["git", "-C", checkout.path, "rev-parse", "HEAD"], timeout: 15),
+              result.status == 0 else { return nil }
+        let head = result.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isCommitHash(head), head.count == 40 else { return nil }
+        return head.lowercased()
+    }
+
+    /// Rejects symlinks in the checked-out tree whose target resolves outside
+    /// the plugin directory, so a repository cannot smuggle in links to
+    /// `~/.ssh` or other host files during install.
+    private static func validateNoEscapingSymlinks(in root: URL) throws {
+        let fm = FileManager.default
+        let rootResolved = root.standardizedFileURL.resolvingSymlinksInPath().path
+        let rootPath = rootResolved.hasSuffix("/") ? String(rootResolved.dropLast()) : rootResolved
+        guard let enumerator = fm.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isSymbolicLinkKey],
+            options: []
+        ) else { return }
+        for case let url as URL in enumerator {
+            if url.lastPathComponent == ".git" {
+                enumerator.skipDescendants()
+                continue
+            }
+            let isLink = (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) ?? false
+            guard isLink else { continue }
+            let targetResolved = url.resolvingSymlinksInPath().standardizedFileURL.path
+            let targetPath = targetResolved.hasSuffix("/") ? String(targetResolved.dropLast()) : targetResolved
+            guard targetPath.hasPrefix(rootPath + "/") else {
+                let raw = url.path.hasPrefix(rootPath + "/") ? String(url.path.dropFirst(rootPath.count + 1)) : url.path
+                let destination = (try? fm.destinationOfSymbolicLink(atPath: url.path)) ?? targetResolved
+                throw PalettePluginInstallerError.unsafeSymlink("\(raw) -> \(destination) escapes the plugin directory")
+            }
+        }
+    }
+
+    /// `FileManager.fileExists` follows symlinks and misses dangling links;
+    /// lstat catches anything occupying the path name.
+    private static func entryExists(at path: String) -> Bool {
+        var info = stat()
+        return lstat(path, &info) == 0
     }
 
     private static func runGit(_ arguments: [String], timeout: TimeInterval) async throws -> ProcessResult {
