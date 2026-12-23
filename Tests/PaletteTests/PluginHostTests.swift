@@ -283,21 +283,6 @@ for line in sys.stdin:
     query = params.get("query", "")
     reqid = params.get("id")
 
-    if mode == "crashonce":
-        marker = os.path.join(os.getcwd(), "crashed.marker")
-        if not os.path.exists(marker):
-            try:
-                with open(marker, "w") as handle:
-                    handle.write("1\n")
-            except Exception:
-                pass
-            sys.stderr.write("crashing once\n")
-            sys.stderr.flush()
-            os._exit(3)
-        send({"jsonrpc": "2.0", "id": mid, "result": {"items": [{
-            "id": "item-1", "title": "Echo: " + query, "subtitle": "pid " + str(os.getpid())
-        }], "partial": False}})
-        continue
     if mode == "stream":
         if query == "error":
             send({"jsonrpc": "2.0", "id": mid, "result": {"items": [], "partial": True}})
@@ -358,6 +343,33 @@ for line in sys.stdin:
             send({"jsonrpc": "2.0", "id": mid, "result": {"items": [{
                 "id": "right", "title": "Right"
             }], "partial": False}})
+        elif query == "slow":
+            started = os.path.join(os.getcwd(), "started.flag")
+            with open(started + ".tmp", "w") as handle:
+                handle.write("1")
+            os.replace(started + ".tmp", started)
+            while True:
+                waiting = read_msg()
+                if waiting is None:
+                    sys.exit(0)
+                if waiting.get("method") == "cancel":
+                    cancelled = os.path.join(os.getcwd(), "cancelled.flag")
+                    with open(cancelled + ".tmp", "w") as handle:
+                        handle.write(json.dumps(waiting, separators=(",", ":")))
+                    os.replace(cancelled + ".tmp", cancelled)
+                    break
+                if waiting.get("id") is not None and waiting.get("method") is not None:
+                    send({"jsonrpc": "2.0", "id": waiting["id"], "result": {"ok": True}})
+            send({"jsonrpc": "2.0", "method": "search", "params": {
+                "id": reqid, "items": [{"id": "late", "title": "Late"}], "partial": False
+            }})
+            send({"jsonrpc": "2.0", "id": mid, "result": {
+                "items": [{"id": "late-final", "title": "Late Final"}], "partial": False
+            }})
+        elif query in ("fresh2", "again"):
+            send({"jsonrpc": "2.0", "id": mid, "result": {"items": [{
+                "id": "fresh", "title": "Fresh " + query
+            }], "partial": False}})
         else:
             send({"jsonrpc": "2.0", "id": mid, "result": {"items": [{
                 "id": "item-1", "title": "Echo: " + query, "subtitle": "pid " + str(os.getpid())
@@ -371,17 +383,22 @@ for line in sys.stdin:
         sys.stderr.write("crashing on query\n")
         sys.stderr.flush()
         os._exit(3)
-    elif mode == "crashonce":
+    elif mode in ("crashonce", "crashonce4"):
         marker = os.path.join(os.getcwd(), "crashed.once")
         if not os.path.exists(marker):
             with open(marker, "w") as handle:
                 handle.write("1")
             sys.stderr.write("crashing once\n")
             sys.stderr.flush()
-            os._exit(4)
-        send({"jsonrpc": "2.0", "id": mid, "result": {"items": [{
-            "id": "recovered", "title": "Recovered " + query, "subtitle": "pid " + str(os.getpid())
-        }], "partial": False}})
+            os._exit(3 if mode == "crashonce" else 4)
+        if mode == "crashonce":
+            send({"jsonrpc": "2.0", "id": mid, "result": {"items": [{
+                "id": "item-1", "title": "Echo: " + query, "subtitle": "pid " + str(os.getpid())
+            }], "partial": False}})
+        else:
+            send({"jsonrpc": "2.0", "id": mid, "result": {"items": [{
+                "id": "recovered", "title": "Recovered " + query, "subtitle": "pid " + str(os.getpid())
+            }], "partial": False}})
     elif mode == "stale":
         # Unknown ids, then the real final, then duplicate/late frames for the
         # finished search. The host must drop all of them without crashing.
@@ -400,31 +417,6 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": mid, "result": {
             "items": [{"id": "dup", "title": "Dup"}], "partial": False
         }})
-    elif mode == "race":
-        if query == "slow":
-            with open(os.path.join(os.getcwd(), "started.flag"), "w") as handle:
-                handle.write("1")
-            while True:
-                waiting = read_msg()
-                if waiting is None:
-                    sys.exit(0)
-                if waiting.get("method") == "cancel":
-                    with open(os.path.join(os.getcwd(), "cancelled.flag"), "w") as handle:
-                        handle.write(json.dumps(waiting, separators=(",", ":")))
-                    break
-                if waiting.get("id") is not None and waiting.get("method") is not None:
-                    send({"jsonrpc": "2.0", "id": waiting["id"], "result": {"ok": True}})
-            # Late frames for the cancelled search must be dropped by the host.
-            send({"jsonrpc": "2.0", "method": "search", "params": {
-                "id": reqid, "items": [{"id": "late", "title": "Late"}], "partial": False
-            }})
-            send({"jsonrpc": "2.0", "id": mid, "result": {
-                "items": [{"id": "late-final", "title": "Late Final"}], "partial": False
-            }})
-        else:
-            send({"jsonrpc": "2.0", "id": mid, "result": {"items": [{
-                "id": "fresh", "title": "Fresh " + query
-            }], "partial": False}})
     elif mode == "command":
         init_params = (host_init or {}).get("params") or {}
         caps = ",".join(init_params.get("capabilities") or [])
@@ -1609,9 +1601,9 @@ final class PluginHostTests: XCTestCase {
         let cancelMessage = try String(contentsOf: cancelledFlag, encoding: .utf8)
         XCTAssertTrue(cancelMessage.contains("\"cancel\""), cancelMessage)
 
-        let fresh = try await plugin.search(SearchRequest(text: "fresh", limit: 5, isBound: true))
+        let fresh = try await plugin.search(SearchRequest(text: "fresh2", limit: 5, isBound: true))
         XCTAssertEqual(fresh.map(\.id), ["fresh"])
-        XCTAssertEqual(fresh.first?.title, "Fresh fresh")
+        XCTAssertEqual(fresh.first?.title, "Fresh fresh2")
 
         // Let the plugin's late frames for the cancelled search drain, then
         // confirm they never landed in a subsequent result.
@@ -1626,7 +1618,7 @@ final class PluginHostTests: XCTestCase {
         let root = makeRoot()
         let paths = try makePaths(root)
         let store = try makeStore(root)
-        try writePlugin(directory: paths.pluginsDir.appendingPathComponent("crashonce"), id: "crashonce", mode: "crashonce")
+        try writePlugin(directory: paths.pluginsDir.appendingPathComponent("crashonce"), id: "crashonce", mode: "crashonce4")
         let host = makeHost(
             paths: paths,
             store: store,
