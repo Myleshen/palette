@@ -73,7 +73,7 @@ final class FilesPluginIntegrationTests: XCTestCase {
 
     override func tearDown() {
         for key in [
-            "PATH", "PALETTE_FD_PATH", "PALETTE_FZF_PATH", "PALETTE_CACHE_DIR",
+            "PATH", "PALETTE_CACHE_DIR",
             "PALETTE_STATE_DIR", "PALETTE_CONFIG_DIR", "PALETTE_PLUGIN_ID",
         ] {
             if let value = originalEnvironment[key] {
@@ -160,104 +160,18 @@ final class FilesPluginIntegrationTests: XCTestCase {
         try text.write(to: url, atomically: true, encoding: .utf8)
     }
 
-    private func writeFakeTools(in root: URL) throws -> URL {
+    /// An empty bin directory proves the plugin needs no `fd` or `fzf` on PATH.
+    private func writeEmptyBin(in root: URL) throws -> URL {
         let bin = root.appendingPathComponent("bin", isDirectory: true)
         try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
-        let fd = bin.appendingPathComponent("fd")
-        let fdScript = #"""
-        #!/usr/bin/env python3
-        import fnmatch, os, stat, sys
-        args = sys.argv[1:]
-        max_depth = 12
-        kind = None
-        excludes = []
-        hidden = False
-        roots = []
-        i = 0
-        while i < len(args):
-            a = args[i]
-            if a == "--max-depth" and i + 1 < len(args):
-                max_depth = int(args[i + 1]); i += 2
-            elif a == "--type" and i + 1 < len(args):
-                kind = args[i + 1]; i += 2
-            elif a == "--exclude" and i + 1 < len(args):
-                excludes.append(args[i + 1]); i += 2
-            elif a == "--hidden":
-                hidden = True; i += 1
-            elif a in ("--absolute-path", "--print0", "--no-ignore"):
-                i += 1
-            else:
-                roots.append(a); i += 1
-        if not roots:
-            roots = ["."]
-        out = []
-        def excluded(name):
-            return any(fnmatch.fnmatch(name, pat) for pat in excludes)
-        def walk(root, current, depth):
-            if depth > max_depth:
-                return
-            try:
-                entries = sorted(os.listdir(current))
-            except OSError:
-                return
-            for name in entries:
-                if not hidden and name.startswith("."):
-                    continue
-                if excluded(name):
-                    continue
-                full = os.path.join(current, name)
-                try:
-                    os.lstat(full)
-                except OSError:
-                    continue
-                isdir = os.path.isdir(full)
-                if kind in (None, "any"):
-                    out.append(full)
-                elif kind == "d" and isdir:
-                    out.append(full)
-                elif kind == "f" and not isdir:
-                    out.append(full)
-                if isdir and depth < max_depth:
-                    walk(root, full, depth + 1)
-        for root in roots:
-            absolute = os.path.abspath(root)
-            if not os.path.isdir(absolute):
-                continue
-            walk(absolute, absolute, 1)
-        sys.stdout.buffer.write(b"".join(p.encode("utf-8") + b"\0" for p in out))
-        sys.exit(0)
-        """#
-        try fdScript.write(to: fd, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fd.path)
-        let fzf = bin.appendingPathComponent("fzf")
-        let fzfScript = #"""
-        #!/usr/bin/env python3
-        import sys
-        args = sys.argv[1:]
-        query = ""
-        i = 0
-        while i < len(args):
-            if args[i] == "--filter" and i + 1 < len(args):
-                query = args[i + 1]; i += 2
-            else:
-                i += 1
-        data = sys.stdin.buffer.read().split(b"\0")
-        matches = [x for x in data if x and query.lower() in x.decode("utf-8", "replace").lower()]
-        sys.stdout.buffer.write(b"".join(m + b"\0" for m in matches))
-        sys.exit(0 if matches else 1)
-        """#
-        try fzfScript.write(to: fzf, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fzf.path)
         return bin
     }
 
     private func configureEnvironment(root: URL, bin: URL) {
-        let path = bin.path + ":" + (originalEnvironment["PATH"] ?? "/usr/bin:/bin")
+        let path = bin.path + ":/usr/bin:/bin"
         setenv("PATH", path, 1)
         setenv("PALETTE_CACHE_DIR", root.appendingPathComponent("plugin-cache").path, 1)
         setenv("PALETTE_STATE_DIR", root.appendingPathComponent("plugin-state").path, 1)
-        unsetenv("PALETTE_FD_PATH")
-        unsetenv("PALETTE_FZF_PATH")
     }
 
     private func makeSettings(
@@ -389,12 +303,12 @@ final class FilesPluginIntegrationTests: XCTestCase {
         let root = try makeRoot()
         let rawHome = root.appendingPathComponent("home", isDirectory: true)
         try FileManager.default.createDirectory(at: rawHome, withIntermediateDirectories: true)
-        let home = URL(fileURLWithPath: FDEnumerator.canonicalPath(rawHome.path), isDirectory: true)
+        let home = URL(fileURLWithPath: PathCanonical.canonicalPath(rawHome.path), isDirectory: true)
         let paths = try makePaths(root)
         let store = try makeStore(root)
         let binary = try pluginBinary()
         let bundled = try installPlugins(root, binary: binary, ids: ids)
-        let bin = try writeFakeTools(in: root)
+        let bin = try writeEmptyBin(in: root)
         configureEnvironment(root: root, bin: bin)
         var settings = makeSettings(
             paths: paths,
@@ -606,26 +520,21 @@ final class FilesPluginIntegrationTests: XCTestCase {
         await ready.host.shutdownAll()
     }
 
-    // MARK: - Missing tools, home consent, denied permission
+    // MARK: - No external tools, home consent, denied permission
 
-    func testMissingToolInstallRowInvokesHostTerminal() async throws {
+    func testSearchWorksWithoutFdOrFzfOnPath() async throws {
         let ready = try await makeReadyFixture(ids: ["neo"])
-        setenv("PALETTE_FD_PATH", "/nonexistent/palette-fd", 1)
+        let fixtures = ["alpha.swift", "beta-notes.md", "gamma.txt"]
+        for name in fixtures {
+            try writeFixtureText("x", to: ready.home.appendingPathComponent(name))
+        }
+        XCTAssertFalse(FileManager.default.isExecutableFile(atPath: ready.bin.appendingPathComponent("fd").path))
+        XCTAssertFalse(FileManager.default.isExecutableFile(atPath: ready.bin.appendingPathComponent("fzf").path))
         let hostRegistry = registry(host: ready.host)
-        let result = await hostRegistry.search(raw: "/edit foo")
-        let row = try XCTUnwrap(result.items.first)
-        XCTAssertEqual(row.id, "install-tools")
-        XCTAssertEqual(row.title, "Install fd")
-        XCTAssertEqual(row.subtitle, "Missing fd — run brew install fd fzf")
-        XCTAssertEqual(row.icon, .symbol("exclamationmark.triangle"))
-        XCTAssertEqual(row.actions.map(\.id), ["install"])
-        XCTAssertEqual(row.actions.first?.kind, .custom)
-        XCTAssertEqual(row.actions.first?.value, .text("install"))
-
-        let provider = try provider(ready.host, id: "neo")
-        try await provider.activate(row, action: row.actions[0])
-        let terminals = ready.bridge.terminals
-        XCTAssertEqual(terminals.last?.command, ["brew", "install", "fd", "fzf"])
+        let result = await searchSettled(hostRegistry, raw: "/edit alpha")
+        XCTAssertFalse(result.items.contains { $0.id == "install-tools" })
+        XCTAssertFalse(result.items.contains { $0.title == "Install fd" })
+        XCTAssertEqual(result.items.first { $0.id == ready.home.appendingPathComponent("alpha.swift").path }?.title, "alpha.swift")
         await ready.host.shutdownAll()
     }
 
@@ -686,9 +595,13 @@ final class FilesPluginIntegrationTests: XCTestCase {
         let coldStart = Date()
         let cold = await hostRegistry.search(raw: "/edit")
         let coldElapsed = Date().timeIntervalSince(coldStart)
-        XCTAssertTrue(cold.items.contains { $0.id.hasSuffix(":indexing") })
-        XCTAssertLessThan(coldElapsed, 2.0, "cold query returns the indexing row without waiting for the walk")
-        await fulfillment(of: [updated], timeout: 15)
+        XCTAssertLessThan(coldElapsed, 2.0, "cold query returns without waiting for the walk")
+        if cold.items.contains(where: { $0.id.hasSuffix(":indexing") }) {
+            await fulfillment(of: [updated], timeout: 15)
+        } else {
+            // Prewarm may already have finished the background walk.
+            XCTAssertEqual(cold.items.count, 1000)
+        }
 
         let clock = ContinuousClock()
         let warmStart = clock.now
@@ -703,6 +616,7 @@ final class FilesPluginIntegrationTests: XCTestCase {
         let cacheDir = ready.paths.cacheDir.appendingPathComponent("Paths")
         let cached = try FileManager.default.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: nil)
         XCTAssertEqual(cached.count, 1)
+        XCTAssertEqual(cached.first?.pathExtension, "sqlite")
         await ready.host.shutdownAll()
 
         // A fresh host (next launch) serves the disk snapshot without returning

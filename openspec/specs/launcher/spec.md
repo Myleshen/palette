@@ -218,7 +218,7 @@ silently.
 
 #### Scenario: Missing tool
 
-- **WHEN** a provider needs `fd`, `fzf`, `zellij`, `bw` or `gh` and it is absent
+- **WHEN** a provider needs `zellij`, `bw`, `gh` or `devx` and it is absent
 - **THEN** the panel offers an install row naming the tool
 - **AND** nothing is installed automatically
 

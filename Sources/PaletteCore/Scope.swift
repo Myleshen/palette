@@ -172,7 +172,8 @@ public struct Scope: Equatable, Sendable {
         roots.map { PathExpansion.expand($0) }
     }
 
-    /// Paths handed to `fd --exclude`, limited to simple basename patterns.
+    /// Paths handed to the native walker's fast basename exclude set, limited
+    /// to simple basename patterns.
     public var fdExcludeBasenames: [String] {
         exclude.compactMap { pattern in
             var value = pattern

@@ -8,8 +8,6 @@ cask "palette" do
   homepage "https://github.com/Myleshen/palette"
 
   depends_on macos: :sonoma
-  depends_on formula: "fd"
-  depends_on formula: "fzf"
 
   conflicts_with cask: "palette@beta"
 

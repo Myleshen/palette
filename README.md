@@ -109,16 +109,16 @@ Where each headline feature landed. Every fix, and everything before 1.8, is in
 
 | Tool | Why | Install |
 |---|---|---|
-| `fd` | filesystem enumeration for `/edit` and `/editf` | `brew install fd` |
-| `fzf` | ranking for path results | `brew install fzf` |
 | `zellij` | `/zj` sessions | `brew install zellij` |
 | `kitty` | terminal used by `/zj` | `brew install --cask kitty` |
 | `bw` | Bitwarden provider plugin | `brew install bitwarden-cli` |
 | `gh` | `/gh`, `/ghr`, `/ghp`, `/ghi`, `/gha`, `/ghn` | `brew install gh` |
 | `devx` | `/ghb`, `/proj` | `brew install Myleshen/tap/devx` |
 
-Only `fd` and `fzf` are needed for the core file workflows. Missing tools are
-surfaced as an install row inside the launcher; nothing is installed silently.
+`/edit` and `/editf` need no external tools: Palette indexes and ranks paths
+natively. Other tools are only required by their own providers. Missing tools
+are surfaced as an install row inside the launcher; nothing is installed
+silently.
 
 ## Build and install
 
@@ -438,8 +438,10 @@ fox**, `tst` finds a Bitwarden login named **Test**, and `drgn` finds **Dragon**
 This applies to apps, clipboard text and file names, web apps, providers,
 themes, and Bitwarden vault fields. Clipboard search scans the whole configured
 history instead of only doing a SQL prefix match, so non-contiguous searches
-work there too. `/edit` still delegates path ranking to the real `fzf` binary
-with `--scheme=path`.
+work there too. `/edit` and `/editf` rank in-process with the same fuzzy
+matcher: every query term must match the file name or path, file-name matches
+outrank directory-only matches, shallower paths break ties, and files you open
+get a small log-frequency + recency boost (persisted under the cache dir).
 
 Ranking also learns: when a short plain query reliably leads you to one row,
 that row is boosted as a tie-breaker on later queries (never over a clearly
@@ -1378,7 +1380,7 @@ overrides the bundled one.
 |---|---|---|---|
 | `bitwarden` | `passwords` | `bw`, `bwu`, `bwt`, `bwn`, `bwo` | `bitwarden-plugin`; needs `bw` |
 | `github` | `codehost` | `gh`, `ghp`, `ghi`, `gha`, `ghn`, `ghr`, `ghb` | `github-plugin`; needs `gh` (and `devx` for `ghb`) |
-| `neo` | `files` | `edit` | `files-plugin`; fd + fzf paths engine, kind `any` |
+| `neo` | `files` | `edit` | `files-plugin`; native paths engine (no fd/fzf), kind `any` |
 | `neof` | `files` | `editf` | `files-plugin`; directories only, kind `directories` |
 | `snip` | `snippets` | `snip` | `snippets-plugin`; `snippets.toml` |
 | `theme` | `theme` | `theme` | `theme-plugin`; reads themes, applies through kernel |
@@ -1631,7 +1633,8 @@ Layout:
 
 ```
 Sources/PaletteCore        models, config, theme, query, ranking, storage contracts
-Sources/PalettePlatform    macOS services: hotkey, panel, clipboard, fd/fzf, launch
+Sources/PalettePathEngine  native walker, SQLite snapshot cache, FSEvents watcher, path ranker
+Sources/PalettePlatform    macOS services: hotkey, panel, clipboard, launch
 Sources/PaletteProviders   native providers (clipboard, apps, linkwarden, cron, …)
 Sources/PaletteRuntime     manifests, plugin host and legacy command shim
 Sources/PalettePluginSDK   NDJSON JSON-RPC plugin server/client helpers
@@ -1651,15 +1654,17 @@ Tests/                     unit, conformance, socket/CLI/MCP and integration tes
 **Nothing happens on the hotkey.** Another app may own it. Change `hotkey` in
 `config.toml`, or quit the conflicting app.
 
-**`fd`/`fzf` not found.** GUI apps do not inherit your shell `PATH`. Palette
-probes `/opt/homebrew/bin`, `/usr/local/bin`, and `~/.local/bin`; if your tools
-live elsewhere, set `tools_path` in `config.toml`.
+**File results are stale.** The file index refreshes in the background when
+FSEvents reports a change (debounced to one walk per quiet second) and at most
+every `refresh_interval` seconds (default 300). The last snapshot is kept in
+SQLite under the cache directory for 24 h. Use `⌘R` to force a reload.
 
 **Paste does nothing.** Grant Accessibility in System Settings → Privacy &
 Security → Accessibility, then relaunch.
 
-**File results are stale.** Palette re-walks on demand and caches briefly. Use
-`⌘R` to force a refresh.
+**A provider's tool is not found.** GUI apps do not inherit your shell `PATH`.
+Palette probes `/opt/homebrew/bin`, `/usr/local/bin`, and `~/.local/bin`; if
+your tools live elsewhere, set `tools_path` in `config.toml`.
 
 **A provider misbehaves.** Check `~/.local/state/palette/logs/palette.log` and
 the provider's stderr in the same log. Settings → Plugins lists plugin status

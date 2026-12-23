@@ -3,14 +3,6 @@ import PaletteCore
 import PalettePluginSDK
 import FilesPluginCore
 
-private struct SDKFilesHost: FilesHost {
-    let context: PluginContext
-
-    func openTerminal(command: [String]) async throws -> Bool {
-        try await context.openTerminal(command: command)
-    }
-}
-
 private final class ChangedNotifier: @unchecked Sendable {
     private let lock = NSLock()
     private var server: PluginServer?
@@ -37,24 +29,12 @@ private final class FilesCoreBox: @unchecked Sendable {
     private let defaultHome: String
     private let defaultCacheDirectory: URL
     private let notifier: ChangedNotifier
-    private let toolPath: @Sendable (String) -> String?
 
-    init(pluginID: String, notifier: ChangedNotifier, environment: [String: String]) {
+    init(pluginID: String, notifier: ChangedNotifier) {
         self.pluginID = pluginID
         self.defaultHome = NSHomeDirectory()
         self.defaultCacheDirectory = PalettePaths.resolve().cacheDir
         self.notifier = notifier
-        let fdOverride = environment["PALETTE_FD_PATH"]
-        let fzfOverride = environment["PALETTE_FZF_PATH"]
-        self.toolPath = { name in
-            if name == "fd", let fdOverride {
-                return ToolLocator.shared.path(for: fdOverride)
-            }
-            if name == "fzf", let fzfOverride {
-                return ToolLocator.shared.path(for: fzfOverride)
-            }
-            return ToolLocator.shared.path(for: name)
-        }
     }
 
     func configure(_ info: PluginHostInfo) {
@@ -78,7 +58,6 @@ private final class FilesCoreBox: @unchecked Sendable {
             configuration: resolved.configuration,
             scope: resolved.scope,
             cacheDirectory: resolved.cacheDirectory,
-            toolPath: toolPath,
             onIndexUpdated: { [notifier] in notifier.send() }
         )
         lock.withLock {
@@ -88,6 +67,13 @@ private final class FilesCoreBox: @unchecked Sendable {
                 core = created
             }
         }
+    }
+
+    /// Start the background walk as soon as settings arrive; stale-while-
+    /// revalidate keeps the first query instant.
+    func prewarm() async {
+        guard let core = try? require() else { return }
+        await core.prewarm()
     }
 
     func require() throws -> FilesPluginCore {
@@ -127,7 +113,7 @@ struct FilesPluginMain {
         }
 
         let notifier = ChangedNotifier()
-        let box = FilesCoreBox(pluginID: pluginID, notifier: notifier, environment: environment)
+        let box = FilesCoreBox(pluginID: pluginID, notifier: notifier)
         let declaration = PluginDeclaration(
             id: pluginID,
             name: name,
@@ -140,6 +126,7 @@ struct FilesPluginMain {
         let handlers = PluginHandlers(
             onSettings: { info in
                 box.configure(info)
+                Task { await box.prewarm() }
             },
             onSearch: { request, context in
                 try requireFilesRead(context)
@@ -156,6 +143,7 @@ struct FilesPluginMain {
                 let chunkSize = 64
                 var index = 0
                 while index < rows.count {
+                    if Task.isCancelled { return .acknowledged }
                     let end = min(index + chunkSize, rows.count)
                     context.sendSearch(rows: Array(rows[index..<end]), partial: true)
                     index = end
@@ -164,12 +152,12 @@ struct FilesPluginMain {
                 return .acknowledged
             },
             onInvoke: { request, context in
+                _ = context
                 let core = try box.require()
-                let host = SDKFilesHost(context: context)
                 return try await core.invoke(
                     actionID: request.action.id,
                     actionValue: request.action.value,
-                    host: host
+                    itemID: request.item.id
                 )
             },
             capabilityHandlers: [

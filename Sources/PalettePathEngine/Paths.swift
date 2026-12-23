@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import PaletteCore
 
@@ -35,7 +36,7 @@ public extension PathEnumerating {
 }
 
 /// One bounded walk's outcome. `partial` means the timeout stopped it early and
-/// `entries` is whatever fd had printed by then.
+/// `entries` holds whatever was collected by then.
 public struct PathWalk: Sendable {
     public let entries: [PathEntry]
     public let partial: Bool
@@ -56,11 +57,20 @@ public struct PathEntry: Sendable, Hashable {
     }
 }
 
+public enum PathCanonical {
+    public static func canonicalPath(_ path: String) -> String {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        if realpath(path, &buffer) != nil {
+            return String(cString: buffer)
+        }
+        return (path as NSString).standardizingPath
+    }
+}
+
 /// Drops entries no launcher should offer: punctuation-only names such as `[`
 /// or `]`, control characters, broken symlinks, and the wrong file kind.
 public enum PathFilter {
-    /// Name checks only, no filesystem access. A typed `fd` walk already knows
-    /// the entry exists, so it uses this and skips a stat per entry.
+    /// Name checks only, no filesystem access.
     public static func hasUsableName(_ path: String) -> Bool {
         let name = (path as NSString).lastPathComponent
         guard !name.isEmpty, name != ".", name != ".." else { return false }
@@ -92,380 +102,344 @@ public enum PathFilter {
     }
 }
 
-public final class FDEnumerator: PathEnumerating {
-    /// A home walk on a big machine is millions of entries; past this the
-    /// launcher cannot rank usefully anyway, so the walk stops.
+/// Native directory walker. No external binary is spawned: directories are
+/// read with `opendir`/`readdir`, types come from `d_type` (with an `lstat`
+/// fallback), and each directory's entries are visited breadth-first so a
+/// truncated walk still contains the shallow entries.
+public final class NativeEnumerator: PathEnumerating {
+    /// Past this the launcher cannot rank usefully anyway, so the walk stops.
     public static let defaultMaxEntries = 150_000
+    public static let defaultTimeout: TimeInterval = 120
 
-    /// A home walk on a big machine takes minutes, so the cap is the bound, not
-    /// a short timeout that would fail every build before it finishes.
-    private static let walkTimeout: TimeInterval = 120
+    public let timeout: TimeInterval
+    /// Injected in tests to exercise the deadline without sleeping.
+    private let now: @Sendable () -> Date
 
-    public init() {}
+    public init(timeout: TimeInterval = NativeEnumerator.defaultTimeout, now: @escaping @Sendable () -> Date = { Date() }) {
+        self.timeout = timeout
+        self.now = now
+    }
 
     public func enumerateEntries(scope: Scope, kind: PathKind) async throws -> [PathEntry] {
         try await enumerateEntries(scope: scope, kind: kind, maxEntries: Self.defaultMaxEntries)
     }
 
     public func enumerateEntries(scope: Scope, kind: PathKind, maxEntries: Int) async throws -> [PathEntry] {
-        try await walk(scope: scope, kind: kind, maxEntries: max(1, maxEntries)).entries
-    }
-
-    public func walk(scope: Scope, kind: PathKind, maxEntries: Int) async throws -> PathWalk {
-        #if DEBUG
-        // The walk blocks in read(2) for seconds: never on the main thread.
-        dispatchPrecondition(condition: .notOnQueue(.main))
-        #endif
-
-
-        guard let fd = ToolLocator.shared.path(for: "fd") else {
-            throw ProviderError.toolMissing("fd")
-        }
-
-        let matcher = scope.matcher
-        let sink = WalkSink(cap: max(1, maxEntries))
-        var partial = false
-
-        for root in scope.expandedRoots {
-            try Task.checkCancellation()
-            guard !sink.capped else { break }
-            var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: root, isDirectory: &isDirectory), isDirectory.boolValue else {
-                continue
-            }
-            let canonicalRoot = Self.canonicalPath(root)
-            let arguments = Self.arguments(fd: fd, scope: scope, kind: kind)
-            let splitter = NULSplitter()
-
-            let result = try await ProcessRunner.stream(arguments, cwd: root, timeout: Self.walkTimeout) { chunk in
-                // One pool per 64 KB read: a home walk makes millions of
-                // temporary NSStrings and would otherwise only release them at
-                // the end.
-                autoreleasepool {
-                    splitter.feed(chunk) { record in
-                        sink.append(record, matcher: matcher, kind: kind, root: canonicalRoot)
-                    }
-                }
-            }
-            if sink.capped {
-                Log.shared.warn(
-                    "fd walk stopped at the \(sink.cap)-entry cap for \(scope.roots.joined(separator: ", "))",
-                    source: "paths"
-                )
-                break
-            }
-            if result.timedOut {
-                // A stalled mount or an unreadable subtree must not throw away
-                // the entries already collected: keep them and report partial.
-                splitter.flush { record in
-                    sink.append(record, matcher: matcher, kind: kind, root: canonicalRoot)
-                }
-                partial = true
-                Log.shared.warn(
-                    "fd walk timed out at root=\(canonicalRoot) maxDepth=\(scope.maxDepth) deepest=\(sink.deepest) entries=\(sink.results.count)/\(sink.cap) after \(Int(Self.walkTimeout))s; returning what it collected",
-                    source: "paths"
-                )
-                break
-            }
-            // fd exits 1 when nothing matched, which is not an error.
-            guard result.status == 0 || result.status == 1 else {
-                throw ProviderError.failed("fd failed: \(result.stderrString)")
-            }
-            splitter.flush { record in
-                sink.append(record, matcher: matcher, kind: kind, root: canonicalRoot)
-            }
-        }
-
-        return PathWalk(entries: sink.results, partial: partial)
-    }
-
-    private static func arguments(fd: String, scope: Scope, kind: PathKind) -> [String] {
-        var arguments = [fd, "--absolute-path"]
-        if !scope.respectGitignore {
-            arguments.append("--no-ignore")
-        }
-        arguments.append(contentsOf: ["--print0", "--max-depth", String(max(1, scope.maxDepth))])
-        if scope.includeHidden {
-            arguments.append("--hidden")
-        }
-        // fd classifies the entries, so a typed kind needs no stat pass.
-        switch kind {
-        case .directories: arguments.append(contentsOf: ["--type", "d"])
-        case .files: arguments.append(contentsOf: ["--type", "f"])
-        case .any: break
-        }
-        for excluded in scope.fdExcludeBasenames {
-            arguments.append(contentsOf: ["--exclude", excluded])
-        }
-        arguments.append(".")
-        return arguments
+        try await walk(scope: scope, kind: kind, maxEntries: maxEntries).entries
     }
 
     public func enumerate(scope: Scope, kind: PathKind) async throws -> [String] {
         try await enumerateEntries(scope: scope, kind: kind).map(\.path)
     }
 
-    public static func canonicalPath(_ path: String) -> String {
-        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
-        if realpath(path, &buffer) != nil {
-            return String(cString: buffer)
-        }
-        return (path as NSString).standardizingPath
-    }
+    public func walk(scope: Scope, kind: PathKind, maxEntries: Int) async throws -> PathWalk {
+        #if DEBUG
+        // The walk blocks in readdir/lstat: never on the main thread.
+        dispatchPrecondition(condition: .notOnQueue(.main))
+        #endif
 
-    public static func splitNUL(_ data: Data) -> [String] {
-        guard !data.isEmpty else { return [] }
-        var output: [String] = []
-        var start = data.startIndex
-        for index in data.indices where data[index] == 0 {
-            if index > start {
-                output.append(String(decoding: data[start..<index], as: UTF8.self))
-            }
-            start = data.index(after: index)
-        }
-        if start < data.endIndex {
-            output.append(String(decoding: data[start..<data.endIndex], as: UTF8.self))
-        }
-        return output
-    }
-}
+        let cap = max(1, maxEntries)
+        let deadline = now().addingTimeInterval(max(0, timeout))
+        let matcher = scope.matcher
+        let canReinclude = !scope.include.isEmpty || scope.exclude.contains { $0.hasPrefix("!") }
+        let simpleExcludes = canReinclude ? Set<String>() : Set(scope.fdExcludeBasenames)
+        let maxDepth = max(1, scope.maxDepth)
 
-/// Collects entries from the reader thread. Only that thread touches it while
-/// the walk runs; the walk's continuation provides the happens-before edge
-/// before the caller reads `results`.
-private final class WalkSink: @unchecked Sendable {
-    let cap: Int
-    private(set) var capped = false
-    private(set) var results: [PathEntry] = []
-    /// Slash count of the deepest accepted path, for the timeout log.
-    private(set) var deepest = 0
-    private var seen = Set<String>()
-
-    init(cap: Int) {
-        self.cap = cap
+        var results: [PathEntry] = []
         results.reserveCapacity(min(cap, 20_000))
-    }
+        var seen = Set<String>()
+        var partial = false
 
-    /// Returns false when the cap is reached, which stops the child.
-    func append(_ path: String, matcher: ScopeMatcher, kind: PathKind, root: String) -> Bool {
-        guard results.count < cap else {
-            capped = true
-            return false
-        }
-        guard !path.isEmpty else { return true }
-        // A "/" root must not turn its prefix into "//".
-        guard path.hasPrefix(root == "/" ? "/" : root + "/") else { return true }
-        guard matcher.allows(path: path, isDirectory: kind != .files, root: root) else { return true }
-        guard PathFilter.hasUsableName(path) else { return true }
+        func timedOut() -> Bool { now() >= deadline }
 
-        let isDirectory: Bool
-        switch kind {
-        case .directories: isDirectory = true
-        case .files: isDirectory = false
-        case .any:
-            // `kind = any` needs the flag, and fd's type filter would drop
-            // symlinks, so this is the one walk that pays a stat per entry.
-            guard let flag = PathFilter.inspect(path, expected: .any) else { return true }
-            isDirectory = flag
-        }
-        guard seen.insert(path).inserted else { return true }
-        let depth = path.reduce(into: 0) { if $1 == "/" { $0 += 1 } }
-        if depth > deepest { deepest = depth }
-        results.append(PathEntry(path: path, isDirectory: isDirectory))
-        return true
-    }
-}
+        var stopped = false
+        outer: for root in scope.expandedRoots {
+            try Task.checkCancellation()
+            guard !stopped, results.count < cap else { break }
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: root, isDirectory: &isDirectory),
+                  isDirectory.boolValue else { continue }
+            let canonicalRoot = PathCanonical.canonicalPath(root)
 
-/// Splits a NUL-separated stream into records across pipe reads. Only the
-/// reader thread touches it.
-private final class NULSplitter: @unchecked Sendable {
-    private var pending = Data()
+            // Breadth-first: (directory, depth of that directory, inherited gitignore rules)
+            var queue: [(path: String, depth: Int, rules: [GitIgnoreRule])] = [
+                (canonicalRoot, 0, []),
+            ]
+            var head = 0
+            while head < queue.count {
+                if Task.isCancelled { throw CancellationError() }
+                if timedOut() {
+                    partial = true
+                    Log.shared.warn(
+                        "native walk timed out at root=\(canonicalRoot) maxDepth=\(maxDepth) deepest=\(results.count)/\(cap) after \(Int(timeout))s; returning what it collected",
+                        source: "paths"
+                    )
+                    stopped = true
+                    break outer
+                }
+                let current = queue[head]
+                head += 1
 
-    /// Calls `handle` for every complete record; false stops the walk.
-    func feed(_ chunk: UnsafeRawBufferPointer, _ handle: (String) -> Bool) -> Bool {
-        pending.append(contentsOf: chunk)
-        var start = pending.startIndex
-        while start < pending.endIndex, let zero = pending[start...].firstIndex(of: 0) {
-            if zero > start {
-                let record = String(decoding: pending[start..<zero], as: UTF8.self)
-                if !handle(record) { return false }
+                let rules: [GitIgnoreRule]
+                if scope.respectGitignore {
+                    rules = current.rules + GitIgnore.loadRules(directory: current.path)
+                } else {
+                    rules = []
+                }
+                guard let listing = Self.readDirectory(current.path) else { continue }
+
+                for item in listing {
+                    let name = item.name
+                    if name == "." || name == ".." { continue }
+                    if !scope.includeHidden, name.hasPrefix(".") { continue }
+                    if simpleExcludes.contains(name) { continue }
+                    if scope.respectGitignore, name == ".git" { continue }
+
+                    let childPath = current.path == "/" ? "/" + name : current.path + "/" + name
+                    let childDepth = current.depth + 1
+
+                    var type: EntryType
+                    switch item.type {
+                    case UInt8(DT_DIR): type = .directory
+                    case UInt8(DT_REG): type = .file
+                    case UInt8(DT_LNK):
+                        // Type-filtered walks match fd and drop symlinks. `any`
+                        // shows a link to a regular file or folder once, but
+                        // never descends through a linked folder.
+                        guard kind == .any else { continue }
+                        var info = stat()
+                        guard stat(childPath, &info) == 0 else { continue }
+                        if (info.st_mode & S_IFMT) == S_IFDIR {
+                            type = .symlinkDirectory
+                        } else if (info.st_mode & S_IFMT) == S_IFREG {
+                            type = .symlinkFile
+                        } else {
+                            continue
+                        }
+                    case UInt8(DT_UNKNOWN):
+                        var info = stat()
+                        guard lstat(childPath, &info) == 0 else { continue }
+                        switch info.st_mode & S_IFMT {
+                        case S_IFDIR: type = .directory
+                        case S_IFREG: type = .file
+                        case S_IFLNK:
+                            guard kind == .any else { continue }
+                            var target = stat()
+                            guard stat(childPath, &target) == 0 else { continue }
+                            if (target.st_mode & S_IFMT) == S_IFDIR {
+                                type = .symlinkDirectory
+                            } else if (target.st_mode & S_IFMT) == S_IFREG {
+                                type = .symlinkFile
+                            } else {
+                                continue
+                            }
+                        default: continue
+                        }
+                    default:
+                        continue
+                    }
+
+                    let isRealDirectory = type == .directory
+                    let isDirectoryForScope = isRealDirectory || type == .symlinkDirectory
+
+                    if scope.respectGitignore {
+                        if GitIgnore.isIgnored(
+                            path: childPath,
+                            root: canonicalRoot,
+                            isDirectory: isDirectoryForScope,
+                            rules: rules
+                        ) == true {
+                            continue
+                        }
+                    }
+
+                    let allowed = matcher.allows(
+                        path: childPath,
+                        isDirectory: isDirectoryForScope,
+                        root: canonicalRoot
+                    )
+
+                    // A disallowed real directory is only worth entering when
+                    // an include/negation rule could re-include something in it.
+                    if isRealDirectory, childDepth < maxDepth, allowed || canReinclude {
+                        queue.append((childPath, childDepth, rules))
+                    }
+
+                    guard allowed else { continue }
+                    let matchesKind: Bool
+                    switch kind {
+                    case .directories: matchesKind = isRealDirectory
+                    case .files: matchesKind = type == .file
+                    case .any: matchesKind = true
+                    }
+                    guard matchesKind else { continue }
+                    guard PathFilter.hasUsableName(childPath) else { continue }
+                    guard seen.insert(childPath).inserted else { continue }
+
+                    if results.count >= cap {
+                        Log.shared.warn(
+                            "native walk stopped at the \(cap)-entry cap for \(scope.roots.joined(separator: ", "))",
+                            source: "paths"
+                        )
+                        stopped = true
+                        break outer
+                    }
+                    let isDirectoryFlag = isRealDirectory || type == .symlinkDirectory
+                    results.append(PathEntry(path: childPath, isDirectory: isDirectoryFlag))
+                }
             }
-            start = pending.index(after: zero)
         }
-        if start > pending.startIndex {
-            pending.removeSubrange(pending.startIndex..<start)
-        }
-        return true
+
+        return PathWalk(entries: results, partial: partial)
     }
 
-    func flush(_ handle: (String) -> Bool) {
-        guard !pending.isEmpty else { return }
-        _ = handle(String(decoding: pending, as: UTF8.self))
-        pending.removeAll()
-    }
-}
-
-public protocol FuzzyPathRanking: Sendable {
-    func rank(paths: [String], query: String, limit: Int) async throws -> [String]
-}
-
-public enum PathOrdering {
-    public static func depth(_ path: String) -> Int {
-        path.split(separator: "/").count
+    private enum EntryType {
+        case directory, file, symlinkDirectory, symlinkFile
     }
 
-    /// Deliberately not `localizedStandardCompare`: it is ICU-backed and takes
-    /// seconds over a 150k-entry snapshot, and a launcher list has no need to
-    /// respect collation. Depth is computed once per path rather than on every
-    /// comparison. Byte order is stable and cheap.
-    public static func shallowest(_ paths: [String], limit: Int) -> [String] {
-        paths.map { (depth: depth($0), path: $0) }
-            .sorted { lhs, rhs in
-                if lhs.depth != rhs.depth { return lhs.depth < rhs.depth }
-                return lhs.path < rhs.path
+    private struct RawEntry {
+        let name: String
+        let type: UInt8
+    }
+
+    /// Reads and sorts one directory. Nil on permission errors and missing dirs.
+    private static func readDirectory(_ path: String) -> [RawEntry]? {
+        guard let dir = opendir(path) else { return nil }
+        defer { closedir(dir) }
+        var entries: [RawEntry] = []
+        while let pointer = readdir(dir) {
+            var entry = pointer.pointee
+            let name = withUnsafePointer(to: &entry.d_name) { pointer in
+                pointer.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) {
+                    String(cString: $0)
+                }
             }
-            .prefix(limit)
-            .map(\.path)
+            entries.append(RawEntry(name: name, type: entry.d_type))
+        }
+        entries.sort { $0.name < $1.name }
+        return entries
     }
 }
 
-/// In-process filter for small snapshots: spawning `fzf` per keystroke costs
-/// more than scanning a few thousand paths, and it keeps search working when
-/// fzf is missing.
-public struct RankingPathRanker: FuzzyPathRanking {
-    public init() {}
+/// One parsed `.gitignore` line, scoped to the directory that owns the file.
+public struct GitIgnoreRule: Equatable, Sendable {
+    public let base: String
+    public let directoryOnly: Bool
+    public let negated: Bool
+    private let regex: NSRegularExpression?
 
-    public func rank(paths: [String], query: String, limit: Int) async throws -> [String] {
-        guard !paths.isEmpty, limit > 0 else { return [] }
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            return PathOrdering.shallowest(paths, limit: limit)
+    public init?(line rawLine: String, base: String) {
+        var line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !line.isEmpty, !line.hasPrefix("#") else { return nil }
+        var negated = false
+        if line.hasPrefix("!") {
+            negated = true
+            line.removeFirst()
+        }
+        if line.hasPrefix("\\#") || line.hasPrefix("\\!") {
+            line.removeFirst()
+        }
+        if line.hasSuffix("/") {
+            line.removeLast()
+        }
+        guard !line.isEmpty else { return nil }
+        let directoryOnly = rawLine.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("/")
+
+        var pattern = line
+        var leadingGlobstar = false
+        if pattern.hasPrefix("**/") {
+            pattern.removeFirst(3)
+            leadingGlobstar = true
+        }
+        let anchored = leadingGlobstar || pattern.hasPrefix("/") || pattern.contains("/")
+        if pattern.hasPrefix("/") { pattern.removeFirst() }
+        if pattern.hasSuffix("/**") {
+            pattern.removeLast(3)
         }
 
-        let foldedTerms = trimmed.split(whereSeparator: \.isWhitespace).map { Ranking.normalize(String($0)) }
-        var scored: [(path: String, score: Double, depth: Int)] = []
-        for path in paths {
-            if let score = Ranking.score(foldedTerms: foldedTerms, foldedCandidate: Ranking.normalize(path)) {
-                scored.append((path, score, PathOrdering.depth(path)))
+        var body = ""
+        var index = pattern.startIndex
+        while index < pattern.endIndex {
+            let character = pattern[index]
+            if character == "*" {
+                let next = pattern.index(after: index)
+                if next < pattern.endIndex, pattern[next] == "*" {
+                    body += ".*"
+                    index = pattern.index(after: next)
+                    continue
+                }
+                body += "[^/]*"
+                index = next
+                continue
             }
+            if character == "?" {
+                body += "[^/]"
+                index = pattern.index(after: index)
+                continue
+            }
+            if "\\^$.|+()[]{}".contains(character) {
+                body += "\\" + String(character)
+            } else {
+                body.append(character)
+            }
+            index = pattern.index(after: index)
         }
-        scored.sort { lhs, rhs in
-            if abs(lhs.score - rhs.score) > 0.0001 { return lhs.score > rhs.score }
-            if lhs.depth != rhs.depth { return lhs.depth < rhs.depth }
-            return lhs.path < rhs.path
+
+        let expression: String
+        if leadingGlobstar {
+            expression = "^(?:.*/)?" + body + "(?:/.*)?$"
+        } else if anchored {
+            expression = "^" + body + "(?:/.*)?$"
+        } else {
+            expression = "(?:^|/)" + body + "$"
         }
-        return scored.prefix(limit).map(\.path)
+        self.base = base
+        self.directoryOnly = directoryOnly
+        self.negated = negated
+        self.regex = try? NSRegularExpression(pattern: expression, options: [])
+    }
+
+    /// True when this rule matches the path relative to its base directory.
+    public func matches(relativePath: String, isDirectory: Bool) -> Bool {
+        if directoryOnly && !isDirectory { return false }
+        guard let regex else { return false }
+        let range = NSRange(relativePath.startIndex..<relativePath.endIndex, in: relativePath)
+        return regex.firstMatch(in: relativePath, options: [], range: range) != nil
     }
 }
 
-public final class FzfRanker: FuzzyPathRanking {
-    public init() {}
-
-    public func rank(paths: [String], query: String, limit: Int) async throws -> [String] {
-        guard !paths.isEmpty, limit > 0 else { return [] }
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            return PathOrdering.shallowest(paths, limit: limit)
+public enum GitIgnore {
+    /// Reads `.gitignore` in `directory` (if any) into rules based there.
+    public static func loadRules(directory: String) -> [GitIgnoreRule] {
+        let url = URL(fileURLWithPath: directory).appendingPathComponent(".gitignore")
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+        return text.split(whereSeparator: \.isNewline).compactMap {
+            GitIgnoreRule(line: String($0), base: directory)
         }
-
-        guard let fzf = ToolLocator.shared.path(for: "fzf") else {
-            throw ProviderError.toolMissing("fzf")
-        }
-
-        var input = Data()
-        input.reserveCapacity(paths.count * 48)
-        for path in paths {
-            input.append(contentsOf: path.utf8)
-            input.append(0)
-        }
-
-        // ProcessRunner drains fzf's stdout while it writes this stdin, and a
-        // fzf that exits early (timeout, cancelled keystroke) is a short write
-        // plus a log line instead of SIGPIPE.
-        let result = try await ProcessRunner.run(
-            [
-                fzf,
-                "--filter", trimmed,
-                "--scheme=path",
-                "--read0",
-                "--print0",
-                "--tiebreak=index",
-            ],
-            stdin: input,
-            timeout: 8
-        )
-        if result.timedOut { throw ProviderError.timedOut }
-        guard result.status == 0 || result.status == 1 else {
-            throw ProviderError.failed("fzf failed: \(result.stderrString)")
-        }
-        return Array(FDEnumerator.splitNUL(result.stdout).prefix(limit))
-    }
-}
-
-/// Persists one enumeration per scope signature so the first bound query after
-/// a launch doesn't pay for the cold `fd` walk. A file is ignored once it is
-/// 24 h old; the next search then rescans and rewrites it.
-public struct PathDiskCache: Sendable {
-    public static let maxAge: TimeInterval = 24 * 60 * 60
-    private static let version = 1
-    // shortcut: a snapshot above this is not cached (the walk cap is 150k);
-    // raise both together if the cap grows.
-    private static let maxEntries = 200_000
-    private static let maxBytes = 64 * 1024 * 1024
-
-    private struct File: Codable {
-        var version: Int
-        var signature: String
-        var created: Date
-        var directories: [String]
-        var files: [String]
     }
 
-    public let directory: URL
-
-    public init(directory: URL) {
-        self.directory = directory
-    }
-
-    /// Blocking JSON decode: callers must be off the main thread.
-    public func load(signature: String, now: Date = Date()) -> [PathEntry]? {
-        guard let data = try? Data(contentsOf: url(for: signature), options: .mappedIfSafe),
-              data.count <= Self.maxBytes,
-              let file = try? JSONDecoder().decode(File.self, from: data),
-              file.version == Self.version,
-              file.signature == signature,
-              now.timeIntervalSince(file.created) < Self.maxAge,
-              file.directories.count + file.files.count <= Self.maxEntries else {
-            return nil
+    /// Last matching rule wins, like git. Nil means no rule matched.
+    /// Rules are ordered from outermost directory to innermost.
+    public static func isIgnored(
+        path: String,
+        root: String,
+        isDirectory: Bool,
+        rules: [GitIgnoreRule]
+    ) -> Bool? {
+        var ignored: Bool?
+        for rule in rules {
+            let scoped: String
+            if rule.base == "/" || rule.base == root {
+                let prefix = root == "/" ? "/" : root + "/"
+                guard path.hasPrefix(prefix) else { continue }
+                scoped = String(path.dropFirst(prefix.count))
+            } else {
+                guard path.hasPrefix(rule.base + "/") else { continue }
+                scoped = String(path.dropFirst(rule.base.count + 1))
+            }
+            guard rule.matches(relativePath: scoped, isDirectory: isDirectory) else { continue }
+            ignored = !rule.negated
         }
-        return file.directories.map { PathEntry(path: $0, isDirectory: true) }
-            + file.files.map { PathEntry(path: $0, isDirectory: false) }
-    }
-
-    public func save(_ entries: [PathEntry], signature: String) {
-        guard !entries.isEmpty, entries.count <= Self.maxEntries else { return }
-        let file = File(
-            version: Self.version,
-            signature: signature,
-            created: Date(),
-            directories: entries.lazy.filter(\.isDirectory).map(\.path),
-            files: entries.lazy.filter { !$0.isDirectory }.map(\.path)
-        )
-        guard let data = try? JSONEncoder().encode(file) else { return }
-        let url = url(for: signature)
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        // shortcut: a failed write only means the next launch rescans
-        try? data.write(to: url, options: .atomic)
-    }
-
-    private func url(for signature: String) -> URL {
-        // FNV-1a: `hashValue` is seeded per process and would miss every launch.
-        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
-        for byte in signature.utf8 {
-            hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3
-        }
-        return directory
-            .appendingPathComponent("Paths", isDirectory: true)
-            .appendingPathComponent("\(String(hash, radix: 16)).json")
+        return ignored
     }
 }

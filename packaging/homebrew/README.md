@@ -168,6 +168,6 @@ nothing else does.
 
 ## Dependencies
 
-`fd` and `fzf` are declared as Cask dependencies because `/neo` and `/neof` need
-them. `zellij`, `kitty`, and `bw` stay optional: the relevant providers show an
-install row if they are missing.
+Palette has no Cask formula dependencies: `/neo` and `/neof` use the built-in
+file indexer and ranker. `zellij`, `kitty`, `gh`, `devx`, and `bw` stay
+optional: the relevant providers show an install row if they are missing.
