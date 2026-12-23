@@ -1,7 +1,7 @@
 import Foundation
 import PaletteCore
 
-public final class EmojiProvider: PaletteProvider, @unchecked Sendable {
+public final class EmojiProvider: PaletteProvider, ActionObservingProvider, @unchecked Sendable {
     public let descriptor = ProviderDescriptor(
         id: "emoji",
         name: "Emoji",
@@ -15,27 +15,43 @@ public final class EmojiProvider: PaletteProvider, @unchecked Sendable {
     /// like "crying" or "heart hands" land on the same pick as Character Viewer.
     private static let entries = EmojiCatalog.searchIndex
 
-    public init() {}
+    private let usage: EmojiUsageStore
+
+    public init(usageStore: EmojiUsageStore = EmojiUsageStore()) {
+        self.usage = usageStore
+    }
+
+    public convenience init(usageFile: URL) {
+        self.init(usageStore: EmojiUsageStore(fileURL: usageFile))
+    }
 
     public func search(_ request: SearchRequest) async throws -> [PaletteItem] {
         let query = request.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let limit = max(1, min(request.limit, 5_000))
 
         if query.isEmpty {
-            return Self.entries.prefix(limit).map { item(for: $0, score: 0) }
+            // Recently and frequently used emoji first, then the catalog order.
+            let ranked = Self.entries.enumerated().map { index, emoji in
+                (emoji: emoji, index: index, boost: usage.boost(for: emoji.glyph))
+            }
+            let ordered = ranked.sorted { lhs, rhs in
+                if abs(lhs.boost - rhs.boost) > 0.0001 { return lhs.boost > rhs.boost }
+                return lhs.index < rhs.index
+            }
+            return ordered.prefix(limit).map { item(for: $0.emoji, score: $0.boost) }
         }
 
         let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
         let foldedTerms = terms.map(Ranking.normalize)
         let loweredTerms = terms.map { $0.lowercased() }
-        var literalMatches: [(EmojiSearchEntry, Double)] = []
-        var fuzzyMatches: [(EmojiSearchEntry, Double)] = []
-        for emoji in Self.entries {
+        var literalMatches: [(index: Int, emoji: EmojiSearchEntry, score: Double)] = []
+        var fuzzyMatches: [(index: Int, emoji: EmojiSearchEntry, score: Double)] = []
+        for (index, emoji) in Self.entries.enumerated() {
             var total: Double = 0
             var literal = true
             var matchedAll = true
 
-            for (index, term) in foldedTerms.enumerated() {
+            for (termIndex, term) in foldedTerms.enumerated() {
                 var best: Double?
                 for field in [emoji.foldedName, emoji.foldedAppleName, emoji.foldedGroup] where !field.isEmpty {
                     if let score = Ranking.score(foldedTerm: term, foldedCandidate: field) {
@@ -47,13 +63,14 @@ public final class EmojiProvider: PaletteProvider, @unchecked Sendable {
                     break
                 }
                 total += best
-                if !emoji.searchText.contains(loweredTerms[index]) { literal = false }
+                if !emoji.searchText.contains(loweredTerms[termIndex]) { literal = false }
             }
             guard matchedAll else { continue }
+            let boost = usage.boost(for: emoji.glyph)
             if literal {
-                literalMatches.append((emoji, total))
+                literalMatches.append((index, emoji, total + boost))
             } else {
-                fuzzyMatches.append((emoji, total))
+                fuzzyMatches.append((index, emoji, total + boost))
             }
         }
 
@@ -61,11 +78,20 @@ public final class EmojiProvider: PaletteProvider, @unchecked Sendable {
         // Up". When literal names exist, they are the answer; fuzzy
         // abbreviations such as "drgn" are only used as a fallback.
         var matches = literalMatches.isEmpty ? fuzzyMatches : literalMatches
-        matches.sort { $0.1 > $1.1 }
-        return matches.prefix(limit).map { item(for: $0.0, score: $0.1) }
+        matches.sort { lhs, rhs in
+            if abs(lhs.score - rhs.score) > 0.0001 { return lhs.score > rhs.score }
+            return lhs.index < rhs.index
+        }
+        return matches.prefix(limit).map { item(for: $0.emoji, score: $0.score) }
     }
 
     public func activate(_ item: PaletteItem, action: PaletteAction) async throws {}
+
+    /// Paste and copy are host-handled, so the host reports them here.
+    public func didPerform(item: PaletteItem, action: PaletteAction) async {
+        guard action.kind == .pasteText || action.kind == .copyText else { return }
+        usage.record(glyph: item.id)
+    }
 
     private func item(for emoji: EmojiSearchEntry, score: Double) -> PaletteItem {
         let label = (emoji.appleName.isEmpty ? emoji.name : emoji.appleName).capitalized

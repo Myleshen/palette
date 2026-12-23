@@ -411,14 +411,21 @@ chosen. Bundled groups come from `plugin.toml` (`group_order`); legacy
 | `bookmark` | `bookmark` | native | bookmarks from `bookmarks.toml`, opened in a normal browser window, in the default allowlist |
 | `quicklink` | `ql` | native | URL templates with arguments from `quicklinks.toml`: `/ql` lists, `/ql <keyword> <args>` resolves, keyword matches also join plain queries; only http/https/mailto, in the default allowlist |
 | `selection` | `selection` | native | actions for the last captured selection: web search, open URL, copy/paste, Ask, clipboard transforms, and Finder files (open, reveal, copy path/files); captured by the `selection` hotkey binding |
-| `emoji` | `emoji` | native | full Unicode emoji catalog with name search |
+| `emoji` | `emoji` | native | full Unicode emoji catalog with name search; persisted recents/frequency rank first |
 | `cheat` | `cheat` | native | cheatsheet folders from Settings → Cheatsheets, one level deep, QuickLook preview; in the default allowlist (plain queries) |
 | `atlas` | `atlas` | native | artifacts and docs from `~/.config/atlas/state.json`, inbox first with a review badge and document preview; `/atlas review [filter]` lists the inbox with Space-toggled checkboxes, a confirmed **Review N selected** batch (`atlas review <paths...>`) and **Mark all M reviewed** (`atlas review --all`); add it to the allowlist for plain queries |
 | `ssh` | `ssh` | native | hosts from `~/.ssh/config`; connect in the embedded terminal, one session per host that reattaches on re-run |
 | `shot` | `shot` | plugin (`shot`) | screenshot rows and actions (screen, region, window, annotate, last-screenshot OCR); UI, TCC, display chooser, annotator and OCR stay in the kernel |
 | `shots` | `shots` | native | capture directory browser (screenshots and recordings, async previews); stays in the kernel |
 | `rec` | `rec` | plugin (`rec`) | recording start/stop rows; options bar, region selector, control bar and boundary stay in the kernel |
-| `system` | `sys` | native | sleep, lock, empty trash, reload, quit |
+| `system` | `sys` | native | sleep, lock, log out, screen saver, volume, mute, dark/light/toggle appearance, Wi-Fi on/off, eject removable volumes, empty trash, reload, quit; confirmations for destructive rows |
+| `ps` | `ps` | native | running processes by name, PID or arguments; confirmed SIGTERM/SIGKILL with protections for PID ≤ 1, Palette and its parent |
+| `dict` | `dict` | native | system dictionary definitions via Dictionary Services; copy definition or word |
+| `now` | `now` | native | current Music or Spotify track (also `/music`); play/pause, next, previous; only scripts running players |
+| `contact` | `contact` | native | contacts by name, email or phone (also `/contacts`); email, copy email/phone/name; Contacts permission requested on first use |
+| `cal` | `cal` | native | upcoming calendar events for the next 14 days (also `/calendar`); copy details/title, open link, open Calendar |
+| `rem` | `rem` | native | incomplete reminders, soonest due first (also `/reminders`); copy details/title, open Reminders |
+| `menu` | `menu` | native | frontmost app's menu bar commands via Accessibility, 3 s cache; AXPress on selection; requires Accessibility permission |
 | `theme` | `theme` | plugin (`theme`) | live theme switching; generic `/theme` trigger; apply action stays kernel-owned (`theme.apply`) |
 
 The GitHub family ships as the bundled `github` plugin

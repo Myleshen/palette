@@ -527,6 +527,13 @@ public protocol PaletteProvider: AnyObject, Sendable {
     func prewarm() async
 }
 
+/// A provider that keeps its own usage history (for example emoji recents).
+/// Called after one of its actions succeeds, including host-handled copy and
+/// paste actions that never reach `activate`.
+public protocol ActionObservingProvider: AnyObject, Sendable {
+    func didPerform(item: PaletteItem, action: PaletteAction) async
+}
+
 public extension PaletteProvider {
     func activate(_ item: PaletteItem, action: PaletteAction) async throws {}
 
