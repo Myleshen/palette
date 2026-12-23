@@ -183,6 +183,14 @@ enum BrowserSQLite {
         return date(secondsSince1970: seconds)
     }
 
+    /// Gecko `places.sqlite` timestamps are microseconds since 1970-01-01 UTC.
+    static func geckoDate(microseconds: Int64) -> Date? {
+        guard microseconds > 0 else { return nil }
+        let seconds = Double(microseconds) / 1_000_000
+        guard seconds.isFinite else { return nil }
+        return date(secondsSince1970: seconds)
+    }
+
     /// Safari History is seconds since 2001-01-01 UTC.
     static func safariDate(secondsSince2001: Double) -> Date? {
         guard secondsSince2001.isFinite else { return nil }

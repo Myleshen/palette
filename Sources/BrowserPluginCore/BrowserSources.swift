@@ -10,12 +10,27 @@ public enum BrowserSource: String, CaseIterable, Sendable, Codable {
     case edge
     case arc
     case helium
+    case firefox
+    case zen
+    case librewolf
+    case waterfox
+    case floorp
 
     public static let chromiumFamily: [BrowserSource] = [
         .chrome, .chromium, .brave, .edge, .arc, .helium,
     ]
 
-    public static let allSources: [BrowserSource] = [.safari] + chromiumFamily
+    public static let geckoFamily: [BrowserSource] = [
+        .firefox, .zen, .librewolf, .waterfox, .floorp,
+    ]
+
+    public static let appleScriptSources: [BrowserSource] = [.safari] + chromiumFamily
+
+    public static let allSources: [BrowserSource] = appleScriptSources + geckoFamily
+
+    public var isGecko: Bool {
+        Self.geckoFamily.contains(self)
+    }
 
     public var displayName: String {
         switch self {
@@ -26,6 +41,11 @@ public enum BrowserSource: String, CaseIterable, Sendable, Codable {
         case .edge: return "Microsoft Edge"
         case .arc: return "Arc"
         case .helium: return "Helium"
+        case .firefox: return "Firefox"
+        case .zen: return "Zen"
+        case .librewolf: return "LibreWolf"
+        case .waterfox: return "Waterfox"
+        case .floorp: return "Floorp"
         }
     }
 
@@ -38,6 +58,11 @@ public enum BrowserSource: String, CaseIterable, Sendable, Codable {
         case .edge: return "com.microsoft.edgemac"
         case .arc: return "company.thebrowser.Browser"
         case .helium: return "net.imput.helium"
+        case .firefox: return "org.mozilla.firefox"
+        case .zen: return "app.zen-browser.zen"
+        case .librewolf: return "io.gitlab.librewolf-community"
+        case .waterfox: return "net.waterfox.waterfox"
+        case .floorp: return "one.ablaze.floorp"
         }
     }
 
@@ -81,6 +106,8 @@ public struct BrowserPaths: Sendable {
             "Library/Application Support/net.imput.helium",
             "Library/Application Support/Helium",
         ]
+        case .firefox, .zen, .librewolf, .waterfox, .floorp:
+            relatives = []
         }
         return relatives.map { home.appendingPathComponent($0, isDirectory: true) }
     }

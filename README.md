@@ -436,9 +436,9 @@ trigger word:
 | `/web <query>` | saved web apps; type a domain to add one |
 | `/cron [query]` | scheduled scripts from `cron.toml`: list/filter, `add`, run now, view output, enable/disable, delete |
 | `/bookmark <query>` | bookmarks from `bookmarks.toml`, opened as normal browser windows |
-| `/tabs <query>` | open tabs from running Safari, Chrome, Chromium, Brave, Edge, Arc and Helium windows |
-| `/history <query>` | recent browser history from Chromium-family profiles and Safari, newest first |
-| `/books <query>`, `/bmarks <query>` | browser bookmarks from Chromium-family profiles and Safari, including folder paths |
+| `/tabs <query>` | open tabs from running Safari, Chrome, Chromium, Brave, Edge, Arc and Helium windows, plus Firefox, Zen, LibreWolf, Waterfox and Floorp sessions |
+| `/history <query>` | recent browser history from Chromium-family, Safari and Firefox-family profiles, newest first |
+| `/books <query>`, `/bmarks <query>` | browser bookmarks from Chromium-family, Safari and Firefox-family profiles, including folder paths |
 | `/ql <keyword> <arguments>` | quicklinks from `quicklinks.toml`, opened as normal browser windows |
 | `/selection` | actions for the last captured text or Finder selection |
 | `/emoji <query>` | emoji picker; recently and frequently used emoji rank first |
@@ -487,15 +487,19 @@ kernel.
 Some utility providers ask macOS for privacy access the first time you use
 them: `/contact` needs Contacts, `/cal` needs Calendars, `/rem` needs
 Reminders, `/menu` needs Accessibility, `/tabs` needs Automation for each
-running browser it reads (Safari, Chrome, Chromium, Brave, Edge, Arc, Helium),
-and `/history` plus `/books` / `/bmarks` read browser profile files directly —
-Safari's `History.db` and `Bookmarks.plist` need Full Disk Access for Palette.
+running browser it reads through AppleScript (Safari, Chrome, Chromium, Brave,
+Edge, Arc, Helium). Firefox-family tabs (Firefox, Zen, LibreWolf, Waterfox,
+Floorp) are read from the `sessionstore` files instead, with no Automation
+prompt. `/history` plus `/books` / `/bmarks` read browser profile files directly
+— Safari's `History.db` and `Bookmarks.plist`, and Firefox-family
+`places.sqlite` databases, need Full Disk Access for Palette if macOS blocks
+access.
 `/now` plus the `/sys` volume, appearance and log-out commands send Apple
 events to Music, Spotify or System Events. Palette asks only when the command
 runs; a denied permission shows a row saying where to allow it in System
 Settings → Privacy & Security. Browser profiles are opened read-only (a locked
-History database is copied to a temporary file) and nothing is read from a
-browser until `/tabs`, `/history` or `/books` is invoked.
+History or `places.sqlite` database is copied to a temporary file) and nothing
+is read from a browser until `/tabs`, `/history` or `/books` is invoked.
 Bluetooth toggling is not included because macOS has no built-in command-line
 switch for it.
 
@@ -1668,7 +1672,7 @@ overrides the bundled one.
 | `shot` | `capture` | `shot` | `capture-plugin`; capture UI stays in kernel |
 | `rec` | `capture` | `rec` | `capture-plugin`; capture UI stays in kernel |
 | `utils` | `command` | `uuid`, `hash`, `epoch`, `base64`, `jwt`, `url` | `utils-plugin`; offline utilities; no permissions, copy/paste via declarative actions |
-| `browser` | `command` | `tabs`, `history`, `books`, `bmarks` | `browser-plugin`; open tabs via AppleScript/Automation, history and bookmarks read-only from browser profiles (Safari needs Full Disk Access); no plugin permissions, open/copy via declarative actions |
+| `browser` | `command` | `tabs`, `history`, `books`, `bmarks` | `browser-plugin`; Safari/Chromium tabs via AppleScript/Automation, Firefox-family tabs via sessionstore (Firefox, Zen, LibreWolf, Waterfox, Floorp), history and bookmarks read-only from Chromium, Safari and Firefox-family profiles (Safari and Gecko `places.sqlite` need Full Disk Access if blocked); no plugin permissions, open/copy via declarative actions |
 
 `shot` and `rec` share priority 47, so `/cap` picks `rec` by default; choose
 `shot` with `[capabilities] capture = "shot"` or `[plugins.prefer] cap = "shot"`.
