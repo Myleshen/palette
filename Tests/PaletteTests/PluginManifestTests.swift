@@ -258,6 +258,39 @@ final class PluginManifestTests: XCTestCase {
 
     // MARK: Identity, protocol, entry
 
+    func testCommandCapabilityManifestIsValid() throws {
+        let toml = """
+        id = "utils"
+        name = "Utilities"
+        version = "1.0.0"
+        protocol = 1
+        entry = ["./bin/run"]
+        capabilities = ["command"]
+
+        [[triggers]]
+        trigger = "uuid"
+        capability = "command"
+        label = "UUID"
+        short_name = "UUID"
+        icon = "number"
+
+        [[triggers]]
+        trigger = "hash"
+        capability = "command"
+        label = "Hash"
+        """
+        let result = try load(toml, directoryName: "utils")
+        XCTAssertTrue(result.isValid, "\(result.diagnostics.map(\.rendered))")
+        let manifest = try XCTUnwrap(result.manifest)
+        XCTAssertEqual(manifest.capabilities, ["command"])
+        XCTAssertEqual(manifest.triggers.map(\.trigger), ["uuid", "hash"])
+        XCTAssertTrue(manifest.triggers.allSatisfy { $0.capability == "command" })
+        XCTAssertEqual(manifest.capability(forTrigger: "uuid"), "command")
+        XCTAssertNil(manifest.capability(forTrigger: "hash2"))
+        XCTAssertTrue(PluginManifest.supportedCapabilities.contains("command"))
+        XCTAssertTrue(PluginCapabilities.supported.contains("command"))
+    }
+
     func testIdDirectoryMismatch() throws {
         let result = try load(minimalTOML(id: "sh.other"), directoryName: "sh.1password")
         XCTAssertNil(result.manifest)

@@ -9,19 +9,23 @@ public struct PluginTestOptions: Sendable {
     public var actionID: String?
     public var allow: Set<String>
     public var timeout: TimeInterval
+    /// Trigger to search; defaults to the manifest's first trigger.
+    public var trigger: String?
 
     public init(
         pluginDirectory: URL,
         query: String = "test",
         actionID: String? = nil,
         allow: Set<String> = [],
-        timeout: TimeInterval = 5
+        timeout: TimeInterval = 5,
+        trigger: String? = nil
     ) {
         self.pluginDirectory = pluginDirectory
         self.query = query
         self.actionID = actionID
         self.allow = allow
         self.timeout = timeout
+        self.trigger = trigger
     }
 }
 
@@ -50,6 +54,7 @@ public enum PluginTesterError: Error, Equatable, LocalizedError, Sendable {
     case timedOut(String)
     case invokeFailed(String)
     case outputTooLarge(String)
+    case unknownTrigger(String)
 
     public var errorDescription: String? {
         switch self {
@@ -62,7 +67,8 @@ public enum PluginTesterError: Error, Equatable, LocalizedError, Sendable {
              .pluginExited(let message),
              .timedOut(let message),
              .invokeFailed(let message),
-             .outputTooLarge(let message):
+             .outputTooLarge(let message),
+             .unknownTrigger(let message):
             return message
         }
     }
@@ -97,6 +103,16 @@ public enum PluginTester {
             let diagnostics = (errors.isEmpty ? loadResult.diagnostics : errors).map(\.rendered)
             let detail = diagnostics.isEmpty ? "manifest validation failed" : diagnostics.joined(separator: "; ")
             throw PluginTesterError.manifestInvalid("Invalid plugin manifest: \(detail)")
+        }
+
+        if let requested = options.trigger, !requested.isEmpty {
+            let available = manifest.triggers.map(\.trigger)
+            guard available.contains(requested) else {
+                let listed = available.isEmpty ? "none" : available.joined(separator: ", ")
+                throw PluginTesterError.unknownTrigger(
+                    "Plugin '\(manifest.id)' does not declare trigger '\(requested)' (declared: \(listed))"
+                )
+            }
         }
 
         var declaredPermissions: [String] = []
@@ -249,7 +265,7 @@ public enum PluginTester {
 
         // 3. Search.
         let searchID = "h2"
-        let searchTrigger = manifest.triggers.first?.trigger ?? ""
+        let searchTrigger = options.trigger ?? manifest.triggers.first?.trigger ?? ""
         var hints: [String: JSONValue] = [
             "trigger": .string(searchTrigger),
             "bound": .bool(true),

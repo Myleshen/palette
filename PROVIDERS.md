@@ -33,7 +33,7 @@ version = "1.0.0"              # semver
 protocol = 1                   # only 1 is accepted
 
 entry = ["./bin/onepassword-palette", "--stdio"]  # argv; first path is relative to the plugin directory, must be executable
-capabilities = ["passwords"]   # one or more of passwords, codehost, clipboard, appindex, files, snippets, capture, theme
+capabilities = ["passwords"]   # one or more of passwords, codehost, clipboard, appindex, files, snippets, capture, theme, command (use ["command"] with manifest triggers for utilities)
 permissions = ["clipboard", "notify", "secret.api_token"]
 priority = 30                  # trigger tie-break, higher wins
 group_order = 30               # rail group order for multi-trigger plugins
@@ -67,7 +67,10 @@ default = "Personal"
   declares five for `passwords`; GitHub declares seven for `codehost`). Triggers
   must be unique within a manifest and each must name a declared capability.
   Each capability's generic trigger (`pw`, `code`, `clip`, `apps`, `files`,
-  `snip`, `cap`, `theme`) stays owned by the kernel.
+  `snip`, `cap`, `theme`) stays owned by the kernel. `command` plugins declare
+  their own triggers and have no generic trigger; `command` is not selectable
+  in `[capabilities]`, and claiming a trigger that another plugin uses follows
+  the usual precedence (`prefer` > `priority` > smaller `id`) with a warning.
 - `permissions` accepts `clipboard`, `notify`, `terminal`, `network`,
   `files.read`, `files.write` and `secret.<key>`; unknown capabilities,
   permissions or protocol versions fail validation. Unknown keys warn.
@@ -79,15 +82,18 @@ default = "Personal"
   diagnostics and the plugin never runs; warnings still load.
   `palette plugins validate [path]` prints `error`/`warning` lines with the
   field path and exits non-zero on any error. `palette plugins new <id>
-  [--name NAME] [--template python|swift] [--dir PARENT_DIR] [--force]`
-  scaffolds a plugin directory with a valid manifest, executable `main.py` or
-  Swift template wrapper and README; it validates the manifest, defaults to the
-  plugins directory and never installs or launches the plugin. `palette plugins
-  test <path> [--query TEXT] [--action ID] [--allow PERM]... [--timeout
-  SECONDS]` runs the local handshake plus `search`/`invoke` harness, reports
-  declared versus granted permissions, denies host service calls by default
-  (`-32001`), uses a temporary `PALETTE_CONFIG_DIR` without touching
-  `plugins.db`, real config or secrets, and bounds output and runtime.
+  [--name NAME] [--template python|swift|command] [--dir PARENT_DIR]
+  [--force]` scaffolds a plugin directory with a valid manifest, executable
+  `main.py` or Swift template wrapper and README; `--template command` creates
+  a `command`-capability utility plugin. It validates the manifest, defaults to
+  the plugins directory and never installs or launches the plugin.
+  `palette plugins test <path> [--query TEXT] [--trigger TRIGGER] [--action
+  ID] [--allow PERM]... [--timeout SECONDS]` runs the local handshake plus
+  `search`/`invoke` harness, reports declared versus granted permissions,
+  denies host service calls by default (`-32001`), uses a temporary
+  `PALETTE_CONFIG_DIR` without touching `plugins.db`, real config or secrets,
+  and bounds output and runtime. `palette plugins link <path> [--force]` and
+  `palette plugins doctor` are local development/diagnostic commands.
 
 `trigger` tie-breaking: an explicit `[plugins] prefer` keyed by trigger or
 capability wins, then higher `priority`, then the lexicographically smaller
@@ -532,9 +538,11 @@ Palette.app/Contents/Helpers/palette plugins list
 Palette.app/Contents/Helpers/palette plugins validate [path]  # runs locally, no app needed
 Palette.app/Contents/Helpers/palette plugins enable <id>
 Palette.app/Contents/Helpers/palette plugins disable <id>
-Palette.app/Contents/Helpers/palette plugins install git+<url> [--ref <branch|tag>] [--force]  # local
-Palette.app/Contents/Helpers/palette plugins new <id> [--name NAME] [--template python|swift] [--dir PARENT_DIR] [--force]  # local
-Palette.app/Contents/Helpers/palette plugins test <path> [--query TEXT] [--action ID] [--allow PERM]... [--timeout SECONDS]  # local
+Palette.app/Contents/Helpers/palette plugins install git+<url> [--ref <branch|tag|commit>] [--force]  # local
+Palette.app/Contents/Helpers/palette plugins new <id> [--name NAME] [--template python|swift|command] [--dir PARENT_DIR] [--force]  # local
+Palette.app/Contents/Helpers/palette plugins test <path> [--query TEXT] [--trigger TRIGGER] [--action ID] [--allow PERM]... [--timeout SECONDS]  # local
+Palette.app/Contents/Helpers/palette plugins link <path> [--force]  # local
+Palette.app/Contents/Helpers/palette plugins doctor  # local
 Palette.app/Contents/Helpers/palette snippets list [--json]
 Palette.app/Contents/Helpers/palette snippets get <id>
 Palette.app/Contents/Helpers/palette snippets save [--id ID] --title TITLE (--text TEXT | --text-file PATH) [--keywords CSV] [--language LANG] [--json]
@@ -565,7 +573,8 @@ JSON line (`partial: true` rows followed by `partial: false`) until the final
 update or Ctrl-C, which sends the `cancel` notification.
 
 `palette plugins validate`, `palette plugins install`, `palette plugins new`,
-`palette plugins test` and the `skills` commands run locally without the app.
+`palette plugins test`, `palette plugins link`, `palette plugins doctor` and
+the `skills` commands run locally without the app.
 `palette plugins new` scaffolds a plugin directory (defaulting to the plugins
 directory, `--dir PARENT_DIR` to choose the parent) with a valid `plugin.toml`,
 executable `main.py` or Swift template wrapper and README, validates the
@@ -574,19 +583,26 @@ installs or launches the plugin. `palette plugins test` validates the manifest,
 runs the handshake plus search/invoke, reports declared versus granted
 permissions, denies host service calls by default (`-32001`), uses a temporary
 `PALETTE_CONFIG_DIR` without touching `plugins.db`, real config or secrets, and
-bounds output and runtime. `palette plugins install` shallow-clones
+bounds output and runtime. `palette plugins install` clones
 `git+<url>` (for example
 `git+https://host/plugin.git`, or `git+file:///path/to/repo` for a local repo)
 into a temp directory, requires `plugin.toml` at the repo root, validates it
 with the same rules as `validate` (id equals the plugin directory name,
 protocol 1, declared capabilities, executable entry), and atomically moves the
-tree to `plugins/<id>/`. Executable bits are preserved and `.git` is not
-copied. An existing plugin id is refused unless `--force` replaces it safely;
-any failure cleans the temp/staging directories and exits non-zero with a
-one-line error. The plugin is not launched; the running app discovers it on its
-next refresh. The `git+` URL is passed as a separate argv entry to `git clone`
-(no shell interpolation), with `--depth 1` and `--branch <ref>` when `--ref` is
-set.
+tree to `plugins/<id>/`. `--ref`/`--rev` accepts a branch, tag or commit hash;
+symlinks that escape the plugin directory are rejected. Executable bits are
+preserved and `.git` is not copied. The resolved commit is printed and stored
+in `$XDG_STATE_HOME/palette/plugin-installs.json` (0600). An existing plugin
+id is refused unless `--force` replaces it safely; any failure (including a
+bad new manifest) cleans staging and leaves the existing install untouched.
+The plugin is not launched; the running app discovers it on its next refresh.
+The `git+` URL is passed as a separate argv entry to `git clone` (no shell
+interpolation).
+`palette plugins link <path> [--force]` validates a local plugin directory and
+atomically symlinks it to `plugins/<id>/` for development. `palette plugins
+doctor` reports offline diagnostics for config, manifests, links, stale
+staging entries, trigger collisions, `plugins.db`/key permissions, the socket
+and install metadata.
 
 If the app is not running, socket commands exit 2 with `Palette is not running`
 and never auto-launch the GUI. `palette plugins validate`, `palette plugins

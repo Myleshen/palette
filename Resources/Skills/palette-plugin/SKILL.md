@@ -1,6 +1,6 @@
 ---
 name: palette-plugin
-description: Scaffold, test, create, validate and install Palette v3 plugins. Covers `palette plugins new` scaffolding and `palette plugins test` local harness, the `plugin.toml` manifest, permissions and secrets, the NDJSON JSON-RPC 2.0 stdio handshake and host/client methods, capability contracts, row and action shape, local validation (`palette plugins validate`), git install (`palette plugins install git+<url>`), and security rules. Use when asked to write or fix a Palette plugin/provider, add a capability implementation, or install one.
+description: Scaffold, test, create, validate and install Palette v3 plugins. Covers `palette plugins new` scaffolding (python, swift, command templates) and `palette plugins test` local harness (`--trigger`, `--action`, `--allow`), the `plugin.toml` manifest, permissions and secrets, the NDJSON JSON-RPC 2.0 stdio handshake and host/client methods, capability contracts (including `command` plugins with manifest-owned triggers), row and action shape, local validation (`palette plugins validate`), git install (`palette plugins install git+<url>` with branch/tag/commit refs), local development links (`palette plugins link`) and diagnostics (`palette plugins doctor`), and security rules. Use when asked to write or fix a Palette plugin/provider, add a capability implementation or command, or install one.
 ---
 
 # Palette plugin skill
@@ -65,18 +65,33 @@ Manifest rules:
   `triggers` is optional, but without one the plugin cannot be reached by
   prefix (warning). At least one capability is required.
 - Supported capabilities: `passwords`, `codehost`, `clipboard`, `appindex`,
-  `files`, `snippets`, `capture`, `theme`. In 3.0.0 `clipboard` and `appindex`
-  are kernel-implemented; the plugin contracts are `passwords`, `codehost`,
-  `files`, `snippets`, `capture` and `theme`.
+  `files`, `snippets`, `capture`, `theme`, `command`. In 3.0.0 `clipboard` and
+  `appindex` are kernel-implemented; the plugin contracts are `passwords`,
+  `codehost`, `files`, `snippets`, `capture`, `theme` and `command`.
+- `command` is for user-invocable utilities (for example `/uuid`, `/hash`,
+  `/epoch`, `/base64`, `/jwt`, `/url`). A command plugin declares
+  `capabilities = ["command"]` and puts every trigger it serves in
+  `[[triggers]]` with `capability = "command"`; the host sends ordinary
+  `search`/`invoke` requests with `hints.capability = "command"` and
+  `hints.trigger = "<word>"`. There are no `command.*` capability operations
+  and no generic `/command` trigger; use declarative `copy_text`/`paste_text`
+  actions on rows (no permissions needed) rather than host clipboard calls.
+- `command` is **not** selectable in `[capabilities]` and does not appear in
+  Settings capability pickers; `[capabilities] command = "…"` is ignored with
+  a config warning. `palette plugins new <id> --template command` scaffolds
+  this kind of plugin; `palette plugins test <path> --trigger <word>` selects
+  the trigger under test.
 - `permissions`: subset of `clipboard`, `notify`, `terminal`, `network`,
   `files.read`, `files.write`, and `secret.<key>` (`key` matches
   `^[a-z0-9._-]+$`). Unknown capability, permission or protocol is an error;
   unknown keys warn.
 - `triggers`: unique within the manifest, each names a declared capability;
   one or more triggers per capability are allowed. Generic triggers (`pw`,
-  `code`, `clip`, `apps`, `files`, `snip`, `cap`, `theme`) stay kernel-owned.
-  Precedence: explicit `[plugins.prefer]` wins, then higher `priority`, then
-  lexicographically smaller `id`.
+  `code`, `clip`, `apps`, `files`, `snip`, `cap`, `theme`) stay kernel-owned;
+  `command` plugins own all of their triggers. Precedence: explicit
+  `[plugins.prefer]` wins, then higher `priority`, then lexicographically
+  smaller `id`; the losing plugin still works through its other triggers and
+  the collision is reported as a warning.
 - `settings`: flat schema with `string`, `integer`, `number`, `boolean`;
   defaults are delivered to the plugin in `initialize` and `reload`. In 3.0.0
   Settings → Plugins does not edit arbitrary plugin settings or secret values.
@@ -327,12 +342,26 @@ their row extras and bundled examples are the reference. `clipboard` and
    - Copy the directory to `$XDG_CONFIG_HOME/palette/plugins/<id>/` (default
      `~/.config/palette/plugins/<id>/`), keeping the directory name equal to
      `id`; or
-   - `palette plugins install git+<url> [--ref <branch|tag>] [--force]` runs
-     locally: accepts `https://`, `ssh://`, `file://`, `git@host:path` or an
-     absolute path after `git+`, shallow-clones, validates, preserves
-     executable bits, drops `.git`, atomically moves the tree to
-     `plugins/<id>/`, and refuses an existing id unless `--force` is passed. It
-     never launches the plugin.
+   - `palette plugins install git+<url> [--ref <branch|tag|commit>] [--force]`
+     (also `--rev`) runs locally: accepts `https://`, `ssh://`, `file://`,
+     `git@host:path` or an absolute path after `git+`, validates the ref,
+     shallow-clones branches/tags or clones and detaches a commit hash,
+     rejects symlinks whose target escapes the plugin directory, validates,
+     preserves executable bits, drops `.git`, atomically moves the tree to
+     `plugins/<id>/`, and refuses an existing id unless `--force` is passed.
+     The resolved commit is printed and recorded in
+     `$XDG_STATE_HOME/palette/plugin-installs.json` (0600). Any failure leaves
+     an existing install untouched. It never launches the plugin.
+   - `palette plugins link <path> [--force]` validates a local plugin directory
+     (name must equal `id`) and atomically symlinks it to `plugins/<id>/` so
+     edits are live while developing.
+   - `palette plugins doctor` checks offline: config.toml warnings/errors,
+     invalid manifests, dangling plugin links, stale `.palette-*` staging
+     entries, duplicate/conflicting triggers, missing `[capabilities]` targets,
+     `plugins.db`/`plugins.db.key` permissions (expect 0600), the socket path
+     type and install metadata. Errors exit 1; warnings exit 0.
+   - `palette plugins test <path> --trigger hash --query abc --action copy`
+     exercises a specific command trigger through the local harness.
 6. Run Palette. The app watches the plugins directory, reloads manifests after
    a 300 ms debounce (sending `reload`), restarts only when `entry` or
    `version` changed, and discovers new plugins without a restart. Test the

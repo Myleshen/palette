@@ -1219,8 +1219,13 @@ supported.
 Palette v3 plugins are directories with a `plugin.toml` manifest and an
 executable speaking newline-delimited JSON-RPC 2.0 over stdio. A plugin
 declares one or more capabilities — `passwords`, `codehost`, `clipboard`,
-`appindex`, `files`, `snippets`, `capture`, `theme` — and one or more triggers
-per capability. The wire protocol, manifest schema, host services, permission
+`appindex`, `files`, `snippets`, `capture`, `theme`, `command` — and one or
+more triggers per capability. `command` plugins declare their own utility
+triggers (for example `uuid`, `hash`, `epoch`, `base64`, `jwt`, `url`) and have
+no kernel-owned generic trigger; `command` cannot be selected in
+`[capabilities]`, and multiple plugins claiming one trigger use the normal
+precedence (`[plugins.prefer]`, then higher `priority`, then smaller `id`). The
+wire protocol, manifest schema, host services, permission
 list and error codes are in [ARCHITECTURE-PLUGINS.md](ARCHITECTURE-PLUGINS.md);
 the full manifest and protocol reference is in
 [PROVIDERS.md](PROVIDERS.md#1-plugin-manifest), and a complete third-party-style
@@ -1239,8 +1244,13 @@ never installs or launches the plugin):
 
 ```sh
 Palette.app/Contents/Helpers/palette plugins new com.example.hello --name "Hello Plugin" --template python
-# --template swift, --dir PARENT_DIR, --force to replace an existing directory
+# --template python|swift|command, --dir PARENT_DIR, --force to replace an existing directory
 ```
+
+`--template command` scaffolds a Python plugin with `capabilities = ["command"]`:
+add one `[[triggers]]` entry per command word you want and branch on
+`hints.trigger` (see `/uuid`, `/hash`, `/epoch`, `/base64`, `/jwt`, `/url` in
+the bundled `utils` plugin).
 
 Then edit `plugin.toml` and `main.py`. The manual version is:
 
@@ -1364,16 +1374,32 @@ Palette.app/Contents/Helpers/palette plugins test ~/.config/palette/plugins/com.
 `invoke`, and reports declared versus granted permissions. Host service calls
 are denied by default (`-32001`); it uses a temporary `PALETTE_CONFIG_DIR` and
 never touches `plugins.db`, real config or secrets, with bounded output and
-timeout. `--allow PERM` grants a permission for the run, `--action ID` invokes
-a specific action and `--timeout SECONDS` bounds runtime.
+timeout. `--allow PERM` grants a permission for the run, `--trigger WORD`
+searches a specific manifest trigger instead of the first (for multi-command
+plugins such as `utils`), `--action ID` invokes a specific action and
+`--timeout SECONDS` bounds runtime.
 
 3. Install another plugin by copying its directory (the directory name must
-equal `id`), or from git with the helper (also local; it validates before
-installing and refuses an existing id unless `--force` is passed):
+equal `id`), from git, or by linking a local development checkout (all local;
+they validate before installing and refuse an existing id unless `--force` is
+passed):
 
 ```sh
 Palette.app/Contents/Helpers/palette plugins install git+https://example.com/plugin.git --ref main
+Palette.app/Contents/Helpers/palette plugins install git+https://example.com/plugin.git --ref <commit-sha>  # also --rev
+Palette.app/Contents/Helpers/palette plugins link ~/dev/my-plugin
+Palette.app/Contents/Helpers/palette plugins doctor
 ```
+
+`plugins install` accepts a branch, tag or commit hash (`--ref` or `--rev`),
+validates refs and extraction before touching an existing install, rejects
+symlinks that point outside the plugin directory, preserves executable bits,
+reports the resolved commit and records it in
+`$XDG_STATE_HOME/palette/plugin-installs.json` (0600). `plugins link` validates
+the local directory and atomically symlinks it into `~/.config/palette/plugins/<id>`
+so edits are live. `plugins doctor` runs offline and reports invalid
+manifests, dangling or stale entries, trigger collisions, config warnings and
+plugin database/key/socket problems (exit 1 on errors).
 
 4. Palette watches `~/.config/palette/plugins/` and reloads manifests
 automatically (`⌘R` forces a full reload). Type `/hello palette` in the
@@ -1412,6 +1438,7 @@ overrides the bundled one.
 | `theme` | `theme` | `theme` | `theme-plugin`; reads themes, applies through kernel |
 | `shot` | `capture` | `shot` | `capture-plugin`; capture UI stays in kernel |
 | `rec` | `capture` | `rec` | `capture-plugin`; capture UI stays in kernel |
+| `utils` | `command` | `uuid`, `hash`, `epoch`, `base64`, `jwt`, `url` | `utils-plugin`; offline utilities; no permissions, copy/paste via declarative actions |
 
 `shot` and `rec` share priority 47, so `/cap` picks `rec` by default; choose
 `shot` with `[capabilities] capture = "shot"` or `[plugins.prefer] cap = "shot"`.
@@ -1480,9 +1507,11 @@ $HELPER plugins list
 $HELPER plugins enable <id>
 $HELPER plugins disable <id>
 $HELPER plugins validate [path]            # local, no app needed
-$HELPER plugins install git+<url> [--ref <branch|tag>] [--force]  # local
-$HELPER plugins new <id> [--name NAME] [--template python|swift] [--dir PARENT_DIR] [--force]
-$HELPER plugins test <path> [--query TEXT] [--action ID] [--allow PERM]... [--timeout SECONDS]
+$HELPER plugins install git+<url> [--ref <branch|tag|commit>] [--force]  # local
+$HELPER plugins new <id> [--name NAME] [--template python|swift|command] [--dir PARENT_DIR] [--force]
+$HELPER plugins test <path> [--query TEXT] [--trigger TRIGGER] [--action ID] [--allow PERM]... [--timeout SECONDS]
+$HELPER plugins link <path> [--force]      # local dev symlink
+$HELPER plugins doctor                     # local health check
 $HELPER snippets list [--json]
 $HELPER snippets get <id>
 $HELPER snippets save [--id ID] --title TITLE (--text TEXT | --text-file PATH) [--keywords CSV] [--language LANG] [--json]

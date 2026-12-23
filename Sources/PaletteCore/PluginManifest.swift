@@ -38,16 +38,25 @@ public struct PluginDiagnostic: Equatable, Sendable, CustomStringConvertible {
 // MARK: - Supported capabilities and permissions
 
 public enum PluginCapabilities {
+    /// Command plugins declare their own triggers (e.g. `uuid`, `hash`) and
+    /// answer `search`/`invoke`; they have no kernel-owned generic trigger and
+    /// are not selectable in `[capabilities]`.
+    public static let command = "command"
+
     /// RFC §2/§4: the capability names the kernel understands.
     public static let supported: Set<String> = [
         "passwords", "codehost", "clipboard", "appindex",
-        "files", "snippets", "capture", "theme",
+        "files", "snippets", "capture", "theme", command,
     ]
 
     public static let all: [String] = [
         "passwords", "codehost", "clipboard", "appindex",
-        "files", "snippets", "capture", "theme",
+        "files", "snippets", "capture", "theme", command,
     ]
+
+    /// Capabilities an implementation can be chosen for in `[capabilities]`,
+    /// i.e. those with a kernel-owned generic trigger.
+    public static let selectable: Set<String> = supported.subtracting([command])
 }
 
 public enum PluginPermissions {
@@ -82,8 +91,9 @@ public enum CapabilityTriggers {
         "theme": "theme",
     ]
 
-    /// Stable display order for Settings and diagnostics.
-    public static let order: [String] = PluginCapabilities.all
+    /// Stable display order for Settings and diagnostics: selectable
+    /// capabilities only. `command` has no generic trigger and is omitted.
+    public static let order: [String] = PluginCapabilities.all.filter { generic[$0] != nil }
 
     /// Kernel-implemented providers that currently serve a colliding generic
     /// trigger until a plugin implementation is chosen.

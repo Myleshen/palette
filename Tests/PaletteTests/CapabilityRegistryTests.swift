@@ -133,7 +133,7 @@ final class CapabilityRegistryTests: XCTestCase {
         XCTAssertTrue(diagnostics.contains { $0.level == .warning && $0.message.contains("codehost") })
     }
 
-    func testGenericTriggerMapCoversEveryCapability() {
+    func testGenericTriggerMapCoversEverySelectableCapability() {
         let expected = [
             "passwords": "pw",
             "codehost": "code",
@@ -145,16 +145,107 @@ final class CapabilityRegistryTests: XCTestCase {
             "theme": "theme",
         ]
         XCTAssertEqual(CapabilityTriggers.generic, expected)
-        for capability in PluginCapabilities.all {
+        for capability in PluginCapabilities.selectable {
             let trigger = CapabilityTriggers.trigger(for: capability)
             XCTAssertNotNil(trigger, capability)
             XCTAssertEqual(CapabilityTriggers.capability(forTrigger: trigger ?? ""), capability)
         }
-        XCTAssertEqual(CapabilityTriggers.generic.count, PluginCapabilities.all.count)
+        XCTAssertEqual(CapabilityTriggers.generic.count, PluginCapabilities.selectable.count)
         XCTAssertEqual(
             CapabilityTriggers.kernelProviderIDs,
             ["clipboard": "clip", "appindex": "apps"]
         )
+    }
+
+    func testCommandCapabilityHasNoGenericTriggerOrSelection() throws {
+        XCTAssertTrue(PluginCapabilities.supported.contains("command"))
+        XCTAssertTrue(PluginCapabilities.all.contains("command"))
+        XCTAssertFalse(PluginCapabilities.selectable.contains("command"))
+        XCTAssertNil(CapabilityTriggers.trigger(for: "command"))
+        XCTAssertNil(CapabilityTriggers.capability(forTrigger: "command"))
+        XCTAssertFalse(CapabilityTriggers.order.contains("command"))
+        XCTAssertEqual(CapabilityTriggers.order.count, 8)
+        XCTAssertEqual(PluginCapabilities.selectable, Set(CapabilityTriggers.generic.keys))
+        XCTAssertEqual(CapabilityTriggers.generic.count + 1, PluginCapabilities.all.count)
+
+        var diagnostics: [Diagnostic] = []
+        let config = try ConfigLoader.parse(
+            TOMLTable(string: """
+            [capabilities]
+            command = "utils"
+            passwords = "bitwarden"
+            """),
+            diagnostics: &diagnostics
+        )
+        XCTAssertEqual(config.capabilitySelection, ["passwords": "bitwarden"])
+        XCTAssertTrue(diagnostics.contains {
+            $0.level == .warning
+                && $0.message.contains("command")
+                && $0.message.contains("cannot be selected")
+        })
+    }
+
+    func testCommandTriggersRouteWithoutGenericCapability() async throws {
+        let utils = CapabilityRecordingProvider(
+            id: "utils",
+            name: "Utilities",
+            trigger: "uuid",
+            extraTriggers: ["hash", "epoch"],
+            priority: 52,
+            capabilities: ["command"]
+        )
+        let other = CapabilityRecordingProvider(
+            id: "other.utils",
+            name: "Other Utilities",
+            trigger: "uuid",
+            extraTriggers: ["base64"],
+            priority: 10,
+            capabilities: ["command"]
+        )
+        let registry = ProviderRegistry(providers: [other, utils], prefix: "/")
+        XCTAssertEqual(registry.parser.parse("/uuid").providerID, "utils")
+        XCTAssertEqual(registry.parser.parse("/hash abc").providerID, "utils")
+        XCTAssertEqual(registry.parser.parse("/hash abc").trigger, "hash")
+        XCTAssertEqual(registry.parser.parse("/base64 x").providerID, "other.utils")
+        XCTAssertTrue(registry.diagnostics.contains {
+            $0.message.contains("utils") && $0.message.contains("other.utils") && $0.message.contains("uuid")
+        })
+
+        // Command plugins receive the same search hints as other capabilities.
+        let result = await registry.search(raw: "/hash abc")
+        XCTAssertEqual(result.items.map(\.id), ["utils-row"])
+        XCTAssertEqual(utils.requests.last?.text, "abc")
+        XCTAssertEqual(utils.requests.last?.trigger, "hash")
+        XCTAssertNil(utils.requests.last?.capability, "direct triggers carry no generic capability hint")
+        XCTAssertEqual(utils.requests.last?.isBound, true)
+
+        let preferred = ProviderRegistry(
+            providers: [other, utils],
+            prefix: "/",
+            prefer: ["uuid": "other.utils"]
+        )
+        XCTAssertEqual(preferred.parser.parse("/uuid").providerID, "other.utils")
+        XCTAssertEqual(preferred.parser.parse("/hash abc").providerID, "utils")
+
+        let alpha = CapabilityRecordingProvider(id: "alpha.utils", trigger: "uuid", priority: 7, capabilities: ["command"])
+        let beta = CapabilityRecordingProvider(id: "beta.utils", trigger: "uuid", priority: 7, capabilities: ["command"])
+        let tieBreak = ProviderRegistry(providers: [beta, alpha], prefix: "/")
+        XCTAssertEqual(tieBreak.parser.parse("/uuid").providerID, "alpha.utils")
+
+        // There is no generic /command trigger; an unclaimed word stays global.
+        let parsedUnknown = registry.parser.parse("/command x")
+        XCTAssertNil(parsedUnknown.trigger)
+        XCTAssertNil(parsedUnknown.providerID)
+        let commandResult = await registry.search(raw: "/command x")
+        XCTAssertFalse(commandResult.items.contains { $0.id == "missing:command" })
+
+        let selection = ProviderRegistry(
+            providers: [other, utils],
+            prefix: "/",
+            capabilitySelection: ["command": "utils"]
+        )
+        XCTAssertEqual(selection.parser.parse("/command x").trigger, nil)
+        XCTAssertEqual(selection.parser.parse("/uuid").providerID, "utils")
     }
 
     // MARK: - Selection and routing
