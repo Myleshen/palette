@@ -386,8 +386,15 @@ trigger word:
 | `/web <query>` | saved web apps; type a domain to add one |
 | `/cron [query]` | scheduled scripts from `cron.toml`: list/filter, `add`, run now, view output, enable/disable, delete |
 | `/bookmark <query>` | bookmarks from `bookmarks.toml`, opened as normal browser windows |
-| `/emoji <query>` | emoji picker |
-| `/sys <query>` | settings, lock, sleep, trash, reload, quit |
+| `/emoji <query>` | emoji picker; recently and frequently used emoji rank first |
+| `/sys <query>` | lock, sleep, log out, screen saver, volume, mute, dark/light mode, Wi-Fi, eject volumes, empty trash, reload, quit |
+| `/ps <query>` | running processes by name, PID or arguments; confirmed SIGTERM/SIGKILL |
+| `/dict <word>` | system dictionary definition, copied with Enter |
+| `/now` | current Music or Spotify track; play/pause, next, previous |
+| `/contact <query>` | contacts by name, email or phone; email or copy details |
+| `/cal <query>` | upcoming calendar events for the next 14 days |
+| `/rem <query>` | incomplete reminders, soonest due first |
+| `/menu <query>` | frontmost app's menu bar commands via Accessibility |
 | `/theme <query>` | switch themes live |
 | `/calc <expr>` | calculator (also works unprefixed) |
 | `/timer <duration>` | countdown timer: `25m`, `1h30m`, `1:30`, or stop |
@@ -421,6 +428,15 @@ triggers keep working alongside the generic trigger. `/clip` (clipboard) and
 `/apps` (app index) stay kernel providers, as do `/shots` and `/ocr`; `/shot`
 and `/rec` are bundled capture plugins whose UI and permissions stay in the
 kernel.
+
+Some utility providers ask macOS for privacy access the first time you use
+them: `/contact` needs Contacts, `/cal` needs Calendars, `/rem` needs
+Reminders, `/menu` needs Accessibility, and `/now` plus the `/sys` volume,
+appearance and log-out commands send Apple events to Music, Spotify or System
+Events. Palette asks only when the command runs; a denied permission shows a
+row saying where to allow it in System Settings → Privacy & Security.
+Bluetooth toggling is not included because macOS has no built-in command-line
+switch for it.
 
 Unprefixed queries search apps (always) plus exactly the providers listed in
 `[providers] global` (default `calc`, `search`, `web`, `win`, `zj`,

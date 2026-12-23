@@ -1195,8 +1195,11 @@ public final class SearchController: ObservableObject, HostBridge {
     /// frecency only for a successful non-transient action.
     public func runSocketAction(item: PaletteItem, action: PaletteAction) async -> PaletteActionResult {
         let result = await perform(item: item, action: action)
-        if result.ok && !isTransientAction(action) {
-            try? await store.recordUse(stableID: item.stableID, provider: item.providerID)
+        if result.ok {
+            await registry.didPerform(item: item, action: action)
+            if !isTransientAction(action) {
+                try? await store.recordUse(stableID: item.stableID, provider: item.providerID)
+            }
         }
         return result
     }
@@ -1209,7 +1212,10 @@ public final class SearchController: ObservableObject, HostBridge {
             guard let self else { return }
             // Act first: the frecency write must not sit between Enter and the
             // window opening or the clipboard being written.
-            _ = await self.perform(item: item, action: action)
+            let result = await self.perform(item: item, action: action)
+            if result.ok {
+                await self.registry.didPerform(item: item, action: action)
+            }
             if !isTransient {
                 try? await self.store.recordUse(stableID: item.stableID, provider: item.providerID)
                 if let prefixHash, self.configuration.learningEnabled {

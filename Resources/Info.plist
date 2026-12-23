@@ -32,7 +32,17 @@
 		<true/>
 	</dict>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Palette sends commands to Terminal for provider installation and shell actions.</string>
+	<string>Palette sends commands to Terminal for provider installation and shell actions, to Music and Spotify for /now playback controls, and to System Events for system commands like volume and appearance.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Palette lists upcoming events when you use the /cal command.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Palette lists upcoming events when you use the /cal command.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Palette searches your contacts when you use the /contact command to email or copy contact details.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Palette lists incomplete reminders when you use the /rem command.</string>
+	<key>NSRemindersUsageDescription</key>
+	<string>Palette lists incomplete reminders when you use the /rem command.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
