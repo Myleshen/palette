@@ -14,6 +14,8 @@ actor ClipboardSearchIndex {
         let folded: String
         let pinned: Bool
         let createdAt: Date
+        /// Folded tags, used both for search scoring and `tag:` filters.
+        let keywords: [String]
     }
 
     /// Same pathological cap the old per-keystroke scan had.
@@ -50,23 +52,26 @@ actor ClipboardSearchIndex {
     /// text's own prefix, so folding it again would only double the per-query
     /// scan; files and images get a label the body does not contain.
     private static func entry(for row: ClipboardSearchRow) -> Entry {
+        let tags = row.keywords.map(Ranking.normalize)
+        let tagFold = tags.joined(separator: " ")
         let folded: String
         switch row.kind {
         case .text:
-            folded = Ranking.normalize("\(row.textPrefix) text")
+            folded = Ranking.normalize("\(row.textPrefix) text \(tagFold)")
         case .files:
             let first = row.textPrefix.split(separator: "\n").first.map(String.init)
             let title = first.map { ($0 as NSString).lastPathComponent } ?? "Files"
-            folded = Ranking.normalize("\(title) \(row.textPrefix) files")
+            folded = Ranking.normalize("\(title) \(row.textPrefix) files \(tagFold)")
         case .image:
-            folded = Ranking.normalize("Image \(row.imageWidth)×\(row.imageHeight) PNG image")
+            folded = Ranking.normalize("Image \(row.imageWidth)×\(row.imageHeight) PNG image \(tagFold)")
         }
         return Entry(
             id: row.id,
             kind: row.kind,
             folded: folded,
             pinned: row.pinned,
-            createdAt: row.createdAt
+            createdAt: row.createdAt,
+            keywords: tags
         )
     }
 }
