@@ -10,11 +10,14 @@ public struct BrowserSearchDependencies: Sendable {
     public init(
         home: URL = FileManager.default.homeDirectoryForCurrentUser,
         now: Date = Date(),
-        tabReader: any BrowserTabReading = AppleScriptTabReader()
+        tabReader: (any BrowserTabReading)? = nil
     ) {
         self.home = home
         self.now = now
-        self.tabReader = tabReader
+        self.tabReader = tabReader ?? CompositeTabReader(
+            appleScript: AppleScriptTabReader(),
+            gecko: GeckoSessionTabReader(home: home)
+        )
     }
 }
 
@@ -119,10 +122,16 @@ public enum BrowserCore {
         }
         var rows: [PluginRow] = Array(matched.prefix(cap)).enumerated().map { index, tab in
             let title = BrowserText.title(tab.title, fallback: tab.url)
+            var subtitleParts = [tab.browser.displayName]
+            if let window = tab.window?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !window.isEmpty {
+                subtitleParts.append(window)
+            }
+            subtitleParts.append(tab.url)
             return makeRow(
                 id: "browser:tab:\(tab.browser.rawValue):\(tab.url)",
                 title: title,
-                subtitle: "\(tab.browser.displayName) · \(tab.url)",
+                subtitle: subtitleParts.joined(separator: " · "),
                 icon: "macwindow",
                 badge: "TAB",
                 score: 1_000 - Double(index),
@@ -139,7 +148,7 @@ public enum BrowserCore {
                 rows.append(infoRow(
                     id: "browser:tabs:none",
                     title: "No supported browser is running",
-                    subtitle: "Open Safari, Chrome, Chromium, Brave, Edge, Arc or Helium, then retry /tabs.",
+                    subtitle: "Open Safari, Chrome, Chromium, Brave, Edge, Arc, Helium, Firefox, Zen, LibreWolf, Waterfox or Floorp, then retry /tabs.",
                     icon: "macwindow",
                     badge: "TABS"
                 ))
@@ -196,6 +205,17 @@ public enum BrowserCore {
                 subtitle: message,
                 badge: "TABS"
             )
+        case .unreadable:
+            let detail = failure.message.trimmingCharacters(in: .whitespacesAndNewlines)
+            let message = detail.isEmpty
+                ? "\(name) session data could not be read."
+                : "\(name) session data was skipped: \(detail)"
+            return errorRow(
+                id: "browser:tabs:issue:\(failure.browser.rawValue):unreadable",
+                title: "Could not read \(name) tabs",
+                subtitle: message,
+                badge: "TABS"
+            )
         }
     }
 
@@ -242,6 +262,21 @@ public enum BrowserCore {
                 issues.append(historyIssueRow(browser: .safari, error: error))
             }
         }
+        for browser in BrowserSource.geckoFamily {
+            for file in paths.geckoDatabaseFiles(for: browser) {
+                filesFound += 1
+                do {
+                    entries.append(contentsOf: try BrowserHistoryReader.geckoEntries(
+                        from: file,
+                        browser: browser,
+                        query: query,
+                        limit: cap
+                    ))
+                } catch {
+                    issues.append(historyIssueRow(browser: browser, error: error))
+                }
+            }
+        }
 
         entries = entries.filter { BrowserURL.isOpenable($0.url) }
         entries = dedupeHistory(entries)
@@ -275,7 +310,7 @@ public enum BrowserCore {
                 rows.append(infoRow(
                     id: "browser:history:none",
                     title: "No browser history found",
-                    subtitle: "Looked in Chrome, Chromium, Brave, Edge, Arc, Helium and Safari profiles.",
+                    subtitle: "Looked in Chrome, Chromium, Brave, Edge, Arc, Helium, Safari, Firefox, Zen, LibreWolf, Waterfox and Floorp profiles.",
                     icon: "clock",
                     badge: "HISTORY"
                 ))
@@ -324,10 +359,10 @@ public enum BrowserCore {
         let name = browser.displayName
         let message = (readError?.errorDescription ?? error.localizedDescription)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        if browser == .safari, readError?.isPermissionProblem == true {
+        if readError?.isPermissionProblem == true, browser == .safari || browser.isGecko {
             return errorRow(
-                id: "browser:history:issue:safari:privacy",
-                title: "Safari history needs Full Disk Access",
+                id: "browser:history:issue:\(browser.rawValue):privacy",
+                title: "\(name) history needs Full Disk Access",
                 subtitle: "Open System Settings → Privacy & Security → Full Disk Access, enable Palette, then retry /history. (\(message))",
                 badge: "HISTORY"
             )
@@ -397,6 +432,19 @@ public enum BrowserCore {
                 }
             }
         }
+        for browser in BrowserSource.geckoFamily {
+            for file in paths.geckoDatabaseFiles(for: browser) {
+                filesFound += 1
+                do {
+                    bookmarks.append(contentsOf: try BrowserBookmarksReader.geckoBookmarks(
+                        from: file,
+                        browser: browser
+                    ))
+                } catch {
+                    issues.append(bookmarkIssueRow(browser: browser, error: error, isSafariRead: false))
+                }
+            }
+        }
 
         bookmarks = bookmarks.filter { BrowserURL.isOpenable($0.url) }
         var seen = Set<String>()
@@ -441,7 +489,7 @@ public enum BrowserCore {
                 rows.append(infoRow(
                     id: "browser:bookmarks:none",
                     title: "No browser bookmarks found",
-                    subtitle: "Looked in Chrome, Chromium, Brave, Edge, Arc, Helium and Safari profiles.",
+                    subtitle: "Looked in Chrome, Chromium, Brave, Edge, Arc, Helium, Safari, Firefox, Zen, LibreWolf, Waterfox and Floorp profiles.",
                     icon: "bookmark",
                     badge: "BOOKMARK"
                 ))
@@ -486,6 +534,16 @@ public enum BrowserCore {
                 id: "browser:bookmarks:issue:safari:malformed",
                 title: "Could not parse Safari bookmarks",
                 subtitle: "Safari Bookmarks.plist could not be read: \(trimmed)",
+                badge: "BOOKMARK"
+            )
+        }
+        if browser.isGecko,
+           let readError = error as? BrowserReadError,
+           readError.isPermissionProblem {
+            return errorRow(
+                id: "browser:bookmarks:issue:\(browser.rawValue):privacy",
+                title: "\(name) bookmarks need Full Disk Access",
+                subtitle: "Open System Settings → Privacy & Security → Full Disk Access, enable Palette, then retry /books. (\(trimmed))",
                 badge: "BOOKMARK"
             )
         }

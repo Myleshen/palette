@@ -5,11 +5,13 @@ public struct BrowserTab: Equatable, Sendable {
     public var browser: BrowserSource
     public var title: String
     public var url: String
+    public var window: String?
 
-    public init(browser: BrowserSource, title: String, url: String) {
+    public init(browser: BrowserSource, title: String, url: String, window: String? = nil) {
         self.browser = browser
         self.title = title
         self.url = url
+        self.window = window
     }
 }
 
@@ -17,6 +19,7 @@ public enum BrowserTabFailureKind: Equatable, Sendable {
     case permissionDenied
     case timeout
     case scriptFailed
+    case unreadable
 }
 
 public struct BrowserTabFailure: Equatable, Sendable {
@@ -132,7 +135,7 @@ public struct AppleScriptTabReader: BrowserTabReading {
 
     public static func currentlyRunningBrowsers() -> [BrowserSource] {
         let apps = NSWorkspace.shared.runningApplications
-        return BrowserSource.allSources.filter { browser in
+        return BrowserSource.appleScriptSources.filter { browser in
             apps.contains { app in
                 app.bundleIdentifier == browser.bundleIdentifier
                     || app.localizedName == browser.displayName
@@ -186,7 +189,9 @@ public struct AppleScriptTabReader: BrowserTabReading {
     }
 
     public func readOpenTabs() async -> BrowserTabReadResult {
-        let browsers = runningBrowsers().sorted { $0.order < $1.order }
+        let browsers = runningBrowsers()
+            .filter { BrowserSource.appleScriptSources.contains($0) }
+            .sorted { $0.order < $1.order }
         guard !browsers.isEmpty else { return BrowserTabReadResult() }
 
         var outcomes: [BrowserSource: AppleScriptOutcome] = [:]

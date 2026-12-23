@@ -514,17 +514,21 @@ directories the same way in app and CLI.
 | `shot` | `capture` | `shot` | `Resources/Plugins/shot/plugin.toml` · `capture-plugin` | permissions `files.read`, `notify`; priority 47 |
 | `rec` | `capture` | `rec` | `Resources/Plugins/rec/plugin.toml` · `capture-plugin` | permissions `files.read`, `notify`; priority 47 |
 | `utils` | `command` | `uuid`, `hash`, `epoch`, `base64`, `jwt`, `url` | `Resources/Plugins/utils/plugin.toml` · `utils-plugin` | no permissions; priority 52 |
-| `browser` | `command` | `tabs`, `history`, `books`, `bmarks` | `Resources/Plugins/browser/plugin.toml` · `browser-plugin` | no manifest permissions; tabs use macOS Automation for running browsers (Safari, Chrome, Chromium, Brave, Edge, Arc, Helium), history/bookmarks read Chromium profiles and Safari read-only (Safari needs Full Disk Access); priority 50 |
+| `browser` | `command` | `tabs`, `history`, `books`, `bmarks` | `Resources/Plugins/browser/plugin.toml` · `browser-plugin` | no manifest permissions; Safari/Chromium-family tabs use macOS Automation for running browsers (Safari, Chrome, Chromium, Brave, Edge, Arc, Helium), Firefox-family tabs come from sessionstore (Firefox, Zen, LibreWolf, Waterfox, Floorp), history/bookmarks read Chromium profiles, Safari and Gecko `places.sqlite` read-only (Safari and Gecko DBs need Full Disk Access if blocked); priority 50 |
 
 `browser` is the command-capability plugin for browser data. `/tabs` reads open
-tabs from running browsers through AppleScript and never launches or activates
-a browser; `/history` reads Chromium `History` SQLite databases and Safari
-`History.db` newest-first with a bounded row count; `/books` and `/bmarks` read
-Chromium `Bookmarks` JSON and Safari `Bookmarks.plist` with folder paths in the
-subtitle. Locked History databases are copied to a temporary directory before
-reading; browser files are never written. Failures and Automation/Full Disk
-Access denials appear as visible error rows telling you where to grant access
-in System Settings → Privacy & Security.
+tabs from running Safari and Chromium-family browsers through AppleScript, and
+reads Firefox-family sessions (Firefox, Zen, LibreWolf, Waterfox, Floorp) from
+`sessionstore-backups` (`mozLz4` or plain JSON) without AppleScript; it never
+launches or activates a browser. `/history` reads Chromium `History` SQLite
+databases, Safari `History.db` and Gecko `places.sqlite` newest-first with a
+bounded row count; `/books` and `/bmarks` read Chromium `Bookmarks` JSON, Safari
+`Bookmarks.plist` and Gecko `places.sqlite` with folder paths in the subtitle.
+Locked history and places databases are copied to a temporary directory before
+reading; browser files are never written. Gecko profile discovery is
+case-tolerant under `~/Library/Application Support` and honours `profiles.ini`.
+Failures and Automation/Full Disk Access denials appear as visible error rows
+telling you where to grant access in System Settings → Privacy & Security.
 
 `clipboard` (`/clip`) and `appindex` (`/apps`) remain kernel-implemented and
 have no bundled plugin; `/shots` and `/ocr` also stay kernel providers. Capture
