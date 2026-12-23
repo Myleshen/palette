@@ -68,6 +68,18 @@ define assemble_bundle
 	chmod +x "$(1)/Contents/Resources/Plugins/utils/utils-plugin"
 	cp "$(3)/BrowserPlugin" "$(1)/Contents/Resources/Plugins/browser/browser-plugin"
 	chmod +x "$(1)/Contents/Resources/Plugins/browser/browser-plugin"
+	cp "$(3)/PDFPlugin" "$(1)/Contents/Resources/Plugins/pdf/pdf-plugin"
+	chmod +x "$(1)/Contents/Resources/Plugins/pdf/pdf-plugin"
+	cp "$(3)/ImagePlugin" "$(1)/Contents/Resources/Plugins/image/image-plugin"
+	chmod +x "$(1)/Contents/Resources/Plugins/image/image-plugin"
+	cp "$(3)/ArchivePlugin" "$(1)/Contents/Resources/Plugins/archive/archive-plugin"
+	chmod +x "$(1)/Contents/Resources/Plugins/archive/archive-plugin"
+	cp "$(3)/ChecksumPlugin" "$(1)/Contents/Resources/Plugins/checksum/checksum-plugin"
+	chmod +x "$(1)/Contents/Resources/Plugins/checksum/checksum-plugin"
+	cp "$(3)/DedupePlugin" "$(1)/Contents/Resources/Plugins/dedupe/dedupe-plugin"
+	chmod +x "$(1)/Contents/Resources/Plugins/dedupe/dedupe-plugin"
+	cp "$(3)/BatchRenamePlugin" "$(1)/Contents/Resources/Plugins/batch-rename/batch-rename-plugin"
+	chmod +x "$(1)/Contents/Resources/Plugins/batch-rename/batch-rename-plugin"
 	@# Nested executables are signed bottom-up themselves (no --deep), so a
 	@# Developer ID build notarizes and an ad-hoc one still has valid seals.
 	for plugin in \
@@ -80,7 +92,13 @@ define assemble_bundle
 		"shot/capture-plugin" \
 		"rec/capture-plugin" \
 		"utils/utils-plugin" \
-		"browser/browser-plugin"; do \
+		"browser/browser-plugin" \
+		"pdf/pdf-plugin" \
+		"image/image-plugin" \
+		"archive/archive-plugin" \
+		"checksum/checksum-plugin" \
+		"dedupe/dedupe-plugin" \
+		"batch-rename/batch-rename-plugin"; do \
 		codesign --force --sign "$(5)" $(if $(filter -,$(5)),,--options runtime --timestamp) "$(1)/Contents/Resources/Plugins/$$plugin" || exit 1; \
 	done
 endef

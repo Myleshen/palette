@@ -98,8 +98,10 @@ Newline-delimited JSON-RPC 2.0 over stdio, one request or response per line.
 ### 3.2 Handshake
 
 1. The host spawns `entry` (argv, no shell) with `cwd` at the plugin directory,
-   a sanitized environment plus `PALETTE_PLUGIN_ID` and `PALETTE_CONFIG_DIR`.
-   Plugins do not receive the CLI socket path.
+   a sanitized environment plus `PALETTE_PLUGIN_ID`, `PALETTE_CONFIG_DIR` and
+   `PALETTE_STATE_DIR` (the host's resolved state directory, so app-owned
+   plugin reports land beside Palette's own state). Plugins do not receive the
+   CLI socket path.
 2. Plugin → host `initialize` **notification**: what the plugin is and what it
    implements.
 3. Host → plugin `initialize` **request**: what the user granted. The manifest
@@ -150,6 +152,8 @@ silent downgrade and no "best effort" parse.
 | `revealPath` | request | `path` | `{ok}` (requires `files.read`) |
 | `capture` | request | `op` (`state`/`begin`/`stop`/`recognize`), `mode?`, `annotate?`, `openLink?` | state object, `{ok, path?}`, or `{message?}` (begin/stop/recognize require `notify`; capture UI stays in the kernel) |
 | `prompt` | request | `kind` (`text`/`secure_text`/`confirm`), `title`, `placeholder?`, `validation?` | `{value, cancelled}` |
+| `pickFiles` | request | `title?`, `multiple?`, `extensions?[]` (no dots) | `{paths[], cancelled}` (native file picker; no permission) |
+| `pickDirectory` | request | `title?` | `{path?, cancelled}` (native folder chooser; no permission) |
 | `theme` | request | `op` (`current`/`list`) | `{id?, themes?}` |
 | `confirm` | request | `title`, `message?`, `confirmTitle?`, `destructive?` | `{confirmed}` |
 | `secret` | request | `op` (`get`/`set`/`delete`), `key`, `value?` | `{value?}` |
@@ -383,10 +387,16 @@ all unless it calls host services. Multiple plugins claiming the same command
 trigger use the ordinary precedence (`[plugins.prefer]` by trigger, then higher
 `priority`, then the lexicographically smaller `id`) and produce a collision
 warning; the loser stays callable through its other triggers. Bundled
-implementations: `utils` (`uuid`, `hash`, `epoch`, `base64`, `jwt`, `url`) and
+implementations: `utils` (`uuid`, `hash`, `epoch`, `base64`, `jwt`, `url`),
 `browser` (`tabs`, `history`, `books`, `bmarks`; Safari/Chromium tabs via
 Automation, Firefox-family tabs via sessionstore, history/bookmarks read-only
-from Chromium profiles, Safari and Firefox-family `places.sqlite`).
+from Chromium profiles, Safari and Firefox-family `places.sqlite`), and the
+3.3.0 file-tool plugins `pdf` (`pdf`), `image` (`image`), `archive` (`zip`),
+`checksum` (`checksum`), `dedupe` (`dupes`) and `batch-rename` (`rename`).
+`pickFiles` and `pickDirectory` are user-mediated native pickers
+(`NSOpenPanel`): hosts without a picker return `cancelled: true` (as
+`PluginTester` does), and no permission is required because the user chooses
+the paths.
 
 ## 5. Manifest
 
@@ -463,12 +473,14 @@ dropping the plugin silently.
   `ghi`, `gha`, `ghn`, `ghr`, `ghb`), `neo`/`neof` (`files`: `edit`/`editf`),
   `snip` (`snippets`: `snip`), `theme` (`theme`: `theme`), `shot`/`rec`
   (`capture`: `shot`/`rec`), `utils` (`command`: `uuid`, `hash`, `epoch`,
-  `base64`, `jwt`, `url`) and `browser` (`command`: `tabs`, `history`, `books`,
+  `base64`, `jwt`, `url`), `browser` (`command`: `tabs`, `history`, `books`,
   `bmarks`; open tabs via AppleScript Automation for running Safari/Chromium
   browsers plus Firefox-family sessionstore (Firefox, Zen, LibreWolf, Waterfox,
   Floorp), history and bookmarks read-only from Chromium profiles, Safari and
   Firefox-family `places.sqlite`, with Safari and Gecko DBs needing Full Disk
-  Access if blocked). `shot` and `rec` share priority 47, so the id
+  Access if blocked), and the file-tool command plugins `pdf` (`pdf`), `image`
+  (`image`), `archive` (`zip`), `checksum` (`checksum`), `dedupe` (`dupes`) and
+  `batch-rename` (`rename`). `shot` and `rec` share priority 47, so the id
   tie-break selects `rec` for `/cap`; select `shot` via `[capabilities]` or
   `[plugins.prefer]`. `clipboard` and `appindex` stay kernel providers, as do
   `/shots` and `/ocr`. Command triggers are collision-checked with the same
@@ -521,6 +533,11 @@ Declared permissions:
 | `network` | the manifest may claim network use; the kernel does not sandbox it but shows it in consent |
 | `files.read` / `files.write` | rows and actions may touch those paths |
 | `secret.<key>` | `secret.get`/`set`/`delete` for that key only |
+
+`pickFiles` and `pickDirectory` are not permission-gated: the host shows a
+native open panel and only returns paths the user explicitly chose. Plugins
+still declare `files.read`/`files.write`/`notify`/`clipboard` for the host calls
+they make afterwards (`revealPath`, `notify`, `writeClipboard`).
 
 Rows whose `run` or `openPathWith` action the plugin is not allowed to emit are
 dropped before they reach the UI: a plugin must declare and be granted
@@ -681,9 +698,10 @@ What shipped relative to the original RFC, and current known limits:
   render rows and call `capture.begin`/`stop`/`list`/`open`; capture UI, TCC,
   display chooser, annotator, recording bars/boundary and OCR stay in the
   kernel, and `/shots` and `/ocr` remain kernel providers.
-- **Host services.** `openPath`, `revealPath`, `changed` notifications and the
-  `capture` host service were added to the RFC's §3.3 table; `reload` also
-  carries updated settings so plugins reconfigure without restart.
+- **Host services.** `openPath`, `revealPath`, `pickFiles`, `pickDirectory`,
+  `changed` notifications and the `capture` host service were added to the
+  RFC's §3.3 table; `reload` also carries updated settings so plugins
+  reconfigure without restart.
 - **Clients.** `palette` is the `PaletteCLI` product packaged at
   `Palette.app/Contents/Helpers/palette`; the socket is 0600 in a 0700 state
   directory; socket actions resolve only host-cached rows and refuse executing

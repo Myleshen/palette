@@ -35,6 +35,13 @@ command.
 | `FileOperationsTests` | safe file operations validation, collision naming, rename/duplicate/move/copy/trash, plugin action rows, selection batch rows and drag-out payload resolution |
 | `SnippetsPluginTests`, `ThemePluginTests`, `CapturePluginTests` | bundled `snip`, `theme`, `shot` and `rec` plugins, capability ops (`snippets.*`, `theme.*`, `capture.*`), permissions and capture host boundary |
 | `OnePasswordExamplePluginTests` | `Resources/Examples/plugins/sh.1password` copied to a clean plugins directory: manifest validation, `/pw` rows, copy actions, consent denial, missing secret/`op`, `passwords.*` ops with fake `op` |
+| `FileToolsCoreTests` | shared file-tool helpers: collision-safe `name 2` naming, atomic temp+rename writes and cleanup, natural filename ordering, trigger/row filtering, ImageIO decode/encode/orientation/quality, SHA-256 helper, picker/prompt helper cancellation and validation |
+| `PDFPluginTests` | bundled `pdf` plugin: manifest/rows, split all/ranges and bad ranges, extract pages order, merge natural order + errors, add/remove password round trip (wrong/mismatch/empty, rotation preserved, secrets never in messages), images→PDF page sizes, rotate, delete pages, extract text, compress fallback/no-bigger-file invariant, locked/corrupt inputs |
+| `ImagePluginTests` | bundled `image` plugin: manifest/rows, convert PNG/JPEG/HEIC/TIFF with defaults and collision safety, quality/format validation, resize aspect/downscale limits, compress quality + honest no-shrink fallback, EXIF orientation |
+| `ArchivePluginTests` | bundled `archive` plugin: manifest/rows, zip file/folder + unzip round trips, collision-safe names, invalid/empty archives, traversal entry validation, escaping-symlink rejection with temp cleanup, picker cancellation |
+| `ChecksumPluginTests` | bundled `checksum` plugin: manifest/rows, SHA-256/SHA-1/MD5 known vectors, 3 MiB streaming match against one-shot CryptoKit, clipboard copy + all-hash notification, missing-file/cancel errors |
+| `DedupePluginTests` | bundled `dedupe` plugin: manifest/rows, size+SHA-256 grouping, hidden/symlink skipping, top-level vs recursive scope, state-dir report contents and collision-safe naming, empty result, empty-file duplicates, validation errors |
+| `BatchRenamePluginTests` | bundled `batch-rename` plugin: manifest/rows, prefix/suffix/replace/number modes, natural-order numbering and padding, preview confirm/decline, collision-safe names against dirs and sibling files, hidden/folder/symlink skipping, case-only rename and validation errors |
 | `CapabilityRegistryTests` | generic triggers, `[capabilities]` selection, fallback reasons, precedence, placeholder rows and Settings picker state |
 | `PaletteSocketTests`, `PaletteSocketBackendJSONTests` | Unix socket protocol/server/client/backend: handshake, search/watch/cancel/action/plugins/clipboard/theme, 0600 socket/0700 dir and JSON row codec |
 | `PaletteCLITests`, `PaletteMCPTests` | headless `PaletteCLI` parsing/dispatch, exit codes, local `plugins validate`, hermetic git install, `skills list|path|install`, MCP initialize/ping/tools/list/tools/call |
@@ -99,6 +106,13 @@ swift test --filter SnippetsPluginTests
 swift test --filter ThemePluginTests
 swift test --filter CapturePluginTests
 swift test --filter OnePasswordExamplePluginTests
+swift test --filter FileToolsCoreTests
+swift test --filter PDFPluginTests
+swift test --filter ImagePluginTests
+swift test --filter ArchivePluginTests
+swift test --filter ChecksumPluginTests
+swift test --filter DedupePluginTests
+swift test --filter BatchRenamePluginTests
 swift test --filter PaletteSocketTests
 swift test --filter PaletteCLITests
 swift test --filter PaletteMCPTests
@@ -761,6 +775,22 @@ Run `make run`, then work through this list. Items marked ⚠ require permission
       falls back with a visible reason row. Changes apply without a restart.
 - [ ] `build/Palette.app/Contents/Helpers/palette plugins validate` accepts the
       bundled and example manifests; `plugins list` works while Palette runs.
+- [ ] File-tool plugins (3.3.0) use native pickers and show visible results:
+      `/pdf` lists 10 tools; Split PDF on a 3-page PDF (`all` and `1-2,3`) writes
+      beside the source without overwriting on repeat; Extract Pages, Merge
+      PDFs (multi-select, natural order), Add Password / Remove Password
+      (`secure_text`, wrong password errors, copy opens without a password),
+      Images to PDF, Rotate, Delete Pages, Extract Text and Compress (either a
+      smaller verified copy or an honest "Kept original" message).
+      `/image` converts PNG/JPEG/HEIC/TIFF, resizes with aspect kept, and
+      compress only writes when smaller. `/zip` zips a file and a folder and
+      unzips beside the archive; garbage `.zip` is rejected. `/checksum` copies
+      SHA-256 and lists SHA-256/SHA-1/MD5 in the notification. `/dupes` writes
+      a report under `$PALETTE_STATE_DIR/filetools/dedupe/` and deletes
+      nothing. `/rename` shows the preview/count confirm, renames on confirm,
+      leaves files alone on cancel, and bumps colliding names to `name 2`.
+      Cancelling any picker exits quietly with "Cancelled". `palette plugins
+      test` reports the pickers as cancelled instead of failing.
 - [ ] `palette skills list` names `palette` and `palette-plugin`; `skills path`
       points at the bundled skills directory; `skills install palette --dir
       <tmp>` copies it and refuses to overwrite without `--force`.

@@ -746,9 +746,24 @@ public protocol HostBridge: AnyObject, Sendable {
     /// OCRs the last screenshot; copies the text or opens the first link and
     /// returns the user-facing outcome message.
     func recognizeLastScreenshot(openLink: Bool) async -> String?
+    /// Shows a native open panel for files. Extensions (without dots) filter
+    /// the selectable types; an empty list allows any file. Returns nil when
+    /// the user cancels or the host has no picker.
+    func pickFiles(title: String, multiple: Bool, extensions: [String]) async -> [String]?
+    /// Shows a native folder chooser. Returns nil when cancelled or unavailable.
+    func pickDirectory(title: String) async -> String?
 }
 
 public extension HostBridge {
+    /// Hosts without a native picker report a cancelled pick.
+    func pickFiles(title: String, multiple: Bool, extensions: [String]) async -> [String]? {
+        nil
+    }
+
+    func pickDirectory(title: String) async -> String? {
+        nil
+    }
+
     /// Hosts without inline validation accept the value unvalidated; providers
     /// still re-check it before acting.
     func prompt(

@@ -398,6 +398,84 @@ final class PluginAuthoringTests: XCTestCase {
         XCTAssertTrue(allowed.output.contains("ok {}"), allowed.output)
     }
 
+    func testTesterCancelsNativePickersSafely() throws {
+        try requirePython3()
+        let root = try makeRoot()
+        let directory = root.appendingPathComponent("pickerhost", isDirectory: true)
+        let script = #"""
+        #!/usr/bin/env python3
+        import json, os, sys
+
+        def send(obj):
+            sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\n")
+            sys.stdout.flush()
+
+        def read():
+            line = sys.stdin.readline()
+            if not line:
+                return None
+            line = line.strip()
+            return {} if not line else json.loads(line)
+
+        send({"jsonrpc": "2.0", "method": "initialize", "params": {
+            "protocol": 1,
+            "plugin": {"id": "pickerhost", "name": "Picker Host", "version": "1.0.0"},
+            "capabilities": ["snippets"],
+            "triggers": [{"trigger": "hello", "capability": "snippets"}],
+        }})
+        message = read()
+        while message is not None and not (message.get("method") == "initialize" and "id" in message):
+            message = read()
+        if message is None:
+            sys.exit(1)
+        send({"jsonrpc": "2.0", "id": message["id"], "result": {"protocol": 1, "ok": True}})
+
+        def host_call(request_id, method, params):
+            send({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+            while True:
+                reply = read()
+                if reply is None:
+                    return None
+                if reply == {}:
+                    continue
+                if "method" in reply:
+                    if "id" in reply:
+                        send({"jsonrpc": "2.0", "id": reply["id"], "result": {"ok": True}})
+                    continue
+                if reply.get("id") == request_id:
+                    if "error" in reply:
+                        return {"error": reply["error"].get("code")}
+                    return reply.get("result", {})
+
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            message = json.loads(line)
+            method = message.get("method")
+            request_id = message.get("id")
+            if method == "search" and request_id is not None:
+                picked = host_call("p1", "pickFiles", {
+                    "title": "Choose PDFs", "multiple": True, "extensions": ["pdf"],
+                }) or {}
+                folder = host_call("p2", "pickDirectory", {"title": "Choose Folder"}) or {}
+                files_ok = picked.get("cancelled") is True and picked.get("paths") == []
+                dir_ok = folder.get("cancelled") is True and folder.get("path") is None
+                title = "files_cancelled=%s dir_cancelled=%s" % (str(files_ok).lower(), str(dir_ok).lower())
+                send({"jsonrpc": "2.0", "id": request_id, "result": {
+                    "items": [{"id": "picker:1", "title": title}],
+                    "partial": False,
+                }})
+            elif request_id is not None and method is not None:
+                send({"jsonrpc": "2.0", "id": request_id, "result": {"ok": True}})
+        """#
+        try writePlugin(directory: directory, id: "pickerhost", script: script)
+
+        let report = try PluginTester.run(PluginTestOptions(pluginDirectory: directory, query: "hi", timeout: 8))
+        XCTAssertTrue(report.initialized, report.output)
+        XCTAssertTrue(report.output.contains("files_cancelled=true dir_cancelled=true"), report.output)
+    }
+
     func testTesterReportsNonJSONStdoutLineNumber() throws {
         try requirePython3()
         let root = try makeRoot()

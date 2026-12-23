@@ -589,6 +589,12 @@ public enum PluginTester {
             }
             return result(.object(["value": .string(""), "cancelled": .bool(true)]))
 
+        case "pickFiles":
+            return result(.object(["paths": .array([]), "cancelled": .bool(true)]))
+
+        case "pickDirectory":
+            return result(.object(["cancelled": .bool(true)]))
+
         case "confirm":
             guard params["title"]?.stringValue != nil else {
                 return invalidParams("confirm.title must be a string")

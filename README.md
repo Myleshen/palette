@@ -58,6 +58,7 @@ Where each headline feature landed. Every fix, and everything before 1.8, is in
 
 | Feature | Version |
 |---|---|
+| Bundled PDF toolkit (`/pdf`), image tools (`/image`), archive (`/zip`), checksums (`/checksum`), duplicate finder (`/dupes`) and batch rename (`/rename`) command plugins; native file/folder picker host service | 3.3.0 |
 | Plugin command capability + `/utils`, native file search/ranking/ops, Calculator 2.0, clipboard history upgrades, snippet auto-expansion, selection actions, quicklinks/`palette://`, system/process/dictionary/contacts/calendar/reminders/menus/now-playing, browser tabs/history/bookmarks plugin, TCC/updates/signing/CI polish | 3.2.0-beta.2 |
 | Agent operations policy/approval/audit, app-surface CLI/MCP tools (snippets, bookmarks, web apps, cron, agent), plugin scaffolding/test harness, prerelease tags from pushed branches | 3.1.0 |
 | Provider/plugin platform — JSON-RPC 2.0 plugins, capabilities, bundled Swift plugins, Settings → Plugins, `palette` CLI/socket/MCP | 3.0.0 |
@@ -1674,6 +1675,31 @@ overrides the bundled one.
 | `rec` | `capture` | `rec` | `capture-plugin`; capture UI stays in kernel |
 | `utils` | `command` | `uuid`, `hash`, `epoch`, `base64`, `jwt`, `url` | `utils-plugin`; offline utilities; no permissions, copy/paste via declarative actions |
 | `browser` | `command` | `tabs`, `history`, `books`, `bmarks` | `browser-plugin`; Safari/Chromium tabs via AppleScript/Automation, Firefox-family tabs via sessionstore (Firefox, Zen, LibreWolf, Waterfox, Floorp), history and bookmarks read-only from Chromium, Safari and Firefox-family profiles (Safari and Gecko `places.sqlite` need Full Disk Access if blocked); no plugin permissions, open/copy via declarative actions |
+| `pdf` | `command` | `pdf` | `pdf-plugin`; PDF toolkit: split, extract pages, merge, add/remove password, images to PDF, rotate, delete pages, extract text, compress; permissions `notify`, `files.read`, `files.write` |
+| `image` | `command` | `image` | `image-plugin`; convert PNG/JPEG/HEIC/TIFF, downscale, recompress with quality; permissions `notify`, `files.read`, `files.write` |
+| `archive` | `command` | `zip` | `archive-plugin`; zip file/folder with `/usr/bin/ditto`, validate and extract `.zip` safely; permissions `notify`, `files.read`, `files.write` |
+| `checksum` | `command` | `checksum` | `checksum-plugin`; streaming SHA-256/SHA-1/MD5, copies SHA-256 to clipboard; permissions `clipboard`, `notify`, `files.read` |
+| `dedupe` | `command` | `dupes` | `dedupe-plugin`; size + SHA-256 duplicate groups in a folder, report under the Palette state dir, never deletes; permissions `notify`, `files.read`, `files.write` |
+| `batch-rename` | `command` | `rename` | `batch-rename-plugin`; prefix, suffix, find/replace or sequential numbering with preview and collision-safe renames; permissions `notify`, `files.read`, `files.write` |
+
+The file-tool plugins use the native host pickers (`pickFiles`/`pickDirectory`,
+bridged to `NSOpenPanel`) so no path typing is needed. Outputs land beside the
+source with collision-safe names (`report 2.pdf`, `folder 2`), writes go
+through a temp file and rename, and every success or error is surfaced through
+a notification plus an invoke result. Passwords use `secure_text` and are never
+logged or stored. `/pdf`: `/pdf` lists Split PDF, Extract Pages, Merge PDFs, Add
+Password, Remove Password, Images to PDF, Rotate Pages, Delete Pages, Extract
+Text and Compress PDF (writes `<name>-compressed.pdf` only when a verified
+copy is smaller; otherwise keeps the original and reports why).
+`/image`: Convert Image, Resize Image, Compress Image.
+`/zip`: Zip File, Zip Folder, Unzip Archive. `/checksum`: File Checksums (the
+notification lists all three hashes and SHA-256 is copied to the clipboard).
+`/dupes`: Find Duplicate Files (hidden files and symlinks are skipped; the
+report is written to `$PALETTE_STATE_DIR/filetools/dedupe/` as
+`duplicates-<UTC stamp>.txt`). `/rename`: Batch Rename Files (previews the
+changes in a confirm dialog, skips hidden files/folders/symlinks, bumps
+colliding names instead of overwriting, and rolls back earlier renames when a
+later rename fails).
 
 `shot` and `rec` share priority 47, so `/cap` picks `rec` by default; choose
 `shot` with `[capabilities] capture = "shot"` or `[plugins.prefer] cap = "shot"`.

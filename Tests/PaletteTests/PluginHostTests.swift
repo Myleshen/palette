@@ -27,8 +27,12 @@ private final class PluginTestBridge: HostBridge, @unchecked Sendable {
     private var imageWritesStorage: [(String, Bool, Int?)] = []
     private var terminalsStorage: [(command: [String], cwd: String?, title: String?)] = []
     private var appliedThemesStorage: [String] = []
+    private var pickFilesStorage: [(title: String, multiple: Bool, extensions: [String])] = []
+    private var pickDirectoryStorage: [String] = []
     var promptReturn: String? = "typed"
     var confirmReturn = true
+    var pickFilesReturn: [String]? = ["/tmp/a.pdf", "/tmp/b.pdf"]
+    var pickDirectoryReturn: String? = "/tmp/folder"
     var clipboardResult: ClipboardReadResult? = ClipboardReadResult(text: "clip-text", concealed: true)
     var currentThemeValue: String? = "catppuccin-mocha"
     var themesValue: [String] = ["a", "b"]
@@ -105,6 +109,20 @@ private final class PluginTestBridge: HostBridge, @unchecked Sendable {
         return true
     }
 
+    func pickFiles(title: String, multiple: Bool, extensions: [String]) async -> [String]? {
+        lock.withLock {
+            pickFilesStorage.append((title, multiple, extensions))
+            return pickFilesReturn
+        }
+    }
+
+    func pickDirectory(title: String) async -> String? {
+        lock.withLock {
+            pickDirectoryStorage.append(title)
+            return pickDirectoryReturn
+        }
+    }
+
     var notifications: [String] { lock.withLock { notificationsStorage } }
     var progress: [String] { lock.withLock { progressStorage } }
     var copies: [String] { lock.withLock { copiesStorage } }
@@ -114,6 +132,8 @@ private final class PluginTestBridge: HostBridge, @unchecked Sendable {
     var imageWrites: [(String, Bool, Int?)] { lock.withLock { imageWritesStorage } }
     var terminals: [(command: [String], cwd: String?, title: String?)] { lock.withLock { terminalsStorage } }
     var appliedThemes: [String] { lock.withLock { appliedThemesStorage } }
+    var pickFilesCalls: [(title: String, multiple: Bool, extensions: [String])] { lock.withLock { pickFilesStorage } }
+    var pickDirectoryCalls: [String] { lock.withLock { pickDirectoryStorage } }
 }
 
 private actor ConsentLog {
@@ -1790,6 +1810,29 @@ final class PluginHostTests: XCTestCase {
             "kind": "secure_text", "title": "Token", "placeholder": "x",
         ])
         XCTAssertEqual(prompt.subtitle, "{\"cancelled\":false,\"value\":\"typed\"}")
+
+        let picked = try await hostcall(plugin, method: "pickFiles", params: [
+            "title": "Pick PDFs", "multiple": true, "extensions": ["pdf", " .PNG "],
+        ])
+        XCTAssertEqual(picked.subtitle, "{\"cancelled\":false,\"paths\":[\"/tmp/a.pdf\",\"/tmp/b.pdf\"]}")
+        XCTAssertEqual(bridge.pickFilesCalls.last?.title, "Pick PDFs")
+        XCTAssertEqual(bridge.pickFilesCalls.last?.multiple, true)
+        XCTAssertEqual(bridge.pickFilesCalls.last?.extensions, ["pdf", "png"])
+
+        bridge.pickFilesReturn = nil
+        let cancelledPick = try await hostcall(plugin, method: "pickFiles", params: ["title": "Pick"])
+        XCTAssertEqual(cancelledPick.subtitle, "{\"cancelled\":true,\"paths\":[]}")
+
+        let pickedDirectory = try await hostcall(plugin, method: "pickDirectory", params: ["title": "Pick Folder"])
+        XCTAssertEqual(pickedDirectory.subtitle, "{\"cancelled\":false,\"path\":\"/tmp/folder\"}")
+        XCTAssertEqual(bridge.pickDirectoryCalls.last, "Pick Folder")
+
+        bridge.pickDirectoryReturn = nil
+        let cancelledDirectory = try await hostcall(plugin, method: "pickDirectory", params: ["title": "Pick Folder"])
+        XCTAssertEqual(cancelledDirectory.subtitle, "{\"cancelled\":true}")
+
+        let badExtensions = try await hostcall(plugin, method: "pickFiles", params: ["extensions": "pdf"])
+        XCTAssertEqual(badExtensions.title, "err -32602")
 
         let read = try await hostcall(plugin, method: "readClipboard", params: [
             "kind": "text", "concealedOk": true,

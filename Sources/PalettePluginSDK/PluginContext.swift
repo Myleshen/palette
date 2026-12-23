@@ -120,6 +120,31 @@ public final class PluginContext: @unchecked Sendable {
         return result.objectValue?["ok"]?.boolValue ?? false
     }
 
+    /// Show the host's native file picker. Returns nil when cancelled or when
+    /// the host has no picker. Extensions are matched without leading dots.
+    public func pickFiles(
+        title: String = "Choose Files",
+        multiple: Bool = false,
+        extensions: [String] = []
+    ) async throws -> [String]? {
+        let result = try await request("pickFiles", params: .object([
+            "title": .string(title),
+            "multiple": .bool(multiple),
+            "extensions": .array(extensions.map { .string($0) }),
+        ]))
+        if result.objectValue?["cancelled"]?.boolValue == true { return nil }
+        let paths = (result.objectValue?["paths"]?.arrayValue ?? []).compactMap(\.stringValue)
+        return paths.isEmpty ? nil : paths
+    }
+
+    /// Show the host's native folder chooser. Returns nil when cancelled.
+    public func pickDirectory(title: String = "Choose Folder") async throws -> String? {
+        let result = try await request("pickDirectory", params: .object(["title": .string(title)]))
+        if result.objectValue?["cancelled"]?.boolValue == true { return nil }
+        guard let path = result.objectValue?["path"]?.stringValue, !path.isEmpty else { return nil }
+        return path
+    }
+
     // MARK: Capture host services
 
     /// Capture engine state: delay, palette visibility, directory and recording status.

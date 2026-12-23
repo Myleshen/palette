@@ -344,6 +344,9 @@ actor PluginRuntime {
         environment.removeValue(forKey: "PALETTE_SOCKET")
         environment["PALETTE_PLUGIN_ID"] = manifest.id
         environment["PALETTE_CONFIG_DIR"] = paths.configDir.path
+        // Plugins that keep app-owned reports (dedupe) resolve the same state
+        // directory as the host, including the debug bundle's isolated dir.
+        environment["PALETTE_STATE_DIR"] = paths.stateDir.path
         for (name, target) in manifest.env where granted.contains(target) {
             let key = String(target.dropFirst(PluginPermissions.secretPrefix.count))
             if let value = try? await store.secret(pluginID: manifest.id, key: key) {
@@ -1234,6 +1237,37 @@ actor PluginRuntime {
                 "value": .string(value ?? ""),
                 "cancelled": .bool(value == nil),
             ])
+        case "pickFiles":
+            let params = request.params?.objectValue ?? [:]
+            let title = params["title"]?.stringValue ?? "Choose Files"
+            let multiple = params["multiple"]?.boolValue ?? false
+            var extensions: [String] = []
+            if let raw = params["extensions"] {
+                guard let array = raw.arrayValue else {
+                    throw invalidParams("pickFiles.extensions must be an array of strings")
+                }
+                for item in array {
+                    guard let value = item.stringValue else {
+                        throw invalidParams("pickFiles.extensions must be an array of strings")
+                    }
+                    let normalized = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                        .lowercased()
+                    if !normalized.isEmpty { extensions.append(normalized) }
+                }
+            }
+            let paths = await bridge.pickFiles(title: title, multiple: multiple, extensions: extensions) ?? []
+            return .object([
+                "paths": .array(paths.map { .string($0) }),
+                "cancelled": .bool(paths.isEmpty),
+            ])
+        case "pickDirectory":
+            let params = request.params?.objectValue ?? [:]
+            let title = params["title"]?.stringValue ?? "Choose Folder"
+            let path = await bridge.pickDirectory(title: title)
+            var object: [String: JSONValue] = ["cancelled": .bool(path == nil || path?.isEmpty == true)]
+            if let path, !path.isEmpty { object["path"] = .string(path) }
+            return .object(object)
         case "confirm":
             let params = try requireParams(request.params)
             guard let title = params["title"]?.stringValue else {
