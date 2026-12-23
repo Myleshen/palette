@@ -1988,6 +1988,10 @@ struct SettingsView: View {
                         Button(release.isChannelSwitch ? "Switch to \(release.channel.title)" : "Update") {
                             onUpdatePalette()
                         }
+                        if !updates.isUpdateNoticeDismissed {
+                            Button("Dismiss Notice") { updates.dismissUpdateNotice() }
+                                .help("Hide the menu-bar update notice for this version")
+                        }
                     }
                     if updates.status == .checking {
                         PaletteSpinner()
@@ -2000,8 +2004,13 @@ struct SettingsView: View {
                 Text(lastCheckedText)
                     .font(.caption)
                     .foregroundStyle(muted)
+                if updates.isUpdateNoticeDismissed {
+                    Text("Update notice dismissed for this version.")
+                        .font(.caption)
+                        .foregroundStyle(muted)
+                }
             } footer: {
-                Text("Palette checks the selected release channel and never installs anything itself. Updates and channel switches run Homebrew in the background; the detached updater survives Palette quitting during a cask switch, logs to update.log in the state folder, and reopens Palette when Homebrew finishes.")
+                Text("Palette checks the selected release channel every 12 hours and never installs anything itself. Updates and channel switches run Homebrew in the background; the detached updater survives Palette quitting during a cask switch, logs to update.log in the state folder, and reopens Palette when Homebrew finishes.")
             }
 
             card("Apps", anchor: "general-apps") {

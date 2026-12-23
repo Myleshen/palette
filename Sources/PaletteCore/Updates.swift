@@ -139,7 +139,7 @@ public enum UpdatePolicy {
     public static let releasesListAPI = URL(string: "https://api.github.com/repos/Myleshen/palette/releases?per_page=30")!
     /// Automatic checks wait this long between attempts. A launch inside the
     /// window reuses the cached answer instead of hitting GitHub.
-    public static let checkInterval: TimeInterval = 24 * 60 * 60
+    public static let checkInterval: TimeInterval = 12 * 60 * 60
 
     /// Beta builds install from the `palette@beta` cask; stable builds use
     /// `palette`. Homebrew stays the update mechanism; Palette only runs this.
@@ -243,7 +243,7 @@ public enum UpdatePolicy {
     }
 
     /// A failed automatic check must not retry on every launch: 15 minutes,
-    /// doubling, capped at the normal daily interval.
+    /// doubling, capped at the normal check interval.
     public static func retryDelay(failures: Int) -> TimeInterval {
         guard failures > 0 else { return 0 }
         let exponent = min(failures - 1, 8)
@@ -258,6 +258,12 @@ public enum UpdatePolicy {
     /// One banner per version; relaunching or checking again stays quiet.
     public static func shouldNotify(version: String, lastNotified: String?) -> Bool {
         version != lastNotified
+    }
+
+    /// The status menu notice stays hidden once dismissed for a version; a
+    /// different version brings it back.
+    public static func shouldShowNotice(version: String, dismissedVersion: String?) -> Bool {
+        version != dismissedVersion
     }
 
     public static func isNewer(_ candidate: String, than current: String) -> Bool {

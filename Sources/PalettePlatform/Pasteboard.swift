@@ -243,6 +243,9 @@ public final class PasteboardService {
 
     /// `stateDir/clipboard-clear.json`. Nil keeps clears in memory only.
     public var stateFile: URL?
+    /// Called right before a TCC Accessibility prompt is requested so the
+    /// launcher can drop below the system dialog.
+    public var onPermissionPrompt: (() -> Void)?
     /// Tests drive paste scheduling without triggering the Accessibility prompt.
     var requestsAccessibility = true
     /// Tests pin the trust answer instead of depending on the runner's grant.
@@ -282,6 +285,7 @@ public final class PasteboardService {
     }
 
     public func requestAccessibility() {
+        onPermissionPrompt?()
         // Native by necessity: macOS owns the TCC permission prompt.
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)

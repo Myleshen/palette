@@ -189,6 +189,12 @@ def read_msg():
         return {}
 
 pre_code = None
+if mode == "silentinit":
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            sys.exit(0)
+
 if mode == "preinit":
     send({"jsonrpc": "2.0", "id": "pre1", "method": "health", "params": {"state": "ready"}})
     while True:
@@ -267,6 +273,21 @@ for line in sys.stdin:
     query = params.get("query", "")
     reqid = params.get("id")
 
+    if mode == "crashonce":
+        marker = os.path.join(os.getcwd(), "crashed.marker")
+        if not os.path.exists(marker):
+            try:
+                with open(marker, "w") as handle:
+                    handle.write("1\n")
+            except Exception:
+                pass
+            sys.stderr.write("crashing once\n")
+            sys.stderr.flush()
+            os._exit(3)
+        send({"jsonrpc": "2.0", "id": mid, "result": {"items": [{
+            "id": "item-1", "title": "Echo: " + query, "subtitle": "pid " + str(os.getpid())
+        }], "partial": False}})
+        continue
     if mode == "stream":
         if query == "error":
             send({"jsonrpc": "2.0", "id": mid, "result": {"items": [], "partial": True}})
@@ -296,6 +317,41 @@ for line in sys.stdin:
             send({"jsonrpc": "2.0", "method": "search", "params": {
                 "id": reqid, "items": [], "partial": False
             }})
+    elif mode == "race":
+        if query == "dup":
+            payload = {"jsonrpc": "2.0", "id": mid, "result": {"items": [{
+                "id": "dup-1", "title": "Dup"
+            }], "partial": False}}
+            send(payload)
+            send(payload)
+            send({"jsonrpc": "2.0", "method": "search", "params": {
+                "id": reqid, "items": [{"id": "late-dup", "title": "Late"}], "partial": False
+            }})
+        elif query == "stale":
+            time.sleep(0.35)
+            send({"jsonrpc": "2.0", "id": mid, "result": {"items": [{
+                "id": "stale-1", "title": "Stale"
+            }], "partial": False}})
+        elif query == "malformed":
+            sys.stdout.write("not json at all\n")
+            sys.stdout.write('{"jsonrpc":"2.0","id":1,"method":""}\n')
+            sys.stdout.write('{"jsonrpc":"2.0","id":2,"result":{"items":[]}}\n')
+            sys.stdout.write('{"jsonrpc":"2.0","method":"search","params":{"id":"bogus","items":[{"id":"bogus","title":"Bogus"}],"partial":false}}\n')
+            sys.stdout.flush()
+            send({"jsonrpc": "2.0", "id": mid, "result": {"items": [{
+                "id": "clean-1", "title": "Clean"
+            }], "partial": False}})
+        elif query == "wrongid":
+            send({"jsonrpc": "2.0", "id": "h999", "result": {"items": [{
+                "id": "wrong", "title": "Wrong"
+            }], "partial": False}})
+            send({"jsonrpc": "2.0", "id": mid, "result": {"items": [{
+                "id": "right", "title": "Right"
+            }], "partial": False}})
+        else:
+            send({"jsonrpc": "2.0", "id": mid, "result": {"items": [{
+                "id": "item-1", "title": "Echo: " + query, "subtitle": "pid " + str(os.getpid())
+            }], "partial": False}})
     elif mode == "slow":
         time.sleep(1.5)
         send({"jsonrpc": "2.0", "id": mid, "result": {
@@ -565,6 +621,41 @@ final class PluginHostTests: XCTestCase {
         let plugin = try provider(host, id: "pre")
         let items = try await plugin.search(SearchRequest(text: "x", limit: 5, isBound: true))
         XCTAssertEqual(items.first?.subtitle, "-32006")
+    }
+
+    func testSilentPluginTimesOutDuringInitializeHandshake() async throws {
+        let root = makeRoot()
+        let paths = try makePaths(root)
+        let store = try makeStore(root)
+        try writePlugin(directory: paths.pluginsDir.appendingPathComponent("silent"), id: "silent", mode: "silentinit")
+        let host = makeHost(
+            paths: paths,
+            store: store,
+            bridge: PluginTestBridge(),
+            options: PluginHostOptions(
+                requestTimeout: .seconds(1),
+                handshakeTimeout: .milliseconds(200),
+                idleTimeout: .seconds(30)
+            )
+        )
+        addTeardownBlock { await host.shutdownAll() }
+        let plugin = try provider(host, id: "silent")
+        let started = Date()
+        do {
+            _ = try await plugin.search(SearchRequest(text: "x", limit: 5, isBound: true))
+            XCTFail("expected handshake timeout")
+        } catch let error as ProviderError {
+            XCTAssertEqual(error, .timedOut)
+        }
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(started), 0.15)
+        if case .failed = host.status(for: "silent") {
+            // Expected: the failed start is surfaced.
+        } else {
+            XCTFail("expected failed status, got \(host.status(for: "silent"))")
+        }
+        XCTAssertTrue(host.diagnostics.contains { $0.message.contains("failed to start") })
+        let running = await host.isProcessRunning(id: "silent")
+        XCTAssertFalse(running, "a timed-out handshake must stop its process")
     }
 
     func testIncompatibleProtocolIsReportedAndNotSearched() async throws {
@@ -1003,6 +1094,73 @@ final class PluginHostTests: XCTestCase {
         XCTAssertTrue(permissionResult.items.contains { $0.title == "Permission required" && $0.badge == "PERMISSION" })
         XCTAssertTrue(permissionResult.diagnostics.contains { $0.message.contains("clipboard permission denied") })
         XCTAssertTrue(host.diagnostics.contains { $0.message.contains("clipboard permission denied") })
+
+        // Direct search: -32001 surfaces as a visible permission row and partial error.
+        do {
+            _ = try await plugin.search(SearchRequest(text: "perm", limit: 5, isBound: true))
+            XCTFail("expected permission error")
+        } catch let error as ProviderError {
+            guard case .partial(let rows, let message) = error else {
+                return XCTFail("expected partial permission error, got \(error)")
+            }
+            XCTAssertTrue(message.contains("clipboard permission denied"), message)
+            XCTAssertTrue(rows.contains { $0.title == "Permission required" && $0.badge == "PERMISSION" })
+        } catch {
+            XCTFail("expected partial permission error, got \(error)")
+        }
+    }
+
+    func testDuplicateOutOfOrderAndStaleSearchResponsesAreDropped() async throws {
+        let root = makeRoot()
+        let paths = try makePaths(root)
+        let store = try makeStore(root)
+        try writePlugin(directory: paths.pluginsDir.appendingPathComponent("race"), id: "race", mode: "race")
+        let host = makeHost(paths: paths, store: store, bridge: PluginTestBridge())
+        addTeardownBlock { await host.shutdownAll() }
+        let plugin = try provider(host, id: "race")
+
+        // A duplicated final response and a late notification for the same id are ignored.
+        let dup = try await plugin.search(SearchRequest(text: "dup", limit: 5, isBound: true))
+        XCTAssertEqual(dup.map(\.id), ["dup-1"])
+        try await Task.sleep(nanoseconds: 60_000_000)
+
+        // A response carrying an unknown id cannot satisfy the active search.
+        let wrongID = try await plugin.search(SearchRequest(text: "wrongid", limit: 5, isBound: true))
+        XCTAssertEqual(wrongID.map(\.id), ["right"])
+
+        // Cancelling a slow search removes its id; the late answer must not leak
+        // into the next search.
+        let staleTask = Task {
+            try await plugin.search(SearchRequest(text: "stale", limit: 5, isBound: true))
+        }
+        try await Task.sleep(nanoseconds: 80_000_000)
+        staleTask.cancel()
+        do {
+            _ = try await staleTask.value
+            XCTFail("expected cancelled search")
+        } catch let error as ProviderError {
+            XCTAssertEqual(error, .cancelled)
+        }
+        let fresh = try await plugin.search(SearchRequest(text: "fresh", limit: 5, isBound: true))
+        XCTAssertEqual(fresh.map(\.title), ["Echo: fresh"])
+        XCTAssertFalse(fresh.contains { $0.id == "stale-1" })
+        XCTAssertEqual(host.status(for: "race"), .ready)
+    }
+
+    func testMalformedLinesAndUnknownFramesDoNotBreakSearch() async throws {
+        let root = makeRoot()
+        let paths = try makePaths(root)
+        let store = try makeStore(root)
+        try writePlugin(directory: paths.pluginsDir.appendingPathComponent("race"), id: "race", mode: "race")
+        let host = makeHost(paths: paths, store: store, bridge: PluginTestBridge())
+        addTeardownBlock { await host.shutdownAll() }
+        let plugin = try provider(host, id: "race")
+
+        let clean = try await plugin.search(SearchRequest(text: "malformed", limit: 5, isBound: true))
+        XCTAssertEqual(clean.map(\.title), ["Clean"])
+        let after = try await plugin.search(SearchRequest(text: "after", limit: 5, isBound: true))
+        XCTAssertEqual(after.map(\.title), ["Echo: after"])
+        XCTAssertEqual(host.status(for: "race"), .ready)
     }
 
     func testTimeoutAndCancellation() async throws {
@@ -1122,6 +1280,45 @@ final class PluginHostTests: XCTestCase {
         XCTAssertTrue(messages.contains("0.12s"), messages)
         XCTAssertTrue(messages.contains("0.24s"), messages)
         XCTAssertTrue(messages.contains("0.48s"), messages)
+    }
+
+    func testCrashOnceRecoversAfterBackoff() async throws {
+        let root = makeRoot()
+        let paths = try makePaths(root)
+        let store = try makeStore(root)
+        try writePlugin(directory: paths.pluginsDir.appendingPathComponent("once"), id: "once", mode: "crashonce")
+        let host = makeHost(
+            paths: paths,
+            store: store,
+            bridge: PluginTestBridge(),
+            options: PluginHostOptions(
+                requestTimeout: .seconds(2),
+                handshakeTimeout: .seconds(2),
+                idleTimeout: .seconds(30),
+                initialRestartDelay: 0.05,
+                maxRestartDelay: 0.2
+            )
+        )
+        addTeardownBlock { await host.shutdownAll() }
+        let plugin = try provider(host, id: "once")
+
+        do {
+            _ = try await plugin.search(SearchRequest(text: "first", limit: 5, isBound: true))
+            XCTFail("expected the first query to crash the plugin")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("exited"), error.localizedDescription)
+        }
+        if case .failed(let message) = host.status(for: "once") {
+            XCTAssertTrue(message.contains("exited with status 3"), message)
+        } else {
+            XCTFail("expected failed status after crash, got \(host.status(for: "once"))")
+        }
+        XCTAssertTrue(host.diagnostics.contains { $0.message.contains("exited with status 3") })
+
+        try await Task.sleep(nanoseconds: 120_000_000)
+        let recovered = try await plugin.search(SearchRequest(text: "second", limit: 5, isBound: true))
+        XCTAssertEqual(recovered.map(\.title), ["Echo: second"])
+        XCTAssertEqual(host.status(for: "once"), .ready)
     }
 
     func testThreeFailedQueriesAndFrameRejectionsDegradePlugin() async throws {
