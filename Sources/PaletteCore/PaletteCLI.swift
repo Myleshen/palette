@@ -25,6 +25,28 @@ public enum PaletteCLICommand: Equatable, Sendable {
     case action(item: String, action: String?)
     case watch(query: String)
     case mcp
+    case agentList(json: Bool)
+    case agentAllow(capabilities: [AgentCapability])
+    case agentDeny(capabilities: [AgentCapability])
+    case agentRevoke(capabilities: [AgentCapability])
+    case agentAudit(limit: Int?, json: Bool)
+    case pluginsNew(id: String, name: String?, template: PluginScaffoldTemplate, parentDirectory: String?, force: Bool)
+    case pluginsTest(path: String, query: String, actionID: String?, allow: [String], timeout: Double)
+    case snippetsList(json: Bool)
+    case snippetsGet(id: String, json: Bool)
+    case snippetsSave(id: String?, title: String, text: String?, textFile: String?, keywords: [String], language: String?, json: Bool)
+    case snippetsDelete(id: String, json: Bool)
+    case bookmarksList(json: Bool)
+    case bookmarksAdd(name: String, url: String, browser: String?, keywords: [String], json: Bool)
+    case bookmarksRemove(url: String, json: Bool)
+    case webappsList(json: Bool)
+    case webappsAdd(url: String, name: String?, shortcut: String?, json: Bool)
+    case webappsRemove(id: String, json: Bool)
+    case cronList(json: Bool)
+    case cronRun(id: String, json: Bool)
+    case cronEnable(id: String, json: Bool)
+    case cronDisable(id: String, json: Bool)
+    case cronRemove(id: String, json: Bool)
 }
 
 /// One bundled agent skill found under `Resources/Skills/<directory>/SKILL.md`.
@@ -97,15 +119,38 @@ private final class WatchControl: @unchecked Sendable {
 }
 
 public enum PaletteCLI {
-    public static let version = "3.0.0"
+    public static let version = "3.1.0"
 
     public static let usage = """
+    Palette \(version)
     Usage:
       palette search "<query>" [--json] [--limit N] [--trigger T]
       palette action "<item-id-or-json>" [--action ID]
       palette watch "<query>"
+      palette snippets list [--json]
+      palette snippets get <id> [--json]
+      palette snippets save [--id ID] --title TITLE (--text TEXT | --text-file PATH) [--keywords CSV] [--language LANG] [--json]
+      palette snippets delete <id> [--json]
+      palette bookmarks list [--json]
+      palette bookmarks add <name> <url> [--browser B] [--keywords CSV] [--json]
+      palette bookmarks remove <url> [--json]
+      palette webapps list [--json]
+      palette webapps add <url> [--name NAME] [--shortcut SHORTCUT] [--json]
+      palette webapps remove <id> [--json]
+      palette cron list [--json]
+      palette cron run <id> [--json]
+      palette cron enable <id> [--json]
+      palette cron disable <id> [--json]
+      palette cron remove <id> [--json]
+      palette agent list [--json]
+      palette agent allow <capability>...
+      palette agent deny <capability>...
+      palette agent revoke <capability>...
+      palette agent audit [--limit N] [--json]
       palette plugins list
       palette plugins validate [path]
+      palette plugins new <id> [--name NAME] [--template python|swift] [--dir PARENT_DIR] [--force]
+      palette plugins test <path> [--query TEXT] [--action ID] [--allow PERM]... [--timeout SECONDS]
       palette plugins enable <id>
       palette plugins disable <id>
       palette plugins install git+<url> [--ref <branch|tag>] [--force]
@@ -118,7 +163,12 @@ public enum PaletteCLI {
       search     Search through the running Palette app (--trigger binds a provider trigger)
       action     Run an action on an item id or a JSON row object
       watch      Stream search updates as JSON lines until the final update or Ctrl-C
-      plugins    List, enable, disable, validate or install plugins from git
+      snippets   List, read, save or delete snippets in the running app
+      bookmarks  List, add or remove bookmarks in the running app
+      webapps    List, add or remove web apps in the running app
+      cron       List, run, enable, disable or remove scheduled scripts in the running app
+      agent      Inspect agent capabilities and audit, or locally allow/deny/revoke capabilities (no app needed)
+      plugins    List, enable, disable, validate, install, scaffold or test plugins from git
       skills     List, locate or install bundled Palette skills (no running app needed)
       mcp        Run the MCP server on stdio against the running Palette app
     """
@@ -140,6 +190,11 @@ public enum PaletteCLI {
         case "plugins": return try parsePlugins(rest)
         case "skills": return try parseSkills(rest)
         case "mcp": return try parseMCP(rest)
+        case "agent": return try parseAgent(rest)
+        case "snippets": return try parseSnippets(rest)
+        case "bookmarks": return try parseBookmarks(rest)
+        case "webapps": return try parseWebapps(rest)
+        case "cron": return try parseCron(rest)
         default: throw PaletteCLIUsageError("Unknown command: \(first)")
         }
     }
@@ -412,8 +467,496 @@ public enum PaletteCLI {
             }
             return .pluginsInstall(spec: spec, ref: ref, force: force)
 
+        case "new":
+            let parsed = try scanArguments(
+                rest,
+                valueOptions: ["--name", "--template", "--dir"],
+                flagOptions: ["--force"]
+            )
+            guard let id = parsed.positionals.first, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw PaletteCLIUsageError("Missing plugin id")
+            }
+            guard parsed.positionals.count == 1 else {
+                throw PaletteCLIUsageError("Too many arguments")
+            }
+            var name: String?
+            if let raw = parsed.value("--name") {
+                let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !value.isEmpty else { throw PaletteCLIUsageError("Missing value for --name") }
+                name = value
+            }
+            var template = PluginScaffoldTemplate.python
+            if let raw = parsed.value("--template") {
+                guard let parsedTemplate = PluginScaffoldTemplate(rawValue: raw.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                    throw PaletteCLIUsageError("Invalid template: \(raw) (expected python or swift)")
+                }
+                template = parsedTemplate
+            }
+            var parent: String?
+            if let raw = parsed.value("--dir") {
+                let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !value.isEmpty else { throw PaletteCLIUsageError("Missing value for --dir") }
+                parent = value
+            }
+            return .pluginsNew(
+                id: id,
+                name: name,
+                template: template,
+                parentDirectory: parent,
+                force: parsed.has("--force")
+            )
+
+        case "test":
+            let parsed = try scanArguments(
+                rest,
+                valueOptions: ["--query", "--action", "--allow", "--timeout"]
+            )
+            guard let path = parsed.positionals.first, !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw PaletteCLIUsageError("Missing plugin path")
+            }
+            guard parsed.positionals.count == 1 else {
+                throw PaletteCLIUsageError("Too many arguments")
+            }
+            let query = parsed.value("--query") ?? "test"
+            var actionID: String?
+            if let raw = parsed.value("--action") {
+                let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !value.isEmpty else { throw PaletteCLIUsageError("Missing value for --action") }
+                actionID = value
+            }
+            var allow: [String] = []
+            for raw in parsed.allValues("--allow") {
+                let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !value.isEmpty else { throw PaletteCLIUsageError("Missing value for --allow") }
+                allow.append(value)
+            }
+            var timeout = 5.0
+            if let raw = parsed.value("--timeout") {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let parsedTimeout = Double(trimmed), parsedTimeout > 0, parsedTimeout.isFinite else {
+                    throw PaletteCLIUsageError("Invalid timeout: \(raw) (expected a positive number of seconds)")
+                }
+                timeout = parsedTimeout
+            }
+            return .pluginsTest(
+                path: path,
+                query: query,
+                actionID: actionID,
+                allow: allow,
+                timeout: timeout
+            )
+
         default:
             throw PaletteCLIUsageError("Unknown command: plugins \(subcommand)")
+        }
+    }
+
+    // MARK: Agent, snippets, bookmarks, web apps and cron parsing
+
+    private struct ParsedCLIArguments {
+        var positionals: [String] = []
+        var values: [String: [String]] = [:]
+        var flags: Set<String> = []
+
+        func value(_ option: String) -> String? { values[option]?.last }
+        func allValues(_ option: String) -> [String] { values[option] ?? [] }
+        func has(_ option: String) -> Bool { flags.contains(option) }
+    }
+
+    private static func scanArguments(
+        _ arguments: [String],
+        valueOptions: Set<String>,
+        flagOptions: Set<String> = []
+    ) throws -> ParsedCLIArguments {
+        var parsed = ParsedCLIArguments()
+        var literal = false
+        var index = 0
+        while index < arguments.count {
+            let argument = arguments[index]
+            if literal {
+                parsed.positionals.append(argument)
+                index += 1
+                continue
+            }
+            if argument == "--" {
+                literal = true
+                index += 1
+                continue
+            }
+            if argument.hasPrefix("--") {
+                let withoutPrefix = String(argument.dropFirst(2))
+                let name: String
+                let inlineValue: String?
+                if let equals = withoutPrefix.firstIndex(of: "=") {
+                    name = "--" + String(withoutPrefix[..<equals])
+                    inlineValue = String(withoutPrefix[withoutPrefix.index(after: equals)...])
+                } else {
+                    name = argument
+                    inlineValue = nil
+                }
+                if flagOptions.contains(name) {
+                    guard inlineValue == nil else {
+                        throw PaletteCLIUsageError("Unknown option: \(argument)")
+                    }
+                    parsed.flags.insert(name)
+                    index += 1
+                    continue
+                }
+                if valueOptions.contains(name) {
+                    let value: String
+                    if let inlineValue {
+                        value = inlineValue
+                    } else {
+                        index += 1
+                        guard index < arguments.count else {
+                            throw PaletteCLIUsageError("Missing value for \(name)")
+                        }
+                        value = arguments[index]
+                    }
+                    parsed.values[name, default: []].append(value)
+                    index += 1
+                    continue
+                }
+                throw PaletteCLIUsageError("Unknown option: \(argument)")
+            }
+            if argument.hasPrefix("-") && argument != "-" {
+                throw PaletteCLIUsageError("Unknown option: \(argument)")
+            }
+            parsed.positionals.append(argument)
+            index += 1
+        }
+        return parsed
+    }
+
+    private static func parseKeywordsCSV(_ raw: String?) -> [String] {
+        guard let raw, !raw.isEmpty else { return [] }
+        return raw.split(separator: ",", omittingEmptySubsequences: true)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    private static func parseAgent(_ arguments: [String]) throws -> PaletteCLICommand {
+        guard let subcommand = arguments.first else {
+            throw PaletteCLIUsageError("Missing agent subcommand")
+        }
+        if subcommand == "--help" || subcommand == "-h" {
+            return .help
+        }
+        let rest = Array(arguments.dropFirst())
+        if rest.contains(where: { $0 == "--help" || $0 == "-h" }) {
+            return .help
+        }
+        switch subcommand {
+        case "list":
+            let parsed = try scanArguments(rest, valueOptions: [], flagOptions: ["--json"])
+            guard parsed.positionals.isEmpty else {
+                throw PaletteCLIUsageError("Too many arguments")
+            }
+            return .agentList(json: parsed.has("--json"))
+
+        case "audit":
+            let parsed = try scanArguments(rest, valueOptions: ["--limit"], flagOptions: ["--json"])
+            guard parsed.positionals.isEmpty else {
+                throw PaletteCLIUsageError("Too many arguments")
+            }
+            var limit: Int?
+            if let raw = parsed.value("--limit") {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else {
+                    throw PaletteCLIUsageError("Missing value for --limit")
+                }
+                guard let number = Int(trimmed), number >= 1 else {
+                    throw PaletteCLIUsageError("Invalid limit: \(raw) (expected a positive integer)")
+                }
+                limit = number
+            }
+            return .agentAudit(limit: limit, json: parsed.has("--json"))
+
+        case "allow", "deny", "revoke":
+            let parsed = try scanArguments(rest, valueOptions: [])
+            guard !parsed.positionals.isEmpty else {
+                throw PaletteCLIUsageError("Missing capability")
+            }
+            let capabilities = try parsed.positionals.map { raw -> AgentCapability in
+                guard let capability = AgentCapability(rawValue: raw) else {
+                    throw PaletteCLIUsageError("Unknown capability: \(raw)")
+                }
+                return capability
+            }
+            switch subcommand {
+            case "allow": return .agentAllow(capabilities: capabilities)
+            case "deny": return .agentDeny(capabilities: capabilities)
+            default: return .agentRevoke(capabilities: capabilities)
+            }
+
+        default:
+            throw PaletteCLIUsageError("Unknown command: agent \(subcommand)")
+        }
+    }
+
+    private static func parseSnippets(_ arguments: [String]) throws -> PaletteCLICommand {
+        guard let subcommand = arguments.first else {
+            throw PaletteCLIUsageError("Missing snippets subcommand")
+        }
+        if subcommand == "--help" || subcommand == "-h" {
+            return .help
+        }
+        let rest = Array(arguments.dropFirst())
+        if rest.contains(where: { $0 == "--help" || $0 == "-h" }) {
+            return .help
+        }
+        switch subcommand {
+        case "list":
+            let parsed = try scanArguments(rest, valueOptions: [], flagOptions: ["--json"])
+            guard parsed.positionals.isEmpty else {
+                throw PaletteCLIUsageError("Too many arguments")
+            }
+            return .snippetsList(json: parsed.has("--json"))
+
+        case "get":
+            let parsed = try scanArguments(rest, valueOptions: [], flagOptions: ["--json"])
+            guard let id = parsed.positionals.first, !id.isEmpty else {
+                throw PaletteCLIUsageError("Missing snippet id")
+            }
+            guard parsed.positionals.count == 1 else {
+                throw PaletteCLIUsageError("Too many arguments")
+            }
+            return .snippetsGet(id: id, json: parsed.has("--json"))
+
+        case "delete":
+            let parsed = try scanArguments(rest, valueOptions: [], flagOptions: ["--json"])
+            guard let id = parsed.positionals.first, !id.isEmpty else {
+                throw PaletteCLIUsageError("Missing snippet id")
+            }
+            guard parsed.positionals.count == 1 else {
+                throw PaletteCLIUsageError("Too many arguments")
+            }
+            return .snippetsDelete(id: id, json: parsed.has("--json"))
+
+        case "save":
+            let parsed = try scanArguments(
+                rest,
+                valueOptions: ["--id", "--title", "--text", "--text-file", "--keywords", "--language"],
+                flagOptions: ["--json"]
+            )
+            guard parsed.positionals.isEmpty else {
+                throw PaletteCLIUsageError("Too many arguments")
+            }
+            guard let rawTitle = parsed.value("--title") else {
+                throw PaletteCLIUsageError("Missing value for --title")
+            }
+            let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty else {
+                throw PaletteCLIUsageError("Missing value for --title")
+            }
+            let hasText = parsed.values["--text"] != nil
+            let hasTextFile = parsed.values["--text-file"] != nil
+            guard hasText != hasTextFile else {
+                throw PaletteCLIUsageError("snippets save requires exactly one of --text or --text-file")
+            }
+            var text: String?
+            var textFile: String?
+            if hasText {
+                text = parsed.value("--text") ?? ""
+            } else if let raw = parsed.value("--text-file") {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else {
+                    throw PaletteCLIUsageError("Missing value for --text-file")
+                }
+                textFile = trimmed
+            }
+            var id: String?
+            if let raw = parsed.value("--id") {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { throw PaletteCLIUsageError("Missing value for --id") }
+                id = trimmed
+            }
+            var language: String?
+            if let raw = parsed.value("--language") {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { throw PaletteCLIUsageError("Missing value for --language") }
+                language = trimmed
+            }
+            return .snippetsSave(
+                id: id,
+                title: title,
+                text: text,
+                textFile: textFile,
+                keywords: parseKeywordsCSV(parsed.value("--keywords")),
+                language: language,
+                json: parsed.has("--json")
+            )
+
+        default:
+            throw PaletteCLIUsageError("Unknown command: snippets \(subcommand)")
+        }
+    }
+
+    private static func parseBookmarks(_ arguments: [String]) throws -> PaletteCLICommand {
+        guard let subcommand = arguments.first else {
+            throw PaletteCLIUsageError("Missing bookmarks subcommand")
+        }
+        if subcommand == "--help" || subcommand == "-h" {
+            return .help
+        }
+        let rest = Array(arguments.dropFirst())
+        if rest.contains(where: { $0 == "--help" || $0 == "-h" }) {
+            return .help
+        }
+        switch subcommand {
+        case "list":
+            let parsed = try scanArguments(rest, valueOptions: [], flagOptions: ["--json"])
+            guard parsed.positionals.isEmpty else {
+                throw PaletteCLIUsageError("Too many arguments")
+            }
+            return .bookmarksList(json: parsed.has("--json"))
+
+        case "add":
+            let parsed = try scanArguments(
+                rest,
+                valueOptions: ["--browser", "--keywords"],
+                flagOptions: ["--json"]
+            )
+            guard parsed.positionals.count >= 2 else {
+                throw PaletteCLIUsageError("Missing bookmark name or URL")
+            }
+            guard parsed.positionals.count == 2 else {
+                throw PaletteCLIUsageError("Too many arguments")
+            }
+            let name = parsed.positionals[0]
+            let url = parsed.positionals[1]
+            guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw PaletteCLIUsageError("Missing bookmark name")
+            }
+            guard !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw PaletteCLIUsageError("Missing bookmark URL")
+            }
+            var browser: String?
+            if let raw = parsed.value("--browser") {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { throw PaletteCLIUsageError("Missing value for --browser") }
+                browser = trimmed
+            }
+            return .bookmarksAdd(
+                name: name,
+                url: url,
+                browser: browser,
+                keywords: parseKeywordsCSV(parsed.value("--keywords")),
+                json: parsed.has("--json")
+            )
+
+        case "remove":
+            let parsed = try scanArguments(rest, valueOptions: [], flagOptions: ["--json"])
+            guard let url = parsed.positionals.first, !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw PaletteCLIUsageError("Missing bookmark URL")
+            }
+            guard parsed.positionals.count == 1 else {
+                throw PaletteCLIUsageError("Too many arguments")
+            }
+            return .bookmarksRemove(url: url, json: parsed.has("--json"))
+
+        default:
+            throw PaletteCLIUsageError("Unknown command: bookmarks \(subcommand)")
+        }
+    }
+
+    private static func parseWebapps(_ arguments: [String]) throws -> PaletteCLICommand {
+        guard let subcommand = arguments.first else {
+            throw PaletteCLIUsageError("Missing webapps subcommand")
+        }
+        if subcommand == "--help" || subcommand == "-h" {
+            return .help
+        }
+        let rest = Array(arguments.dropFirst())
+        if rest.contains(where: { $0 == "--help" || $0 == "-h" }) {
+            return .help
+        }
+        switch subcommand {
+        case "list":
+            let parsed = try scanArguments(rest, valueOptions: [], flagOptions: ["--json"])
+            guard parsed.positionals.isEmpty else {
+                throw PaletteCLIUsageError("Too many arguments")
+            }
+            return .webappsList(json: parsed.has("--json"))
+
+        case "add":
+            let parsed = try scanArguments(
+                rest,
+                valueOptions: ["--name", "--shortcut"],
+                flagOptions: ["--json"]
+            )
+            guard let url = parsed.positionals.first, !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw PaletteCLIUsageError("Missing web app URL")
+            }
+            guard parsed.positionals.count == 1 else {
+                throw PaletteCLIUsageError("Too many arguments")
+            }
+            var name: String?
+            if let raw = parsed.value("--name") {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { throw PaletteCLIUsageError("Missing value for --name") }
+                name = trimmed
+            }
+            var shortcut: String?
+            if let raw = parsed.value("--shortcut") {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { throw PaletteCLIUsageError("Missing value for --shortcut") }
+                shortcut = trimmed
+            }
+            return .webappsAdd(url: url, name: name, shortcut: shortcut, json: parsed.has("--json"))
+
+        case "remove":
+            let parsed = try scanArguments(rest, valueOptions: [], flagOptions: ["--json"])
+            guard let id = parsed.positionals.first, !id.isEmpty else {
+                throw PaletteCLIUsageError("Missing web app id")
+            }
+            guard parsed.positionals.count == 1 else {
+                throw PaletteCLIUsageError("Too many arguments")
+            }
+            return .webappsRemove(id: id, json: parsed.has("--json"))
+
+        default:
+            throw PaletteCLIUsageError("Unknown command: webapps \(subcommand)")
+        }
+    }
+
+    private static func parseCron(_ arguments: [String]) throws -> PaletteCLICommand {
+        guard let subcommand = arguments.first else {
+            throw PaletteCLIUsageError("Missing cron subcommand")
+        }
+        if subcommand == "--help" || subcommand == "-h" {
+            return .help
+        }
+        let rest = Array(arguments.dropFirst())
+        if rest.contains(where: { $0 == "--help" || $0 == "-h" }) {
+            return .help
+        }
+        switch subcommand {
+        case "list":
+            let parsed = try scanArguments(rest, valueOptions: [], flagOptions: ["--json"])
+            guard parsed.positionals.isEmpty else {
+                throw PaletteCLIUsageError("Too many arguments")
+            }
+            return .cronList(json: parsed.has("--json"))
+
+        case "run", "enable", "disable", "remove":
+            let parsed = try scanArguments(rest, valueOptions: [], flagOptions: ["--json"])
+            guard let id = parsed.positionals.first, !id.isEmpty else {
+                throw PaletteCLIUsageError("Missing cron id")
+            }
+            guard parsed.positionals.count == 1 else {
+                throw PaletteCLIUsageError("Too many arguments")
+            }
+            let json = parsed.has("--json")
+            switch subcommand {
+            case "run": return .cronRun(id: id, json: json)
+            case "enable": return .cronEnable(id: id, json: json)
+            case "disable": return .cronDisable(id: id, json: json)
+            default: return .cronRemove(id: id, json: json)
+            }
+
+        default:
+            throw PaletteCLIUsageError("Unknown command: cron \(subcommand)")
         }
     }
 
@@ -874,7 +1417,7 @@ public enum PaletteCLI {
         } catch let error as PaletteCLIUsageError {
             stderr(error.message)
             stderr(usage)
-            return 2
+            return error.message.hasPrefix("Unknown capability:") ? 1 : 2
         } catch {
             stderr(error.localizedDescription)
             stderr(usage)
@@ -885,6 +1428,58 @@ public enum PaletteCLI {
         case .help:
             stdout(usage)
             return 0
+        case .agentList(let json):
+            return runAgentList(paths: resolvedPaths, json: json, stdout: stdout, stderr: stderr)
+        case .agentAllow(let capabilities):
+            return runAgentPolicyMutation(
+                capabilities: capabilities,
+                method: "agent.allow",
+                actionName: "Allowed",
+                paths: resolvedPaths,
+                stdout: stdout,
+                stderr: stderr
+            )
+        case .agentDeny(let capabilities):
+            return runAgentPolicyMutation(
+                capabilities: capabilities,
+                method: "agent.deny",
+                actionName: "Denied",
+                paths: resolvedPaths,
+                stdout: stdout,
+                stderr: stderr
+            )
+        case .agentRevoke(let capabilities):
+            return runAgentPolicyMutation(
+                capabilities: capabilities,
+                method: "agent.revoke",
+                actionName: "Revoked",
+                paths: resolvedPaths,
+                stdout: stdout,
+                stderr: stderr
+            )
+        case .agentAudit(let limit, let json):
+            return runAgentAudit(paths: resolvedPaths, limit: limit, json: json, stdout: stdout, stderr: stderr)
+        case .pluginsNew(let id, let name, let template, let parentDirectory, let force):
+            return runPluginsNew(
+                id: id,
+                name: name,
+                template: template,
+                parentDirectory: parentDirectory,
+                force: force,
+                paths: resolvedPaths,
+                stdout: stdout,
+                stderr: stderr
+            )
+        case .pluginsTest(let path, let query, let actionID, let allow, let timeout):
+            return runPluginsTest(
+                path: path,
+                query: query,
+                actionID: actionID,
+                allow: allow,
+                timeout: timeout,
+                stdout: stdout,
+                stderr: stderr
+            )
         case .pluginsValidate(let path):
             return runPluginsValidate(
                 path: path,
@@ -931,6 +1526,19 @@ public enum PaletteCLI {
             actionItem = nil
         }
 
+        var snippetTextFromFile: String?
+        if case .snippetsSave(_, _, let text, let textFile, _, _, _) = command,
+           text == nil,
+           let textFile {
+            switch readSnippetTextFile(textFile) {
+            case .success(let value):
+                snippetTextFromFile = value
+            case .failure(let error):
+                stderr(error.message)
+                return 1
+            }
+        }
+
         let resolvedPath = socketPath ?? resolvedPaths.socketFile
         let client = PaletteSocketClient(path: resolvedPath)
         do {
@@ -958,7 +1566,9 @@ public enum PaletteCLI {
 
         switch command {
         case .help, .pluginsValidate, .pluginsInstall,
-             .skillsList, .skillsPath, .skillsInstall:
+             .skillsList, .skillsPath, .skillsInstall,
+             .agentList, .agentAllow, .agentDeny, .agentRevoke, .agentAudit,
+             .pluginsNew, .pluginsTest:
             return 0
 
         case .search(let query, let json, let limit, let trigger):
@@ -1062,6 +1672,294 @@ public enum PaletteCLI {
                 return 0
             }
 
+        case .snippetsList(let json):
+            switch runAsync({ try await client.request(PaletteSocketProtocol.snippetsListMethod, params: .object([:])) }) {
+            case .failure(let error):
+                stderr(errorLine(error))
+                return 1
+            case .success(let value):
+                if json {
+                    stdout(value.compactJSONString)
+                } else {
+                    for snippet in listItems(value, key: "snippets") {
+                        stdout(formatSnippetLine(snippet))
+                    }
+                }
+                return 0
+            }
+
+        case .snippetsGet(let id, let json):
+            let params = JSONValue.object(["id": .string(id)])
+            switch runAsync({ try await client.request(PaletteSocketProtocol.snippetsGetMethod, params: params) }) {
+            case .failure(let error):
+                stderr(errorLine(error))
+                return 1
+            case .success(let value):
+                if json {
+                    stdout(value.compactJSONString)
+                } else {
+                    for line in formatSnippetDetail(value) {
+                        stdout(line)
+                    }
+                }
+                return 0
+            }
+
+        case .snippetsSave(let id, let title, let text, _, let keywords, let language, let json):
+            var params: [String: JSONValue] = [
+                "title": .string(title),
+                "text": .string(snippetTextFromFile ?? text ?? ""),
+                "keywords": .array(keywords.map { .string($0) }),
+            ]
+            if let id {
+                params["id"] = .string(id)
+            }
+            if let language {
+                params["language"] = .string(language)
+            }
+            let payload = JSONValue.object(params)
+            switch runAsync({ try await client.request(PaletteSocketProtocol.snippetsSaveMethod, params: payload) }) {
+            case .failure(let error):
+                stderr(errorLine(error))
+                return 1
+            case .success(let value):
+                if json {
+                    stdout(value.compactJSONString)
+                } else if let savedID = resultID(value) {
+                    stdout("Saved snippet \(savedID)")
+                } else {
+                    stdout("Saved snippet \(title)")
+                }
+                return 0
+            }
+
+        case .snippetsDelete(let id, let json):
+            let params = JSONValue.object(["id": .string(id)])
+            switch runAsync({ try await client.request(PaletteSocketProtocol.snippetsDeleteMethod, params: params) }) {
+            case .failure(let error):
+                stderr(errorLine(error))
+                return 1
+            case .success(let value):
+                if json {
+                    stdout(value.compactJSONString)
+                } else {
+                    stdout("Deleted snippet \(id)")
+                }
+                return 0
+            }
+
+        case .bookmarksList(let json):
+            switch runAsync({ try await client.request(PaletteSocketProtocol.bookmarksListMethod, params: .object([:])) }) {
+            case .failure(let error):
+                stderr(errorLine(error))
+                return 1
+            case .success(let value):
+                if json {
+                    stdout(value.compactJSONString)
+                } else {
+                    for bookmark in listItems(value, key: "bookmarks") {
+                        stdout(formatBookmarkLine(bookmark))
+                    }
+                }
+                return 0
+            }
+
+        case .bookmarksAdd(let name, let url, let browser, let keywords, let json):
+            var params: [String: JSONValue] = [
+                "name": .string(name),
+                "url": .string(url),
+            ]
+            if let browser {
+                params["browser"] = .string(browser)
+            }
+            if !keywords.isEmpty {
+                params["keywords"] = .array(keywords.map { .string($0) })
+            }
+            let payload = JSONValue.object(params)
+            switch runAsync({ try await client.request(PaletteSocketProtocol.bookmarksAddMethod, params: payload) }) {
+            case .failure(let error):
+                stderr(errorLine(error))
+                return 1
+            case .success(let value):
+                if json {
+                    stdout(value.compactJSONString)
+                } else {
+                    stdout("Saved bookmark \(name) — \(url)")
+                }
+                return 0
+            }
+
+        case .bookmarksRemove(let url, let json):
+            let params = JSONValue.object(["url": .string(url)])
+            switch runAsync({ try await client.request(PaletteSocketProtocol.bookmarksRemoveMethod, params: params) }) {
+            case .failure(let error):
+                stderr(errorLine(error))
+                return 1
+            case .success(let value):
+                if json {
+                    stdout(value.compactJSONString)
+                } else {
+                    stdout("Removed bookmark \(url)")
+                }
+                return 0
+            }
+
+        case .webappsList(let json):
+            switch runAsync({ try await client.request(PaletteSocketProtocol.webappsListMethod, params: .object([:])) }) {
+            case .failure(let error):
+                stderr(errorLine(error))
+                return 1
+            case .success(let value):
+                if json {
+                    stdout(value.compactJSONString)
+                } else {
+                    for app in listItems(value, key: "webapps") {
+                        stdout(formatWebAppLine(app))
+                    }
+                }
+                return 0
+            }
+
+        case .webappsAdd(let url, let name, let shortcut, let json):
+            var params: [String: JSONValue] = ["url": .string(url)]
+            if let name {
+                params["name"] = .string(name)
+            }
+            if let shortcut {
+                params["shortcut"] = .string(shortcut)
+            }
+            let payload = JSONValue.object(params)
+            switch runAsync({ try await client.request(PaletteSocketProtocol.webappsAddMethod, params: payload) }) {
+            case .failure(let error):
+                stderr(errorLine(error))
+                return 1
+            case .success(let value):
+                if json {
+                    stdout(value.compactJSONString)
+                } else if let id = resultID(value) {
+                    stdout("Saved web app \(id)")
+                } else {
+                    stdout("Saved web app \(name ?? url)")
+                }
+                return 0
+            }
+
+        case .webappsRemove(let id, let json):
+            let params = JSONValue.object(["id": .string(id)])
+            switch runAsync({ try await client.request(PaletteSocketProtocol.webappsRemoveMethod, params: params) }) {
+            case .failure(let error):
+                stderr(errorLine(error))
+                return 1
+            case .success(let value):
+                if json {
+                    stdout(value.compactJSONString)
+                } else {
+                    stdout("Removed web app \(id)")
+                }
+                return 0
+            }
+
+        case .cronList(let json):
+            switch runAsync({ try await client.request(PaletteSocketProtocol.cronListMethod, params: .object([:])) }) {
+            case .failure(let error):
+                stderr(errorLine(error))
+                return 1
+            case .success(let value):
+                if json {
+                    stdout(value.compactJSONString)
+                } else {
+                    for script in listItems(value, key: "scripts") {
+                        stdout(formatCronLine(script))
+                    }
+                }
+                return 0
+            }
+
+        case .cronRun(let id, let json):
+            let params = JSONValue.object(["id": .string(id)])
+            switch runAsync({ try await client.request(PaletteSocketProtocol.cronRunMethod, params: params) }) {
+            case .failure(let error):
+                stderr(errorLine(error))
+                return 1
+            case .success(let value):
+                if json {
+                    stdout(value.compactJSONString)
+                    return 0
+                }
+                if let status = value["status"]?.stringValue {
+                    switch status {
+                    case "alreadyRunning":
+                        stdout("Cron \(id) is already running")
+                    case "ran":
+                        stdout("Ran cron \(id)")
+                        if let run = value["run"] {
+                            if let runStatus = run["status"]?.stringValue, !runStatus.isEmpty {
+                                if let exitCode = run["exitCode"]?.intValue {
+                                    stdout("status: \(runStatus) (exit \(exitCode))")
+                                } else {
+                                    stdout("status: \(runStatus)")
+                                }
+                            }
+                            if let output = run["output"]?.stringValue, !output.isEmpty {
+                                stdout(output)
+                            }
+                        }
+                    default:
+                        stdout("Cron \(id): \(status)")
+                    }
+                    return 0
+                }
+                if let ok = value["ok"]?.boolValue, !ok {
+                    stderr(value["message"]?.stringValue ?? value["error"]?.stringValue ?? "Cron run failed")
+                    return 1
+                }
+                if let output = value["output"]?.stringValue, !output.isEmpty {
+                    stdout("Ran cron \(id)")
+                    stdout(output)
+                } else if let message = value["message"]?.stringValue, !message.isEmpty {
+                    stdout("Ran cron \(id): \(message)")
+                } else {
+                    stdout("Ran cron \(id)")
+                }
+                return 0
+            }
+
+        case .cronEnable(let id, let json):
+            return runCronMutation(
+                client: client,
+                method: PaletteSocketProtocol.cronEnableMethod,
+                id: id,
+                json: json,
+                failureVerb: "enable",
+                confirmation: "Enabled cron \(id)",
+                stdout: stdout,
+                stderr: stderr
+            )
+
+        case .cronDisable(let id, let json):
+            return runCronMutation(
+                client: client,
+                method: PaletteSocketProtocol.cronDisableMethod,
+                id: id,
+                json: json,
+                failureVerb: "disable",
+                confirmation: "Disabled cron \(id)",
+                stdout: stdout,
+                stderr: stderr
+            )
+
+        case .cronRemove(let id, let json):
+            return runCronMutation(
+                client: client,
+                method: PaletteSocketProtocol.cronRemoveMethod,
+                id: id,
+                json: json,
+                failureVerb: "remove",
+                confirmation: "Removed cron \(id)",
+                stdout: stdout,
+                stderr: stderr
+            )
+
         case .mcp:
             let handler = MCPHandler(
                 invoker: { method, params in
@@ -1079,6 +1977,359 @@ public enum PaletteCLI {
             server.run()
             return 0
         }
+    }
+
+    // MARK: Agent policy (local, no app required)
+
+    private static func runAgentList(
+        paths: PalettePaths,
+        json: Bool,
+        stdout: (String) -> Void,
+        stderr: (String) -> Void
+    ) -> Int32 {
+        let store = AgentPolicyStore(directory: paths.stateDir)
+        let statuses = store.status()
+        if json {
+            let capabilities: [JSONValue] = statuses.map { status in
+                .object([
+                    "capability": .string(status.capability.rawValue),
+                    "readOnly": .bool(status.readOnly),
+                    "status": .string(status.status),
+                ])
+            }
+            stdout(JSONValue.object(["capabilities": .array(capabilities)]).compactJSONString)
+        } else {
+            for status in statuses {
+                let risk = status.readOnly ? "read" : "write"
+                stdout("\(status.capability.rawValue)  \(risk)  \(status.status)")
+            }
+        }
+        return 0
+    }
+
+    private static func runAgentPolicyMutation(
+        capabilities: [AgentCapability],
+        method: String,
+        actionName: String,
+        paths: PalettePaths,
+        stdout: (String) -> Void,
+        stderr: (String) -> Void
+    ) -> Int32 {
+        let store = AgentPolicyStore(directory: paths.stateDir)
+        for capability in capabilities {
+            do {
+                switch method {
+                case "agent.allow":
+                    try store.allow(capability)
+                case "agent.deny":
+                    try store.deny(capability)
+                default:
+                    try store.revoke(capability)
+                }
+                store.appendAudit(
+                    clientName: "palette-cli",
+                    clientVersion: version,
+                    method: method,
+                    capability: capability,
+                    decision: "policy",
+                    outcome: "ok",
+                    target: nil,
+                    error: nil
+                )
+                stdout("\(actionName) \(capability.rawValue)")
+            } catch {
+                stderr(error.localizedDescription)
+                return 1
+            }
+        }
+        return 0
+    }
+
+    private static func auditEntryJSON(_ entry: AgentAuditEntry) -> JSONValue {
+        .object([
+            "timestamp": .string(entry.timestamp),
+            "clientName": .string(entry.clientName),
+            "clientVersion": .string(entry.clientVersion),
+            "method": .string(entry.method),
+            "capability": entry.capability.map { .string($0) } ?? .null,
+            "decision": .string(entry.decision),
+            "outcome": .string(entry.outcome),
+            "target": entry.target.map { .string($0) } ?? .null,
+            "error": entry.error.map { .string($0) } ?? .null,
+        ])
+    }
+
+    private static func runAgentAudit(
+        paths: PalettePaths,
+        limit: Int?,
+        json: Bool,
+        stdout: (String) -> Void,
+        stderr: (String) -> Void
+    ) -> Int32 {
+        let store = AgentPolicyStore(directory: paths.stateDir)
+        let entries = store.auditEntries(limit: limit ?? 50)
+        if json {
+            stdout(JSONValue.object(["entries": .array(entries.map(auditEntryJSON))]).compactJSONString)
+        } else {
+            for entry in entries {
+                let fields: [String] = [
+                    entry.timestamp,
+                    entry.method,
+                    entry.capability ?? "-",
+                    entry.decision,
+                    entry.outcome,
+                    "\(entry.clientName)/\(entry.clientVersion)",
+                    entry.target ?? "-",
+                    entry.error ?? "-",
+                ]
+                stdout(fields.joined(separator: "  "))
+            }
+        }
+        return 0
+    }
+
+    // MARK: Plugin authoring (local, no app required)
+
+    private static func runPluginsNew(
+        id: String,
+        name: String?,
+        template: PluginScaffoldTemplate,
+        parentDirectory: String?,
+        force: Bool,
+        paths: PalettePaths,
+        stdout: (String) -> Void,
+        stderr: (String) -> Void
+    ) -> Int32 {
+        let parent: URL
+        if let parentDirectory {
+            let expanded = PathExpansion.expand(parentDirectory)
+            let absolute: String
+            if expanded.hasPrefix("/") {
+                absolute = expanded
+            } else {
+                absolute = FileManager.default.currentDirectoryPath + "/" + expanded
+            }
+            parent = URL(fileURLWithPath: absolute, isDirectory: true)
+        } else {
+            parent = paths.pluginsDir
+        }
+        do {
+            let created = try PluginScaffolder.create(
+                id: id,
+                name: name,
+                template: template,
+                parentDirectory: parent,
+                force: force
+            )
+            stdout("Created \(template.rawValue) plugin \(id) at \(created.path)")
+            stdout("Next steps:")
+            stdout("  palette plugins validate \(created.path)")
+            stdout("  palette plugins test \(created.path)")
+            stdout("  palette plugins install git+<repository-url>   (or copy it to \(paths.pluginsDir.path))")
+            return 0
+        } catch {
+            stderr(error.localizedDescription)
+            return 1
+        }
+    }
+
+    private static func runPluginsTest(
+        path: String,
+        query: String,
+        actionID: String?,
+        allow: [String],
+        timeout: Double,
+        stdout: (String) -> Void,
+        stderr: (String) -> Void
+    ) -> Int32 {
+        let pluginDirectory: URL
+        switch resolvePluginDirectories(path) {
+        case .failure(let diagnostic):
+            stderr("\(diagnostic.source): \(diagnostic.rendered)")
+            return 1
+        case .pluginDirectories(let directories):
+            guard directories.count == 1, let directory = directories.first else {
+                stderr("Expected exactly one plugin directory at \(path), found \(directories.count)")
+                return 1
+            }
+            pluginDirectory = directory
+        }
+        do {
+            let report = try PluginTester.run(PluginTestOptions(
+                pluginDirectory: pluginDirectory,
+                query: query,
+                actionID: actionID,
+                allow: Set(allow),
+                timeout: timeout
+            ))
+            stdout("Plugin test: initialized=\(report.initialized ? "yes" : "no"), rows=\(report.rowCount), actions=\(report.actionCount)")
+            if !report.output.isEmpty {
+                stdout(report.output)
+            }
+            return 0
+        } catch {
+            stderr(error.localizedDescription)
+            return 1
+        }
+    }
+
+    // MARK: Socket helpers
+
+    private static func readSnippetTextFile(_ rawPath: String) -> Result<String, PaletteCLIUsageError> {
+        let fm = FileManager.default
+        let expanded = PathExpansion.expand(rawPath)
+        let absolute: String
+        if expanded.hasPrefix("/") {
+            absolute = expanded
+        } else {
+            absolute = fm.currentDirectoryPath + "/" + expanded
+        }
+        let url = URL(fileURLWithPath: absolute)
+        var isDirectory: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
+            return .failure(PaletteCLIUsageError("Could not read text file \(rawPath): file does not exist"))
+        }
+        guard !isDirectory.boolValue else {
+            return .failure(PaletteCLIUsageError("Could not read text file \(rawPath): path is a directory"))
+        }
+        do {
+            let attributes = try fm.attributesOfItem(atPath: url.path)
+            if let size = attributes[.size] as? NSNumber, size.intValue > 1_048_576 {
+                return .failure(PaletteCLIUsageError("Could not read text file \(rawPath): file is larger than 1 MiB"))
+            }
+            let data = try Data(contentsOf: url)
+            guard data.count <= 1_048_576 else {
+                return .failure(PaletteCLIUsageError("Could not read text file \(rawPath): file is larger than 1 MiB"))
+            }
+            guard let text = String(data: data, encoding: .utf8) else {
+                return .failure(PaletteCLIUsageError("Could not read text file \(rawPath): file is not valid UTF-8"))
+            }
+            return .success(text)
+        } catch {
+            return .failure(PaletteCLIUsageError("Could not read text file \(rawPath): \(error.localizedDescription)"))
+        }
+    }
+
+    private static func runCronMutation(
+        client: PaletteSocketClient,
+        method: String,
+        id: String,
+        json: Bool,
+        failureVerb: String,
+        confirmation: String,
+        stdout: (String) -> Void,
+        stderr: (String) -> Void
+    ) -> Int32 {
+        let params = JSONValue.object(["id": .string(id)])
+        switch runAsync({ try await client.request(method, params: params) }) {
+        case .failure(let error):
+            stderr(errorLine(error))
+            return 1
+        case .success(let value):
+            if json {
+                stdout(value.compactJSONString)
+                return 0
+            }
+            if let ok = value["ok"]?.boolValue, !ok {
+                stderr(value["message"]?.stringValue ?? "Failed to \(failureVerb) cron \(id)")
+                return 1
+            }
+            stdout(value["message"]?.stringValue ?? confirmation)
+            return 0
+        }
+    }
+
+    private static func listItems(_ value: JSONValue, key: String) -> [JSONValue] {
+        if let array = value.arrayValue {
+            return array
+        }
+        if let items = value[key]?.arrayValue {
+            return items
+        }
+        if let items = value["items"]?.arrayValue {
+            return items
+        }
+        return []
+    }
+
+    private static func resultID(_ value: JSONValue) -> String? {
+        if let id = value["id"]?.stringValue, !id.isEmpty { return id }
+        if let snippet = value["snippet"] {
+            if let id = snippet["id"]?.stringValue, !id.isEmpty { return id }
+        }
+        if let bookmark = value["bookmark"] {
+            if let id = bookmark["id"]?.stringValue, !id.isEmpty { return id }
+        }
+        if let webapp = value["webapp"] {
+            if let id = webapp["id"]?.stringValue, !id.isEmpty { return id }
+        }
+        return nil
+    }
+
+    private static func formatSnippetLine(_ snippet: JSONValue) -> String {
+        let id = snippet["id"]?.stringValue ?? ""
+        let title = snippet["title"]?.stringValue ?? ""
+        if id.isEmpty { return title }
+        if title.isEmpty { return id }
+        return "\(id) — \(title)"
+    }
+
+    private static func formatSnippetDetail(_ value: JSONValue) -> [String] {
+        let row: JSONValue
+        if let nested = value["snippet"], nested.objectValue != nil {
+            row = nested
+        } else {
+            row = value
+        }
+        if let text = row.stringValue {
+            return [text]
+        }
+        var lines: [String] = []
+        lines.append("Title: \(row["title"]?.stringValue ?? "")")
+        let keywords = (row["keywords"]?.arrayValue ?? []).compactMap(\.stringValue)
+        if !keywords.isEmpty {
+            lines.append("Keywords: \(keywords.joined(separator: ", "))")
+        }
+        if let language = row["language"]?.stringValue, !language.isEmpty {
+            lines.append("Language: \(language)")
+        }
+        if let text = row["text"]?.stringValue {
+            lines.append(text)
+        }
+        return lines
+    }
+
+    private static func formatBookmarkLine(_ bookmark: JSONValue) -> String {
+        let name = bookmark["name"]?.stringValue ?? ""
+        let url = bookmark["url"]?.stringValue ?? ""
+        if name.isEmpty { return url }
+        if url.isEmpty { return name }
+        return "\(name) — \(url)"
+    }
+
+    private static func formatWebAppLine(_ app: JSONValue) -> String {
+        let id = app["id"]?.stringValue ?? ""
+        let name = app["name"]?.stringValue ?? ""
+        let url = app["url"]?.stringValue ?? ""
+        return "\(id) — \(name) — \(url)"
+    }
+
+    private static func formatCronLine(_ script: JSONValue) -> String {
+        let id = script["id"]?.stringValue ?? ""
+        let name = script["name"]?.stringValue ?? ""
+        let schedule = script["schedule"]?.stringValue ?? ""
+        let status: String
+        if let enabled = script["enabled"]?.boolValue {
+            status = enabled ? "enabled" : "disabled"
+        } else {
+            status = script["status"]?.stringValue ?? ""
+        }
+        var parts: [String] = []
+        if !id.isEmpty { parts.append(id) }
+        if !name.isEmpty && name != id { parts.append(name) }
+        if !schedule.isEmpty { parts.append(schedule) }
+        if !status.isEmpty { parts.append(status) }
+        return parts.joined(separator: " — ")
     }
 
     // MARK: Watch

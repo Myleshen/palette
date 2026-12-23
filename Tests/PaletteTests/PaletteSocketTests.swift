@@ -514,6 +514,90 @@ final class RawSocketConnection {
     }
 }
 
+/// Backend that also serves the optional agent method protocol, forwarding the
+/// typed socket methods to `FakeSocketBackend`.
+final class AgentFakeSocketBackend: PaletteSocketBackend, PaletteAgentSocketBackend, @unchecked Sendable {
+    let base = FakeSocketBackend()
+    private let lock = NSLock()
+    private var _calls: [(method: String, params: JSONValue, client: PaletteClientInfo?)] = []
+
+    var calls: [(method: String, params: JSONValue, client: PaletteClientInfo?)] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _calls
+    }
+
+    func initialize(client: PaletteClientInfo) async throws -> PaletteSocketInitializeResult {
+        try await base.initialize(client: client)
+    }
+
+    func search(_ request: PaletteSearchRequest) async throws -> PaletteSearchResponse {
+        try await base.search(request)
+    }
+
+    func watch(_ request: PaletteSearchRequest, emit: @escaping @Sendable (PaletteWatchUpdate) -> Void) async throws {
+        try await base.watch(request, emit: emit)
+    }
+
+    func action(item: JSONValue, action: String?) async throws -> PaletteActionResult {
+        try await base.action(item: item, action: action)
+    }
+
+    func pluginsList() async throws -> PalettePluginsListResponse {
+        try await base.pluginsList()
+    }
+
+    func pluginsEnable(id: String) async throws -> PalettePluginMutationResponse {
+        try await base.pluginsEnable(id: id)
+    }
+
+    func pluginsDisable(id: String) async throws -> PalettePluginMutationResponse {
+        try await base.pluginsDisable(id: id)
+    }
+
+    func pluginsValidate(path: String?) async throws -> PalettePluginValidationResponse {
+        try await base.pluginsValidate(path: path)
+    }
+
+    func clipboardRead(kind: String?, concealedOk: Bool) async throws -> ClipboardReadResult {
+        try await base.clipboardRead(kind: kind, concealedOk: concealedOk)
+    }
+
+    func clipboardWrite(text: String?, base64: String?, concealed: Bool, clearAfterMs: Int?) async throws {
+        try await base.clipboardWrite(text: text, base64: base64, concealed: concealed, clearAfterMs: clearAfterMs)
+    }
+
+    func themeCurrent() async throws -> String? {
+        try await base.themeCurrent()
+    }
+
+    func themeList() async throws -> [String] {
+        try await base.themeList()
+    }
+
+    func themeApply(id: String) async throws -> Bool {
+        try await base.themeApply(id: id)
+    }
+
+    func handleAgentMethod(
+        _ method: String,
+        params: JSONValue,
+        client: PaletteClientInfo?
+    ) async throws -> JSONValue {
+        lock.lock()
+        _calls.append((method: method, params: params, client: client))
+        lock.unlock()
+        if method == "agent.fail" {
+            throw JSONRPCError(code: .permissionDenied, message: "agent backend denied")
+        }
+        return .object([
+            "method": .string(method),
+            "params": params,
+            "client": client?.jsonValue ?? .null,
+        ])
+    }
+}
+
 // MARK: - Tests
 
 final class PaletteSocketTests: XCTestCase {
@@ -1124,5 +1208,119 @@ final class PaletteSocketTests: XCTestCase {
         }
         let cancelled = await waitFor { backend.watchWasCancelled }
         XCTAssertTrue(cancelled)
+    }
+
+    // MARK: Agent tools
+
+    func testAgentBackendDispatchesRawMethodsAndPassesStoredClient() async throws {
+        let backend = AgentFakeSocketBackend()
+        let directory = try makeTempDirectory()
+        let socket = directory.appendingPathComponent("palette.sock")
+        let server = PaletteSocketServer(path: socket, backend: backend)
+        try server.start()
+        addTeardownBlock { server.stop() }
+
+        let client = PaletteSocketClient(path: socket, timeout: 3)
+        try client.connect()
+        addTeardownBlock { client.close() }
+        let info = PaletteClientInfo(name: "agent-cli", version: "9.9")
+        let handshake = try await client.handshake(client: info)
+        XCTAssertEqual(handshake.protocolVersion, 1)
+
+        // No params defaults to an empty object and carries the handshake client.
+        let list = try await client.request(PaletteSocketProtocol.snippetsListMethod)
+        XCTAssertEqual(list["method"]?.stringValue, "snippets.list")
+        XCTAssertEqual(list["params"], .object([:]))
+        XCTAssertEqual(list["client"], info.jsonValue)
+
+        let params: JSONValue = .object(["title": .string("x"), "text": .string("body")])
+        let saved = try await client.request(PaletteSocketProtocol.snippetsSaveMethod, params: params)
+        XCTAssertEqual(saved["method"]?.stringValue, "snippets.save")
+        XCTAssertEqual(saved["params"], params)
+        XCTAssertEqual(saved["client"], info.jsonValue)
+
+        let calls = backend.calls
+        XCTAssertEqual(calls.count, 2)
+        XCTAssertEqual(calls[0].method, "snippets.list")
+        XCTAssertEqual(calls[0].params, .object([:]))
+        XCTAssertEqual(calls[0].client, info)
+        XCTAssertEqual(calls[1].method, "snippets.save")
+        XCTAssertEqual(calls[1].params, params)
+        XCTAssertEqual(calls[1].client, info)
+
+        // Typed socket methods still route to the typed backend.
+        let theme = try await client.request(method: PaletteSocketProtocol.themeCurrentMethod)
+        XCTAssertEqual(theme["id"]?.stringValue, "siri-graphite")
+        let applied = try await client.request(
+            method: PaletteSocketProtocol.themeApplyMethod,
+            params: .object(["id": .string("solarized")])
+        )
+        XCTAssertEqual(applied["ok"]?.boolValue, true)
+        XCTAssertEqual(backend.base.appliedThemes, ["solarized"])
+
+        // Non-object params are rejected before reaching the agent backend.
+        do {
+            _ = try await client.request(PaletteSocketProtocol.snippetsListMethod, params: .array([]))
+            XCTFail("expected invalid params")
+        } catch let error as JSONRPCError {
+            XCTAssertEqual(error.code, JSONRPCErrorCode.invalidParams.rawValue)
+        }
+
+        // Backend errors are relayed as JSON-RPC errors.
+        do {
+            _ = try await client.request("agent.fail")
+            XCTFail("expected backend error")
+        } catch let error as JSONRPCError {
+            XCTAssertEqual(error.code, JSONRPCErrorCode.permissionDenied.rawValue)
+            XCTAssertEqual(error.message, "agent backend denied")
+        }
+
+        // The handshake gate applies before agent dispatch.
+        let rawClient = PaletteSocketClient(path: socket, timeout: 3)
+        try rawClient.connect()
+        addTeardownBlock { rawClient.close() }
+        do {
+            _ = try await rawClient.request(PaletteSocketProtocol.agentListMethod)
+            XCTFail("expected not ready")
+        } catch let error as JSONRPCError {
+            XCTAssertEqual(error.code, JSONRPCErrorCode.notReady.rawValue)
+        }
+    }
+
+    func testUnknownMethodWithoutAgentBackendRemainsMethodNotFound() async throws {
+        let (_, socket, _) = try startServer()
+        let (client, _) = try await connectClient(to: socket)
+        do {
+            _ = try await client.request(PaletteSocketProtocol.snippetsListMethod)
+            XCTFail("expected method not found")
+        } catch let error as JSONRPCError {
+            XCTAssertEqual(error.code, JSONRPCErrorCode.methodNotFound.rawValue)
+            XCTAssertEqual(error.message, "Method not found: snippets.list")
+        }
+    }
+
+    func testClientRawRequestHelperDefaultsAndForwardsParams() async throws {
+        let backend = AgentFakeSocketBackend()
+        let directory = try makeTempDirectory()
+        let socket = directory.appendingPathComponent("palette.sock")
+        let server = PaletteSocketServer(path: socket, backend: backend)
+        try server.start()
+        addTeardownBlock { server.stop() }
+
+        let client = PaletteSocketClient(path: socket, timeout: 3)
+        try client.connect()
+        addTeardownBlock { client.close() }
+        _ = try await client.handshake()
+
+        let defaulted = try await client.request(PaletteSocketProtocol.agentListMethod)
+        XCTAssertEqual(defaulted["params"], .object([:]))
+        XCTAssertEqual(defaulted["client"], PaletteClientInfo.paletteCLI.jsonValue)
+
+        let explicitParams: JSONValue = .object(["limit": .int(5), "includeAudit": .bool(true)])
+        let withParams = try await client.request(PaletteSocketProtocol.agentAuditMethod, params: explicitParams)
+        XCTAssertEqual(withParams["method"]?.stringValue, "agent.audit")
+        XCTAssertEqual(withParams["params"], explicitParams)
+
+        XCTAssertEqual(backend.calls.map(\.method), ["agent.list", "agent.audit"])
     }
 }

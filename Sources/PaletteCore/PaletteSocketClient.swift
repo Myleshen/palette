@@ -236,6 +236,11 @@ public final class PaletteSocketClient: @unchecked Sendable {
         return try await request(id: id, method: method, params: params, timeout: timeout)
     }
 
+    /// Raw request helper for agent methods; defaults to an empty params object.
+    public func request(_ method: String, params: JSONValue = .object([:])) async throws -> JSONValue {
+        try await request(method: method, params: params, timeout: nil)
+    }
+
     private func nextRequestID() -> JSONRPCID {
         lock.lock()
         defer { lock.unlock() }

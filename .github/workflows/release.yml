@@ -26,18 +26,34 @@ jobs:
         with:
           fetch-depth: 0
 
-      # A tag on a side branch must never publish: only history that is on main
-      # or the release-2.x maintenance branch reaches the release environment.
-      - name: Tag must be on main or release-2.x
+      # Stable tags must be on main or the release-2.x maintenance branch.
+      # Prerelease tags may be on any pushed origin/* branch so an unmerged beta
+      # PR branch can be tagged and released without touching main.
+      - name: Tag must be on a release branch
         run: |
           set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          core="${version%%+*}"
+          case "$core" in
+            *-*) prerelease=true ;;
+            *) prerelease=false ;;
+          esac
+          if [ "$prerelease" = "true" ]; then
+            git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+            if git branch -r --contains HEAD | grep -qv 'origin/HEAD'; then
+              echo "Prerelease tag commit is on a pushed origin branch"
+              exit 0
+            fi
+            echo "::error title=Prerelease tag not on a pushed branch::Commit $GITHUB_SHA is not an ancestor of any origin branch. Prerelease tags must be pushed from a branch that exists on origin."
+            exit 1
+          fi
           git fetch --no-tags origin main release-2.x
           if git merge-base --is-ancestor HEAD origin/main; then
             echo "Tag commit is on origin/main"
           elif git merge-base --is-ancestor HEAD origin/release-2.x; then
             echo "Tag commit is on origin/release-2.x"
           else
-            echo "::error title=Tag not on a release branch::Commit $GITHUB_SHA is not an ancestor of origin/main or origin/release-2.x. Release tags must be pushed from main or release-2.x."
+            echo "::error title=Tag not on a release branch::Commit $GITHUB_SHA is not an ancestor of origin/main or origin/release-2.x. Stable release tags must be pushed from main or release-2.x."
             exit 1
           fi
 
@@ -122,7 +138,9 @@ jobs:
             exit 1
           fi
 
-          if git merge-base --is-ancestor HEAD origin/main; then
+          if [ "$prerelease" = "true" ]; then
+            track=beta
+          elif git merge-base --is-ancestor HEAD origin/main; then
             track=main
           else
             track=release-2.x

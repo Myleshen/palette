@@ -96,5 +96,5 @@ jobs:
       # Full `swift test` (including the 1000-entry local scale suite) and the
       # e2e/layout gates run locally before opening a PR and on release tags.
       - name: Smoke tests
-        run: swift test --filter 'CoreTests|QueryDisplayTests|SearchSelectionResetTests|StaleCacheTests|TransparencyContrastTests|WallpaperVariantTests|RecordingRegionTests|AtlasBulkSelectionTests|PreviewLayoutTests|UpdateTests|UpdateChannelTests|SettingsLogicTests|SettingsSearchCoverageTests|StatusPanelMenuTests|PaletteMenuTests|PaletteMenuControllerTests|PluginHostTests|PaletteSocketBackendJSONTests|ClipboardCaptureTests'
+        run: swift test --filter 'CoreTests|QueryDisplayTests|SearchSelectionResetTests|StaleCacheTests|TransparencyContrastTests|WallpaperVariantTests|RecordingRegionTests|AtlasBulkSelectionTests|PreviewLayoutTests|UpdateTests|UpdateChannelTests|SettingsLogicTests|SettingsSearchCoverageTests|StatusPanelMenuTests|PaletteMenuTests|PaletteMenuControllerTests|PluginHostTests|PaletteSocketBackendJSONTests|ClipboardCaptureTests|AgentPolicyTests|SnippetStoreTests|PluginAuthoringTests|AppAgentToolsTests|PaletteCLITests|PaletteMCPTests'
 

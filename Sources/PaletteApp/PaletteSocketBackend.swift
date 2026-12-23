@@ -61,6 +61,9 @@ public struct AppPaletteSocketDependencies: Sendable {
     public var listThemes: @Sendable () async -> [String]
     public var applyTheme: @Sendable (_ id: String) async -> Bool
 
+    /// Handles agent tool methods (3.1 beta) after the socket handshake.
+    public var agentMethodHandler: (@Sendable (_ method: String, _ params: JSONValue, _ client: PaletteClientInfo?) async throws -> JSONValue)? = nil
+
     public init(
         hostVersion: String = AppPaletteSocketDependencies.defaultHostVersion,
         capabilities: [String] = AppPaletteSocketDependencies.defaultCapabilities,
@@ -87,7 +90,8 @@ public struct AppPaletteSocketDependencies: Sendable {
         writeClipboard: @escaping @Sendable (String?, String?, Bool, Int?) async throws -> Void = { _, _, _, _ in },
         currentTheme: @escaping @Sendable () async -> String? = { nil },
         listThemes: @escaping @Sendable () async -> [String] = { [] },
-        applyTheme: @escaping @Sendable (String) async -> Bool = { _ in false }
+        applyTheme: @escaping @Sendable (String) async -> Bool = { _ in false },
+        agentMethodHandler: (@Sendable (_ method: String, _ params: JSONValue, _ client: PaletteClientInfo?) async throws -> JSONValue)? = nil
     ) {
         self.hostVersion = hostVersion
         self.capabilities = capabilities
@@ -107,13 +111,14 @@ public struct AppPaletteSocketDependencies: Sendable {
         self.currentTheme = currentTheme
         self.listThemes = listThemes
         self.applyTheme = applyTheme
+        self.agentMethodHandler = agentMethodHandler
     }
 }
 
 /// App-side implementation of the socket protocol (ARCHITECTURE-PLUGINS.md §8).
 /// It owns no UI state: search goes through `PaletteSearchPipeline`, actions and
 /// plugins/theme/clipboard go through the injected dependencies.
-public final class AppPaletteSocketBackend: PaletteSocketBackend, @unchecked Sendable {
+public final class AppPaletteSocketBackend: PaletteSocketBackend, PaletteAgentSocketBackend, @unchecked Sendable {
     public static let cacheLimit = 1000
 
     private let deps: AppPaletteSocketDependencies
@@ -461,6 +466,19 @@ public final class AppPaletteSocketBackend: PaletteSocketBackend, @unchecked Sen
             throw JSONRPCError(code: .invalidParams, message: "theme.apply requires a non-empty theme id")
         }
         return await deps.applyTheme(id)
+    }
+
+    // MARK: Agent tools
+
+    public func handleAgentMethod(
+        _ method: String,
+        params: JSONValue,
+        client: PaletteClientInfo?
+    ) async throws -> JSONValue {
+        guard let handler = deps.agentMethodHandler else {
+            throw JSONRPCError(code: .methodNotFound, message: "Method not found: \(method)")
+        }
+        return try await handler(method, params, client)
     }
 
     // MARK: Helpers
