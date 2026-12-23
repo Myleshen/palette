@@ -134,14 +134,20 @@ and `/folders` remain aliases, and `/files` is the kernel's generic `files`
 trigger (selection via `[capabilities] files = "neof"` or
 `[plugins] prefer`).
 
-The plugin walks each scope root with `fd`, ranks with `fzf` (or in-process
-below 20k entries), sends large result sets in small chunks to stay under the wire frame cap, and keeps the last snapshot
-in memory and on disk for 24 h. A query returns the snapshot immediately while
-one background refresh runs; when it finishes the plugin sends the `changed`
-notification and the launcher re-runs the visible query. Below `max_entries` the
-walk stops; a query with `freeform` offers exact absolute/`~/…`/relative paths,
-and a trailing `/` browses a directory breadth-first. Missing `fd` produces an
-install row that opens a terminal for `brew install fd fzf`.
+The plugin has no external tool dependency. It walks each scope root with a
+native POSIX enumerator (breadth-first, hidden/gitignore/scope rules applied
+during the walk, directory symlinks never followed), ranks in-process, sends
+large result sets in small chunks to stay under the wire frame cap, and keeps
+the last snapshot in memory and in a SQLite file under the cache dir for 24 h.
+A query returns the snapshot immediately while one background refresh runs;
+FSEvents invalidates the snapshot after a debounced change and when it finishes
+the plugin sends the `changed` notification so the launcher re-runs the visible
+query. Below `max_entries` the walk stops and the default depth cap is
+`max_depth` (12, per scope in `config.toml`); permission errors are skipped and
+a timed-out walk keeps its partial results. A query with `freeform` offers
+exact absolute/`~/…`/relative paths, and a trailing `/` browses a directory
+breadth-first. Opening a row records a small persisted usage boost so recently
+chosen files rank first among equal matches (and at the top of an empty query).
 
 Settings come from the kernel through `initialize`/`reload`:
 

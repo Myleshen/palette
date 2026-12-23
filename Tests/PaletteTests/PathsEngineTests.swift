@@ -6,11 +6,9 @@ import PalettePluginSDK
 import FilesPluginCore
 
 final class PathsEngineTests: XCTestCase {
-    func testFDAndFZFOnTemporaryTree() async throws {
-        guard ToolLocator.shared.path(for: "fd") != nil, ToolLocator.shared.path(for: "fzf") != nil else {
-            throw XCTSkip("fd and fzf are required for the paths engine")
-        }
+    // MARK: - Native enumerator
 
+    func testNativeEnumeratorReadsTemporaryTree() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("palette-paths-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let manager = FileManager.default
@@ -19,25 +17,166 @@ final class PathsEngineTests: XCTestCase {
         try "let a = 1".write(to: root.appendingPathComponent("Sources/Alpha/App.swift"), atomically: true, encoding: .utf8)
         try "ignored".write(to: root.appendingPathComponent("node_modules/ignored.js"), atomically: true, encoding: .utf8)
         try "readme".write(to: root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+        try "hidden".write(to: root.appendingPathComponent(".env"), atomically: true, encoding: .utf8)
+        try manager.createDirectory(at: root.appendingPathComponent(".hidden-dir"), withIntermediateDirectories: true)
+        try "inside".write(to: root.appendingPathComponent(".hidden-dir/secret.txt"), atomically: true, encoding: .utf8)
 
         let scope = Scope(roots: [root.path], exclude: ["node_modules"], maxDepth: 8)
-        let paths = try await FDEnumerator().enumerate(scope: scope, kind: .any)
+        let entries = try await NativeEnumerator().enumerateEntries(scope: scope, kind: .any)
+        let paths = entries.map(\.path)
         XCTAssertTrue(paths.contains { $0.hasSuffix("App.swift") })
         XCTAssertTrue(paths.contains { $0.hasSuffix("README.md") })
         XCTAssertFalse(paths.contains { $0.contains("node_modules") })
+        XCTAssertFalse(paths.contains { $0.hasSuffix(".env") }, "hidden files are skipped by default")
+        XCTAssertFalse(paths.contains { $0.contains(".hidden-dir") }, "hidden directories are not walked")
+        let app = try XCTUnwrap(entries.first { $0.path.hasSuffix("App.swift") })
+        XCTAssertFalse(app.isDirectory)
+        let alpha = try XCTUnwrap(entries.first { $0.path.hasSuffix("Alpha") })
+        XCTAssertTrue(alpha.isDirectory)
 
-        let ranked = try await FzfRanker().rank(paths: paths, query: "appswift", limit: 10)
-        XCTAssertTrue(ranked.contains { $0.hasSuffix("App.swift") })
+        // include_hidden opts hidden files and folders back in.
+        let hiddenScope = Scope(roots: [root.path], exclude: ["node_modules"], includeHidden: true, maxDepth: 8)
+        let hiddenPaths = try await NativeEnumerator().enumerate(scope: hiddenScope, kind: .any)
+        XCTAssertTrue(hiddenPaths.contains { $0.hasSuffix(".env") })
+        XCTAssertTrue(hiddenPaths.contains { $0.hasSuffix("secret.txt") })
+    }
 
-        let shallow = try await FzfRanker().rank(paths: paths, query: "", limit: 10)
-        XCTAssertFalse(shallow.isEmpty)
+    func testNativeEnumeratorFiltersKindsAndSkipsSymlinks() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("palette-kinds-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manager = FileManager.default
+        let outside = FileManager.default.temporaryDirectory.appendingPathComponent("palette-outside-\(UUID().uuidString)")
+        defer { try? manager.removeItem(at: outside) }
+        try manager.createDirectory(at: root.appendingPathComponent("Dir/Sub"), withIntermediateDirectories: true)
+        try manager.createDirectory(at: outside, withIntermediateDirectories: true)
+        try "x".write(to: root.appendingPathComponent("file.txt"), atomically: true, encoding: .utf8)
+        try "x".write(to: outside.appendingPathComponent("outside.txt"), atomically: true, encoding: .utf8)
+        try manager.createSymbolicLink(atPath: root.appendingPathComponent("link-dir").path, withDestinationPath: outside.path)
+        try manager.createSymbolicLink(atPath: root.appendingPathComponent("link-file").path, withDestinationPath: root.appendingPathComponent("file.txt").path)
+        try manager.createSymbolicLink(atPath: root.appendingPathComponent("broken").path, withDestinationPath: root.appendingPathComponent("missing.txt").path)
+
+        let scope = Scope(roots: [root.path], exclude: [], maxDepth: 8)
+        let directories = try await NativeEnumerator().enumerate(scope: scope, kind: .directories)
+        XCTAssertTrue(directories.contains { $0.hasSuffix("/Dir") })
+        XCTAssertTrue(directories.contains { $0.hasSuffix("/Sub") })
+        XCTAssertFalse(directories.contains { $0.hasSuffix("link-dir") }, "directory symlinks are not walked or emitted for directories-only")
+        XCTAssertFalse(directories.contains { $0.hasSuffix("file.txt") })
+
+        let files = try await NativeEnumerator().enumerate(scope: scope, kind: .files)
+        XCTAssertTrue(files.contains { $0.hasSuffix("file.txt") })
+        XCTAssertFalse(files.contains { $0.hasSuffix("link-file") })
+        XCTAssertFalse(files.contains { $0.hasSuffix("broken") })
+        XCTAssertFalse(files.contains { $0.contains("outside.txt") }, "a symlinked folder must not be followed")
+
+        let any = try await NativeEnumerator().enumerateEntries(scope: scope, kind: .any)
+        XCTAssertFalse(any.contains { $0.path.contains("outside.txt") })
+        XCTAssertFalse(any.contains { $0.path.hasSuffix("broken") }, "broken symlinks are dropped")
+        let linkDir = try XCTUnwrap(any.first { $0.path.hasSuffix("link-dir") })
+        XCTAssertTrue(linkDir.isDirectory, "a valid symlink to a folder appears as one entry, not traversed")
+        let linkFile = try XCTUnwrap(any.first { $0.path.hasSuffix("link-file") })
+        XCTAssertFalse(linkFile.isDirectory)
+    }
+
+    func testNativeEnumeratorRespectsGitignore() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("palette-gitignore-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manager = FileManager.default
+        try manager.createDirectory(at: root.appendingPathComponent("build"), withIntermediateDirectories: true)
+        try manager.createDirectory(at: root.appendingPathComponent("Sources"), withIntermediateDirectories: true)
+        try "build/\nignored.txt\n!keep.log\n*.tmp\n".write(to: root.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
+        try "nested/\n".write(to: root.appendingPathComponent("Sources/.gitignore"), atomically: true, encoding: .utf8)
+        try "x".write(to: root.appendingPathComponent("build/generated.swift"), atomically: true, encoding: .utf8)
+        try "x".write(to: root.appendingPathComponent("ignored.txt"), atomically: true, encoding: .utf8)
+        try "x".write(to: root.appendingPathComponent("keep.log"), atomically: true, encoding: .utf8)
+        try "x".write(to: root.appendingPathComponent("scratch.tmp"), atomically: true, encoding: .utf8)
+        try "x".write(to: root.appendingPathComponent("Sources/main.swift"), atomically: true, encoding: .utf8)
+        try manager.createDirectory(at: root.appendingPathComponent("Sources/nested"), withIntermediateDirectories: true)
+        try "x".write(to: root.appendingPathComponent("Sources/nested/deep.swift"), atomically: true, encoding: .utf8)
+
+        // Default scope does not read .gitignore.
+        let plain = try await NativeEnumerator().enumerate(
+            scope: Scope(roots: [root.path], exclude: [], maxDepth: 8),
+            kind: .any
+        )
+        XCTAssertTrue(plain.contains { $0.hasSuffix("ignored.txt") })
+        XCTAssertTrue(plain.contains { $0.hasSuffix("generated.swift") })
+
+        let scope = Scope(roots: [root.path], exclude: [], maxDepth: 8, respectGitignore: true)
+        let entries = try await NativeEnumerator().enumerate(scope: scope, kind: .any)
+        XCTAssertTrue(entries.contains { $0.hasSuffix("main.swift") })
+        XCTAssertTrue(entries.contains { $0.hasSuffix("keep.log") }, "negation re-includes a file")
+        XCTAssertFalse(entries.contains { $0.hasSuffix("ignored.txt") })
+        XCTAssertFalse(entries.contains { $0.hasSuffix("scratch.tmp") })
+        XCTAssertFalse(entries.contains { $0.contains("/build") }, "ignored directory is not descended")
+        XCTAssertFalse(entries.contains { $0.hasSuffix("deep.swift") }, "nested .gitignore applies inside Sources")
+    }
+
+    func testNativeEnumeratorDepthLimitAndCap() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("palette-depth-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent("a/b/c/d"),
+            withIntermediateDirectories: true
+        )
+        for depth in ["a", "a/b", "a/b/c", "a/b/c/d"] {
+            try "x".write(to: root.appendingPathComponent(depth + "/file.txt"), atomically: true, encoding: .utf8)
+        }
+        let limited = try await NativeEnumerator().enumerate(
+            scope: Scope(roots: [root.path], exclude: [], maxDepth: 3),
+            kind: .files
+        )
+        let parents = Set(limited.map { (($0 as NSString).deletingLastPathComponent as NSString).lastPathComponent })
+        XCTAssertEqual(parents, ["a", "b"])
+        XCTAssertTrue(limited.allSatisfy { !$0.contains("/c/") })
+
+        for index in 0..<30 {
+            try "".write(to: root.appendingPathComponent("flat-\(index).txt"), atomically: true, encoding: .utf8)
+        }
+        let capped = try await NativeEnumerator().enumerateEntries(
+            scope: Scope(roots: [root.path], exclude: [], maxDepth: 3),
+            kind: .files,
+            maxEntries: 10
+        )
+        XCTAssertEqual(capped.count, 10, "the walk must stop at the cap")
+        XCTAssertTrue(capped.allSatisfy { !$0.isDirectory })
+    }
+
+    func testNativeEnumeratorCancellationTimeoutAndPermissions() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("palette-cancel-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manager = FileManager.default
+        try manager.createDirectory(at: root.appendingPathComponent("readable"), withIntermediateDirectories: true)
+        try manager.createDirectory(at: root.appendingPathComponent("locked"), withIntermediateDirectories: true)
+        try "x".write(to: root.appendingPathComponent("readable/ok.txt"), atomically: true, encoding: .utf8)
+        try "x".write(to: root.appendingPathComponent("locked/secret.txt"), atomically: true, encoding: .utf8)
+        try manager.setAttributes([.posixPermissions: 0o000], ofItemAtPath: root.appendingPathComponent("locked").path)
+        defer { try? manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.appendingPathComponent("locked").path) }
+
+        // Permission errors are skipped, not thrown.
+        let scope = Scope(roots: [root.path], exclude: [], maxDepth: 4)
+        let readable = try await NativeEnumerator().enumerate(scope: scope, kind: .files)
+        XCTAssertTrue(readable.contains { $0.hasSuffix("ok.txt") })
+        XCTAssertFalse(readable.contains { $0.hasSuffix("secret.txt") })
+
+        // A pre-cancelled task throws CancellationError.
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await NativeEnumerator().walk(scope: scope, kind: .any, maxEntries: 100)
+        }
+        do {
+            _ = try await task.value
+            XCTFail("cancelled walk must throw")
+        } catch is CancellationError {
+            // expected
+        }
+
+        // Deadline: a zero timeout marks the walk partial before it collects.
+        let partial = try await NativeEnumerator(timeout: 0).walk(scope: scope, kind: .any, maxEntries: 100)
+        XCTAssertTrue(partial.partial, "a timed-out walk reports partial results")
+        XCTAssertTrue(partial.entries.isEmpty)
     }
 
     func testDirectoryBrowseIsBreadthFirst() async throws {
-        guard ToolLocator.shared.path(for: "fd") != nil, ToolLocator.shared.path(for: "fzf") != nil else {
-            throw XCTSkip("fd and fzf are required for the paths engine")
-        }
-
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("palette-browse-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let manager = FileManager.default
@@ -64,26 +203,6 @@ final class PathsEngineTests: XCTestCase {
         XCTAssertTrue(names.contains("note.txt"))
     }
 
-    func testCapStopsTheWalk() async throws {
-        guard ToolLocator.shared.path(for: "fd") != nil else {
-            throw XCTSkip("fd is required for the paths engine")
-        }
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("palette-cap-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        for index in 0..<30 {
-            try "".write(to: root.appendingPathComponent("file-\(index).txt"), atomically: true, encoding: .utf8)
-        }
-
-        let entries = try await FDEnumerator().enumerateEntries(
-            scope: Scope(roots: [root.path], exclude: [], maxDepth: 3),
-            kind: .files,
-            maxEntries: 10
-        )
-        XCTAssertEqual(entries.count, 10, "the walk must stop at the cap")
-        XCTAssertTrue(entries.allSatisfy { !$0.isDirectory })
-    }
-
     func testPathFilterRejectsPartialAndBrokenEntries() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("palette-filter-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -104,11 +223,6 @@ final class PathsEngineTests: XCTestCase {
         XCTAssertFalse(PathFilter.isUsable(broken.path, expected: .files))
     }
 
-    func testSplitNUL() {
-        let data = Data("one\0two\0three".utf8)
-        XCTAssertEqual(FDEnumerator.splitNUL(data), ["one", "two", "three"])
-    }
-
     /// A home walk must never enter the iCloud/TCC folders that block in
     /// `open(2)`, even when the config lists its own excludes.
     func testHomeScopeExcludesStalledICloudFolders() {
@@ -116,7 +230,7 @@ final class PathsEngineTests: XCTestCase {
         let scope = Scope(roots: ["~"], exclude: [])
         for name in ["Desktop", "Documents", "Downloads", "Library", ".Trash", "CloudStorage", "Mobile Documents", "Containers"] {
             XCTAssertTrue(scope.exclude.contains(name), "\(name) must be excluded from a ~ walk")
-            XCTAssertTrue(scope.fdExcludeBasenames.contains(name), "fd must be told to skip \(name)")
+            XCTAssertTrue(scope.fdExcludeBasenames.contains(name), "the walker must be told to skip \(name)")
         }
         XCTAssertFalse(scope.matcher.allows(path: home + "/Desktop/notes.md", isDirectory: false, root: home))
         XCTAssertFalse(scope.matcher.allows(path: home + "/Library/CloudStorage/iCloud Drive/x.md", isDirectory: false, root: home))
@@ -128,10 +242,9 @@ final class PathsEngineTests: XCTestCase {
         XCTAssertFalse(explicit.exclude.contains("Desktop"))
     }
 
+    // MARK: - Cache, snapshot and refresh behaviour
+
     func testPartialWalkWithNoSnapshotIsUsed() async throws {
-        guard ToolLocator.shared.path(for: "fd") != nil else {
-            throw XCTSkip("fd is required for the paths engine")
-        }
         let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("palette-partial-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: cacheDir) }
         let enumerator = ScriptedEnumerator(results: [
@@ -147,9 +260,6 @@ final class PathsEngineTests: XCTestCase {
     }
 
     func testPartialWalkKeepsTheFullerPreviousSnapshot() async throws {
-        guard ToolLocator.shared.path(for: "fd") != nil else {
-            throw XCTSkip("fd is required for the paths engine")
-        }
         let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("palette-partial-keep-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: cacheDir) }
         let enumerator = ScriptedEnumerator(results: [
@@ -192,12 +302,20 @@ final class PathsEngineTests: XCTestCase {
         // A file older than the max age is ignored, forcing a fresh walk.
         let stale = Date().addingTimeInterval(PathDiskCache.maxAge + 60)
         XCTAssertNil(cache.load(signature: "kind=any|roots=~", now: stale))
+        // The snapshot is a single SQLite file under Paths/.
+        let files = try FileManager.default.contentsOfDirectory(
+            at: directory.appendingPathComponent("Paths"),
+            includingPropertiesForKeys: nil
+        )
+        XCTAssertEqual(files.count, 1)
+        XCTAssertEqual(files.first?.pathExtension, "sqlite")
+
+        // Corrupt cache files are ignored, not thrown.
+        try Data("not a database".utf8).write(to: files[0])
+        XCTAssertNil(cache.load(signature: "kind=any|roots=~"))
     }
 
     func testSearchReusesDiskCacheAcrossInstances() async throws {
-        guard ToolLocator.shared.path(for: "fd") != nil else {
-            throw XCTSkip("fd is required for the paths engine")
-        }
         let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("palette-reuse-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: cacheDir) }
         let enumerator = CountingEnumerator(entries: [
@@ -225,9 +343,6 @@ final class PathsEngineTests: XCTestCase {
     }
 
     func testConcurrentSearchesShareOneWalk() async throws {
-        guard ToolLocator.shared.path(for: "fd") != nil else {
-            throw XCTSkip("fd is required for the paths engine")
-        }
         let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("palette-dedupe-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: cacheDir) }
         let enumerator = CountingEnumerator(entries: [PathEntry(path: "/tmp/project", isDirectory: true)])
@@ -243,9 +358,6 @@ final class PathsEngineTests: XCTestCase {
     }
 
     func testFirstQueryReturnsIndexingRowAndRefreshReplacesIt() async throws {
-        guard ToolLocator.shared.path(for: "fd") != nil else {
-            throw XCTSkip("fd is required for the paths engine")
-        }
         let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("palette-first-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: cacheDir) }
         let gate = GateEnumerator(entries: [
@@ -266,9 +378,6 @@ final class PathsEngineTests: XCTestCase {
     }
 
     func testStaleSnapshotIsServedWithoutWaiting() async throws {
-        guard ToolLocator.shared.path(for: "fd") != nil else {
-            throw XCTSkip("fd is required for the paths engine")
-        }
         let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("palette-stale-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: cacheDir) }
         let gate = GateEnumerator(entries: [
@@ -283,26 +392,58 @@ final class PathsEngineTests: XCTestCase {
         let items = try await core.search(query: "alpha", isBound: true, limit: 10)
         let elapsed = Date().timeIntervalSince(started)
         XCTAssertEqual(items.map(\.title), ["alpha.md"], "the old snapshot is served while the refresh runs")
-        XCTAssertLessThan(elapsed, 0.2, "a stale snapshot must not wait on fd")
+        XCTAssertLessThan(elapsed, 0.2, "a stale snapshot must not wait on the walk")
         try await waitUntil { await gate.walkCount() == 2 }
         await gate.release()
     }
 
-    func testSnapshotUnderThresholdSkipsFzf() async throws {
-        guard ToolLocator.shared.path(for: "fd") != nil else {
-            throw XCTSkip("fd is required for the paths engine")
-        }
-        let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("palette-inprocess-\(UUID().uuidString)")
+    func testPrewarmStartsBackgroundWalk() async throws {
+        let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("palette-prewarm-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: cacheDir) }
-        let gate = GateEnumerator(entries: [
+        let enumerator = CountingEnumerator(entries: [
             PathEntry(path: "/tmp/alpha.md", isDirectory: false),
-            PathEntry(path: "/tmp/beta.md", isDirectory: false),
-        ], open: true)
-        let core = await makeProbeCore(enumerator: gate, cacheDir: cacheDir, ranker: FailingRanker())
-
+        ])
+        let core = await makeProbeCore(enumerator: enumerator, cacheDir: cacheDir)
+        await core.prewarm()
+        try await waitUntil { enumerator.walks == 1 }
         let items = try await itemsWhenIndexed(core, text: "alpha")
-        XCTAssertEqual(items.first?.title, "alpha.md", "a small snapshot ranks in-process, no fzf")
+        XCTAssertEqual(items.map(\.title), ["alpha.md"])
     }
+
+    func testSelectionIsPersistedAndBoosted() async throws {
+        let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("palette-frecency-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: cacheDir) }
+        let a = "/tmp/a/notes.md"
+        let b = "/tmp/b/notes.md"
+        let enumerator = CountingEnumerator(entries: [
+            PathEntry(path: a, isDirectory: false),
+            PathEntry(path: b, isDirectory: false),
+        ])
+        let core = await makeProbeCore(enumerator: enumerator, cacheDir: cacheDir, ranker: RankingPathRanker())
+        _ = try await itemsWhenIndexed(core)
+
+        let before = try await core.search(query: "notes", isBound: true, limit: 10)
+        XCTAssertEqual(before.map(\.id), [a, b], "path order breaks the initial tie")
+
+        _ = try await core.invoke(actionID: "open", actionValue: nil, itemID: b)
+        let store = PathUsageStore(directory: cacheDir)
+        try await waitUntil { store.load()[b]?.uses == 1 }
+
+        let after = try await core.search(query: "notes", isBound: true, limit: 10)
+        XCTAssertEqual(after.map(\.id), [b, a], "the previously selected file moves ahead of an equal match")
+
+        // A fresh core loads the usage from disk and still prefers b.
+        let reloaded = await makeProbeCore(
+            enumerator: CountingEnumerator(entries: [PathEntry(path: a, isDirectory: false), PathEntry(path: b, isDirectory: false)]),
+            cacheDir: cacheDir,
+            ranker: RankingPathRanker()
+        )
+        _ = try await itemsWhenIndexed(reloaded)
+        let persisted = try await reloaded.search(query: "notes", isBound: true, limit: 10)
+        XCTAssertEqual(persisted.map(\.id), [b, a])
+    }
+
+    // MARK: - Helpers
 
     private func itemsWhenIndexed(
         _ core: FilesPluginCore,
@@ -395,12 +536,6 @@ private actor GateEnumerator: PathEnumerating {
     }
 }
 
-private struct FailingRanker: FuzzyPathRanking {
-    func rank(paths: [String], query: String, limit: Int) async throws -> [String] {
-        throw ProviderError.failed("fzf must not run for a small snapshot")
-    }
-}
-
 private final class CountingEnumerator: PathEnumerating, @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
@@ -420,7 +555,7 @@ private final class CountingEnumerator: PathEnumerating, @unchecked Sendable {
         entries.map(\.path)
     }
 
-    func enumerateEntries(scope: Scope, kind: PathKind) async throws -> [PathEntry] {
+    func enumerateEntries(scope: Scope, kind: PathKind, maxEntries: Int) async throws -> [PathEntry] {
         lock.withLock { count += 1 }
         try await Task.sleep(nanoseconds: 50_000_000)
         return entries

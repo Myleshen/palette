@@ -225,7 +225,7 @@ public final class CaptureService {
             return .cleanedUp(reason: "pid \(record.pid) is gone")
         }
         guard let executablePath,
-              FDEnumerator.canonicalPath(executablePath) == FDEnumerator.canonicalPath(expectedExecutable) else {
+              PathCanonical.canonicalPath(executablePath) == PathCanonical.canonicalPath(expectedExecutable) else {
             return .cleanedUp(
                 reason: "pid \(record.pid) is \(executablePath ?? "unknown"), not screencapture"
             )

@@ -326,7 +326,7 @@ not depend on a child process; `/apps` is a kernel-owned generic trigger.
 | `capture` | `begin`, `stop`, `list`, `open` | `kind` (`screenshot`/`recording`), `path`, `durationMs` | `shot`/`rec` share `CapturePlugin`/`CapturePluginCore` |
 | `theme` | `current`, `list` | `palette[]`, `appearance` (`dark`/`light`) | `theme` (`ThemePlugin`); applying is the kernel `theme.apply` action |
 
-`files` absorbs today's declarative paths engine: the fd/fzf walk becomes the
+`files` absorbs the paths engine: the native walk and ranker become the
 first-party plugin, and `[scopes.*]` stays kernel config passed through
 `initialize`/`reload` settings. The bundled `neo` (`edit`) and `neof` (`editf`)
 plugins share one executable and select `kind`/settings per manifest.

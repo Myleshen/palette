@@ -13,9 +13,8 @@ final class ProviderRequirementsTests: XCTestCase {
         XCTAssertEqual(ProviderRequirements.requirements(forProviderID: "ghb").first?.install, "brew install Myleshen/tap/devx")
         XCTAssertEqual(ProviderRequirements.requirements(forProviderID: "bwt").first?.install, "brew install bitwarden-cli")
         XCTAssertEqual(ProviderRequirements.requirements(forProviderID: "docker").first?.install, "brew install --cask docker")
-        XCTAssertEqual(ProviderRequirements.pathTools.map(\.install), ["brew install fd", "brew install fzf"])
         for id in ["neo", "neof", "files"] {
-            XCTAssertEqual(ProviderRequirements.requirements(forProviderID: id).map(\.tool), ["fd", "fzf"])
+            XCTAssertEqual(ProviderRequirements.requirements(forProviderID: id), [], "\(id) indexes and ranks natively")
         }
     }
 

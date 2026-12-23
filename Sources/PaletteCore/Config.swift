@@ -1483,7 +1483,7 @@ public enum ConfigLoader {
         # command = "provider.calc"
         # keys = "ctrl+alt+c"
 
-        # Extra directories to search for fd, fzf, bw, zellij, kitty.
+        # Extra directories to search for bw, gh, devx, zellij, kitty.
         tools_path = []
 
         # Terminal used by /zj and /bw (kitty or Terminal), and the app name

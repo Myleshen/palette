@@ -33,7 +33,8 @@ let package = Package(
         ),
         .target(
             name: "PalettePathEngine",
-            dependencies: ["PaletteCore"]
+            dependencies: ["PaletteCore"],
+            linkerSettings: [.linkedLibrary("sqlite3")]
         ),
         .target(
             name: "PalettePlatform",
