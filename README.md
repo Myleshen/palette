@@ -12,7 +12,7 @@ Dock icon, no script layer holding the core together.
 
 ## Status
 
-v3.0.0 on the stable channel; v3.1.0-beta.1 is the current beta release.
+v3.1.0 on the stable channel.
 `main` carries 3.x: stable tags publish to the `palette` Homebrew cask and
 prerelease tags to `palette@beta`. Prerelease tags may be pushed from any
 branch that exists on `origin`, so an unmerged beta PR branch can be released
@@ -58,7 +58,7 @@ Where each headline feature landed. Every fix, and everything before 1.8, is in
 
 | Feature | Version |
 |---|---|
-| Agent operations policy/approval/audit, app-surface CLI/MCP tools (snippets, bookmarks, web apps, cron, agent), plugin scaffolding/test harness, prerelease tags from pushed branches | 3.1.0-beta.1 |
+| Agent operations policy/approval/audit, app-surface CLI/MCP tools (snippets, bookmarks, web apps, cron, agent), plugin scaffolding/test harness, prerelease tags from pushed branches | 3.1.0 |
 | Provider/plugin platform — JSON-RPC 2.0 plugins, capabilities, bundled Swift plugins, Settings → Plugins, `palette` CLI/socket/MCP | 3.0.0 |
 | Scheduled scripts (`/cron`), Linkwarden (`/lw`, `/lwc`, `/lwt`), GitHub branches (`/ghb`), auto wallpaper, one Appearance setting, port preview/search | 2.25.0 |
 | Glass recording UI, stale-while-revalidate caches, 1000-entry provider scale tests | 2.24.0 |

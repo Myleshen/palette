@@ -1,10 +1,6 @@
 # Changelog
 
-## 3.1.0-beta.1 — 2026-12-22
-
-> **Beta release.** 3.0.0 remains the stable channel. Install the beta with
-> `brew install --cask Myleshen/tap/palette@beta`; prerelease tags may now be
-> released from an unmerged pushed branch as well as `main`.
+## 3.1.0 — 2026-12-23
 
 ### Added
 
@@ -68,8 +64,8 @@
   README and the `palette` and `palette-plugin` skills document the agent
   operations policy, approvals, audit log, `-32001` denial recovery, new CLI
   commands, MCP tools and the `plugins new`/`plugins test` authoring loop.
-- **Version bump.** `CFBundleShortVersionString` is `3.1.0-beta.1` with
-  `CFBundleVersion` 105; the plugin host's default version fallback matches.
+- **Version bump.** `CFBundleShortVersionString` is `3.1.0` with
+  `CFBundleVersion` 106; the plugin host's default version fallback matches.
 
 ## 3.0.0 — 2026-12-22
 
