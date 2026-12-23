@@ -75,7 +75,7 @@ public enum PluginTesterError: Error, Equatable, LocalizedError, Sendable {
 }
 
 public enum PluginTester {
-    private static let hostVersion = "3.1.0-test"
+    private static let hostVersion = "3.2.0-test"
     private static let searchLimit = 20
     private static let listedRowLimit = 50
     private static let outputLineTitleLimit = 160

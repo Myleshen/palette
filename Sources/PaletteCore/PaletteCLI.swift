@@ -122,7 +122,7 @@ private final class WatchControl: @unchecked Sendable {
 }
 
 public enum PaletteCLI {
-    public static let version = "3.1.0"
+    public static let version = "3.2.0-beta.1"
 
     public static let usage = """
     Palette \(version)

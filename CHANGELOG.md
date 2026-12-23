@@ -1,5 +1,92 @@
 # Changelog
 
+## 3.2.0-beta.1 — 2026-12-23
+
+### Added
+
+- **Plugin `command` capability and `/utils` plugin.** Command plugins can
+  declare their own triggers and implement lightweight utility commands
+  without a kernel-owned generic trigger. The bundled `utils` plugin adds
+  `/uuid`, `/hash` (SHA-256, SHA-1, MD5), `/epoch`, `/base64`, `/jwt` (decoded
+  claims, signature not verified) and `/url` encode/decode. `command` is not
+  selectable in `[capabilities]` and cannot be called as `command.*`.
+- **Plugin authoring, install and diagnostics hardening.** `palette plugins
+  new --template command`, `palette plugins test --trigger`, `palette plugins
+  doctor` and `palette plugins link <path> [--force]`; git installs accept
+  `--ref`/`--rev` branches, tags or 7–40 character commit hashes with a
+  detached checkout, record the installed commit, stage before atomic
+  replacement, reject escaping symlinks and preserve an existing install on
+  failure. The plugin host tolerates stale, duplicate, out-of-order and
+  cancelled responses, malformed frames and crash restarts.
+- **Native file search and ranking.** The files provider no longer needs
+  `fd` or `fzf`: a native enumerator walks roots with nested `.gitignore`
+  support, bounded captures and cancellation, persisted in a validated SQLite
+  snapshot refreshed by FSEvents plus a time-based fallback. Ranking is
+  directory-aware with deterministic tie-breaks, a prepared/byte-subsequence
+  prefilter, persisted path-usage frecency and row filtering.
+- **File operations, drag-out and batch selection.** File and folder results
+  gain **Rename…**, **Duplicate**, **Move to…**, **Copy to…** and **Move to
+  Trash…** (confirmed, collision-safe, never overwriting). File/folder rows
+  are selectable with Space or the checkbox and a selected-items row offers
+  batch **Copy Paths**, **Move to…**, **Copy to…** and **Move to Trash…**.
+  Existing file/folder rows can be dragged out to other apps.
+- **Calculator 2.0.** A non-math guard stops dates, resolutions, ratios, phone
+  numbers and versions from being treated as arithmetic. Added leading `=` or
+  `/calc` forcing, implicit multiplication, factorials (capped at 170!),
+  fractions, comma grouping, base literals, percent rules, more functions,
+  units (length, mass, temperature, speed, volume, data, angle, pressure),
+  live currency conversion (Frankfurter/ECB with a keyless open.er-api
+  fallback, 4 s timeout, hourly memory cache; never guesses offline), time
+  zone conversion, date arithmetic, base conversion, CSS px/rem, hex/rgb and
+  WCAG contrast checks.
+- **Clipboard history upgrades.** Sensitive pasteboard markers (concealed,
+  transient, auto-generated and 1Password) are skipped with injectable capture
+  policy. Configurable caps (`max_text = 5000`, `max_images = 50`,
+  `max_files = 20`), SHA-256 dedupe that keeps pins/keywords, plain paste
+  (`paste-plain` writing only text), restore-clipboard-after-paste, optional
+  auto-clear (`auto_clear_seconds`), keyword/tag editing, and query filters
+  (`kind:`, `text:`, `image:`, `files:`, `tag:`, `#tag`, `pin:`, `is:pinned`).
+- **Snippet auto-expansion.** Opt-in `[snippets] auto_expand` with
+  configurable delimiters and optional per-snippet triggers: a listen-only
+  `CGEventTap` matches trigger + delimiter on word boundaries, skips secure
+  input and Palette itself, injects backspaces and text, supports
+  `{{cursor}}`, hot-reloads `snippets.toml` and resets on focus/navigation.
+- **Selection actions and quicklinks.** New `selection` custom-hotkey action
+  and `/selection` provider read Accessibility selected text or Finder
+  selection and offer search engines, open URL, copy/paste, Ask and clipboard
+  transforms. Quicklinks (`~/.config/palette/quicklinks.toml`) support
+  keyword/title triggers, arguments, encoded placeholders and validated
+  `http`/`https`/`mailto` templates. `palette://` URLs open `search`,
+  `provider` or `quicklink` targets, including cold launches.
+- **System and utility providers.** `/sys` adds volume up/down, mute/unmute,
+  dark/light mode toggles, Appearance pane, Wi-Fi on/off, Screen Saver, Log
+  Out and volume eject; new `/ps` (confirmed SIGTERM/SIGKILL), `/dict`
+  (Dictionary), `/now` (Music/Spotify), `/contact` (Contacts), `/cal`
+  (Calendar), `/rem` (Reminders) and `/menu` (frontmost app menus via
+  Accessibility). Emoji recents learn from use with a decaying score.
+- **Browser plugin.** Bundled `browser` command plugin adds `/tabs`,
+  `/history`, `/books` and `/bmarks` across Safari, Chromium-family browsers
+  and Firefox-family browsers (Firefox, Zen, LibreWolf), with read-only
+  profile/history/bookmark access, visible permission guidance and no network
+  or startup prompts.
+- **Opt-in Developer ID release signing.** Release builds can use a Developer
+  ID identity with hardened runtime, nested signing and notarization/stapling
+  when all five signing secrets are present; otherwise the existing ad-hoc
+  path is used and release smoke checks adapt.
+
+### Changed
+
+- **Permission prompts and updates.** Floating Palette windows drop to normal
+  level while macOS permission prompts are expected and restore afterward.
+  Update checks run every 12 hours (was 24), update notices can be dismissed
+  per version, and the detached Homebrew upgrade script cleans up if launch
+  fails.
+- **Testing and CI.** Added deterministic logic-test coverage for calculator,
+  ranking, clipboard, plugin lifecycle and manifest validation, plus fixture
+  and race tests. `make e2e` and release smoke checks continue to pass.
+- **Version bump.** `CFBundleShortVersionString` is `3.2.0-beta.1` with
+  `CFBundleVersion` 107; CLI, MCP and plugin-host fallback versions match.
+
 ## 3.1.0 — 2026-12-23
 
 ### Added
