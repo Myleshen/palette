@@ -841,6 +841,8 @@ public struct ClipboardEntry: Identifiable, Equatable, Sendable {
     public var imageWidth: Int
     public var imageHeight: Int
     public var thumbnailPNG: Data?
+    /// User tags, shown as `#tag` and searchable with `tag:<name>`.
+    public var keywords: [String]
 
     public init(
         id: String,
@@ -850,7 +852,8 @@ public struct ClipboardEntry: Identifiable, Equatable, Sendable {
         kind: ClipboardKind = .text,
         imageWidth: Int = 0,
         imageHeight: Int = 0,
-        thumbnailPNG: Data? = nil
+        thumbnailPNG: Data? = nil,
+        keywords: [String] = []
     ) {
         self.id = id
         self.text = text
@@ -860,6 +863,7 @@ public struct ClipboardEntry: Identifiable, Equatable, Sendable {
         self.imageWidth = imageWidth
         self.imageHeight = imageHeight
         self.thumbnailPNG = thumbnailPNG
+        self.keywords = keywords
     }
 
     /// File entries keep their paths newline-separated in `text`.
@@ -878,6 +882,7 @@ public struct ClipboardSearchRow: Equatable, Sendable {
     public var kind: ClipboardKind
     public var imageWidth: Int
     public var imageHeight: Int
+    public var keywords: [String]
 
     public init(
         id: String,
@@ -886,7 +891,8 @@ public struct ClipboardSearchRow: Equatable, Sendable {
         pinned: Bool,
         kind: ClipboardKind,
         imageWidth: Int = 0,
-        imageHeight: Int = 0
+        imageHeight: Int = 0,
+        keywords: [String] = []
     ) {
         self.id = id
         self.textPrefix = textPrefix
@@ -895,5 +901,6 @@ public struct ClipboardSearchRow: Equatable, Sendable {
         self.kind = kind
         self.imageWidth = imageWidth
         self.imageHeight = imageHeight
+        self.keywords = keywords
     }
 }

@@ -48,10 +48,29 @@ public struct ClipboardImageFiles: Sendable {
         return directory.appendingPathComponent(relativePath)
     }
 
+    /// Creates the clipboard directory tree owner-only. Called on every store
+    /// open so directories made by an older Palette are tightened too.
+    public func ensurePrivateDirectories() {
+        let manager = FileManager.default
+        var roots = [directory]
+        for folder in [Folder.images, Folder.thumbs] {
+            roots.append(directory.appendingPathComponent(folder.rawValue, isDirectory: true))
+        }
+        for url in roots {
+            try? manager.createDirectory(
+                at: url,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        }
+    }
+
     /// Writes `data` under its content hash and returns the relative path.
     /// Reuses an existing file only after comparing its bytes.
     @discardableResult
     public func store(_ data: Data, in folder: Folder) throws -> Stored {
+        ensurePrivateDirectories()
         let sha = Self.sha256(data)
         let relativePath = "\(folder.rawValue)/\(sha.prefix(2))/\(sha).png"
         guard let url = fileURL(forRelativePath: relativePath) else {
@@ -60,11 +79,13 @@ public struct ClipboardImageFiles: Sendable {
         if let existing = try? Data(contentsOf: url), existing == data {
             return Stored(sha256: sha, relativePath: relativePath, byteCount: data.count)
         }
+        let parent = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
+            at: parent,
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: parent.path)
         try data.write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         guard try Data(contentsOf: url) == data else {

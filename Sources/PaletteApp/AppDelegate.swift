@@ -421,6 +421,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         launcher = LauncherService()
         pasteboard = PasteboardService()
         pasteboard.stateFile = paths.stateDir.appendingPathComponent("clipboard-clear.json")
+        pasteboard.autoClearAfterMs = configuration.clipboard.autoClearSeconds * 1_000
         pasteboard.resumePendingClear()
 
         Log.shared.info("Accessibility trusted=\(pasteboard.isAccessibilityTrusted)", source: "app")
@@ -3889,6 +3890,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func configureClipboard() {
+        pasteboard?.autoClearAfterMs = configuration.clipboard.autoClearSeconds * 1_000
         guard !isScriptMode, configuration.clipboard.enabled else {
             clipboardMonitor?.stop()
             clipboardMonitor = nil

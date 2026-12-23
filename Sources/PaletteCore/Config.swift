@@ -217,17 +217,25 @@ public struct ClipboardConfig: Sendable, Equatable {
     /// Bundle ids whose copies are never recorded (password managers, token
     /// viewers). Concealed/transient pasteboard types still win over this list.
     public var ignoredApps: [String]
+    /// Put the previous clipboard contents back after a successful paste, so
+    /// pasting an old entry does not replace what the user had copied.
+    public var restoreAfterPaste: Bool
+    /// Clear the clipboard this many seconds after a Palette write or paste
+    /// when the clipboard still holds what Palette put there. 0 disables.
+    public var autoClearSeconds: Int
 
     public init(
         enabled: Bool = true,
-        maxText: Int = 100,
-        maxImages: Int = 20,
+        maxText: Int = 5000,
+        maxImages: Int = 50,
         maxFiles: Int = 20,
         pollMs: Int = 500,
         clearAfterMs: Int = 30_000,
         retentionDays: Int = 30,
         maxImageBytes: Int = 200 * 1024 * 1024,
-        ignoredApps: [String] = ClipboardConfig.defaultIgnoredApps
+        ignoredApps: [String] = ClipboardConfig.defaultIgnoredApps,
+        restoreAfterPaste: Bool = true,
+        autoClearSeconds: Int = 0
     ) {
         self.enabled = enabled
         self.maxText = maxText
@@ -238,6 +246,8 @@ public struct ClipboardConfig: Sendable, Equatable {
         self.retentionDays = retentionDays
         self.maxImageBytes = maxImageBytes
         self.ignoredApps = ignoredApps
+        self.restoreAfterPaste = restoreAfterPaste
+        self.autoClearSeconds = autoClearSeconds
     }
 }
 
@@ -1315,20 +1325,28 @@ public enum ConfigLoader {
             clipboard.enabled = clipboardTable.bool("enabled") ?? clipboard.enabled
             // `max_entries` was one global cap before the per-kind limits; it
             // now maps to text and is dropped the next time the file is written.
-            clipboard.maxText = max(
-                10,
-                clipboardTable.int("max_text")
-                    ?? clipboardTable.int("max_entries")
-                    ?? clipboard.maxText
+            clipboard.maxText = min(
+                100_000,
+                max(
+                    10,
+                    clipboardTable.int("max_text")
+                        ?? clipboardTable.int("max_entries")
+                        ?? clipboard.maxText
+                )
             )
-            clipboard.maxImages = max(1, clipboardTable.int("max_images") ?? clipboard.maxImages)
-            clipboard.maxFiles = max(1, clipboardTable.int("max_files") ?? clipboard.maxFiles)
+            clipboard.maxImages = min(1_000, max(1, clipboardTable.int("max_images") ?? clipboard.maxImages))
+            clipboard.maxFiles = min(1_000, max(1, clipboardTable.int("max_files") ?? clipboard.maxFiles))
             clipboard.pollMs = max(150, clipboardTable.int("poll_ms") ?? clipboard.pollMs)
             clipboard.clearAfterMs = max(0, clipboardTable.int("clear_after_ms") ?? clipboard.clearAfterMs)
             clipboard.retentionDays = max(0, clipboardTable.int("retention_days") ?? clipboard.retentionDays)
             if let bytes = clipboardTable.int("max_image_bytes") {
                 clipboard.maxImageBytes = max(0, bytes)
             }
+            clipboard.restoreAfterPaste = clipboardTable.bool("restore_after_paste") ?? clipboard.restoreAfterPaste
+            clipboard.autoClearSeconds = min(
+                86_400,
+                max(0, clipboardTable.int("auto_clear_seconds") ?? clipboard.autoClearSeconds)
+            )
             if let rawIgnored = clipboardTable["ignored_apps"] {
                 if let ignored = rawIgnored.array {
                     let strings = ignored.compactMap(\.string)
@@ -1631,13 +1649,15 @@ public enum ConfigLoader {
         [clipboard]
         enabled = true
         # Unpinned entries kept per kind; pinned rows are always kept.
-        max_text = 100
-        max_images = 20
+        max_text = 5000
+        max_images = 50
         max_files = 20
         poll_ms = 500
         clear_after_ms = 30000
         retention_days = 30
         max_image_bytes = 209715200
+        restore_after_paste = true
+        auto_clear_seconds = 0
         ignored_apps = [\(ClipboardConfig.defaultIgnoredApps.map { "\"\($0)\"" }.joined(separator: ", "))]
 
         # Written by Palette. Missing means the file predates schema versioning.
@@ -1854,6 +1874,8 @@ public enum ConfigWriter {
         out.append("clear_after_ms = \(config.clipboard.clearAfterMs)")
         out.append("retention_days = \(config.clipboard.retentionDays)")
         out.append("max_image_bytes = \(config.clipboard.maxImageBytes)")
+        out.append("restore_after_paste = \(config.clipboard.restoreAfterPaste)")
+        out.append("auto_clear_seconds = \(config.clipboard.autoClearSeconds)")
         out.append("ignored_apps = [\(config.clipboard.ignoredApps.map(quote).joined(separator: ", "))]")
         out.append("")
         if !config.plugins.isEmpty {

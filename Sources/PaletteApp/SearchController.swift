@@ -1334,11 +1334,24 @@ public final class SearchController: ObservableObject, HostBridge {
                 }
                 let previous = panel?.previousApplication
                 let clearAfterMs = action.clearAfterMs ?? (action.concealed ? configuration.clipboard.clearAfterMs : nil)
+                let plain = action.id == "paste-plain"
+                let restore = configuration.clipboard.restoreAfterPaste
                 await performPaste(into: previous) { route in
-                    await pasteboard.paste(
+                    if plain {
+                        return await pasteboard.pastePlain(
+                            text: text,
+                            concealed: action.concealed,
+                            clearAfterMs: clearAfterMs,
+                            restoreAfterPaste: restore,
+                            into: previous,
+                            route: route
+                        )
+                    }
+                    return await pasteboard.paste(
                         text: text,
                         concealed: action.concealed,
                         clearAfterMs: clearAfterMs,
+                        restoreAfterPaste: restore,
                         into: previous,
                         route: route
                     )
@@ -1362,11 +1375,13 @@ public final class SearchController: ObservableObject, HostBridge {
                    let image = try await store.clipboardImage(id: id) ?? NSImage(contentsOfFile: id)?.pngData() {
                     let previous = panel?.previousApplication
                     let clearAfterMs = action.clearAfterMs ?? (action.concealed ? configuration.clipboard.clearAfterMs : nil)
+                    let restore = configuration.clipboard.restoreAfterPaste
                     await performPaste(into: previous, image: true) { route in
                         await pasteboard.paste(
                             image: image,
                             concealed: action.concealed,
                             clearAfterMs: clearAfterMs,
+                            restoreAfterPaste: restore,
                             into: previous,
                             route: route
                         )
@@ -1392,11 +1407,13 @@ public final class SearchController: ObservableObject, HostBridge {
                 }
                 let previous = panel?.previousApplication
                 let clearAfterMs = action.clearAfterMs ?? (action.concealed ? configuration.clipboard.clearAfterMs : nil)
+                let restore = configuration.clipboard.restoreAfterPaste
                 await performPaste(into: previous) { route in
                     await pasteboard.paste(
                         files: paths,
                         concealed: action.concealed,
                         clearAfterMs: clearAfterMs,
+                        restoreAfterPaste: restore,
                         into: previous,
                         route: route
                     )
