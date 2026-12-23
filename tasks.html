@@ -51,6 +51,48 @@
   .muted { color: var(--muted); }
   hr { border: 0; border-top: 1px solid var(--line); margin: 2.2em 0; }
 </style>
+<!-- prettier-ignore -->
+<style data-atlas-theme>
+
+:root{color-scheme:dark;--bg:#0f1113;--panel:#171a1d;--line:#2a2f33;--text:#d8dde2;--dim:#8b959d;
+--accent:#6ea8fe;--ok:#4ec9a5;--warn:#e0b341;--bad:#e06c75;
+--fg:var(--text);--muted:var(--dim);--card:var(--panel);--link:var(--accent);
+--badge:var(--warn);--soft:#1a1e21}
+*{box-sizing:border-box}
+html{background:var(--bg)}
+body{margin:0 auto;max-width:62rem;padding:2rem 1.5rem 5rem;background:var(--bg);color:var(--text);
+font:15px/1.6 ui-monospace,"SF Mono",SFMono-Regular,Menlo,monospace}
+main{max-width:62rem;margin:0 auto}
+h1,h2,h3,h4{line-height:1.25}
+h1{font-size:1.35rem;margin:0 0 .35rem;letter-spacing:-.01em}
+h2{font-size:1.05rem;margin:2.25rem 0 .6rem;padding-bottom:.3rem;border-bottom:1px solid var(--line)}
+h3{font-size:.95rem;margin:1.5rem 0 .4rem;color:var(--dim);font-weight:600}
+p,li{color:var(--text)}
+a{color:var(--accent)}
+a:hover{text-decoration:underline}
+code{background:#101315;border:1px solid var(--line);border-radius:4px;padding:.05em .35em;font-size:.9em}
+code,th,td{overflow-wrap:anywhere}
+p,li,blockquote,summary,h1,h2,h3,h4{overflow-wrap:break-word}
+pre{background:#101315;border:1px solid var(--line);border-radius:6px;padding:.7rem .85rem;
+overflow-x:auto;font-size:.88em;margin:.6rem 0}
+pre code{background:none;border:none;padding:0}
+table{width:100%;border-collapse:collapse;margin:.75rem 0;font-size:.92em}
+th,td{text-align:left;padding:.45rem .6rem;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--dim);font-weight:600;font-size:.85em;text-transform:uppercase;letter-spacing:.04em}
+tr:last-child td{border-bottom:none}
+blockquote{margin:1rem 0;padding:.5rem .9rem;border-left:3px solid var(--line);color:var(--dim)}
+hr{border:0;border-top:1px solid var(--line);margin:2rem 0}
+img,video,svg{max-width:100%;height:auto}
+input,textarea,select,button{font:inherit;color:var(--text);background:#101315;
+border:1px solid var(--line);border-radius:5px}
+button,select{cursor:pointer;background:var(--panel)}
+input:focus,textarea:focus,select:focus{outline:none;border-color:var(--accent)}
+input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
+button.primary,.opt.on{color:var(--bg)}
+::selection{background:var(--accent);color:var(--bg)}
+@media (max-width:600px){body{padding:20px 14px 48px}}
+
+</style>
 </head>
 <body>
 <main>
