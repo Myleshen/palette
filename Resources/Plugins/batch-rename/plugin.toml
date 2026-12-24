@@ -1,0 +1,16 @@
+id = "batch-rename"
+name = "Batch Rename"
+version = "3.3.0"
+protocol = 1
+entry = ["./batch-rename-plugin"]
+capabilities = ["command"]
+permissions = ["notify", "files.read", "files.write"]
+priority = 54
+group_order = 70
+
+[[triggers]]
+trigger = "rename"
+capability = "command"
+label = "Batch Rename"
+short_name = "Rename"
+icon = "pencil.and.outline"

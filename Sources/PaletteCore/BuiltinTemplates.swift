@@ -462,7 +462,7 @@ rules = [
         case .delta: return delta
         case .btop: return btop
         case .yazi: return yazi
-        case .starship, .vscode, .zed: return nil
+        case .starship, .vscode, .zed, .intellij, .librewolf: return nil
         }
     }
 }

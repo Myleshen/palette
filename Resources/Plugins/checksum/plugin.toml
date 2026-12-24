@@ -1,0 +1,16 @@
+id = "checksum"
+name = "Checksums"
+version = "3.3.0"
+protocol = 1
+entry = ["./checksum-plugin"]
+capabilities = ["command"]
+permissions = ["clipboard", "notify", "files.read"]
+priority = 54
+group_order = 68
+
+[[triggers]]
+trigger = "checksum"
+capability = "command"
+label = "File Checksums"
+short_name = "Checksum"
+icon = "number"

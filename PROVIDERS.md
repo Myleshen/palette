@@ -515,6 +515,76 @@ directories the same way in app and CLI.
 | `rec` | `capture` | `rec` | `Resources/Plugins/rec/plugin.toml` · `capture-plugin` | permissions `files.read`, `notify`; priority 47 |
 | `utils` | `command` | `uuid`, `hash`, `epoch`, `base64`, `jwt`, `url` | `Resources/Plugins/utils/plugin.toml` · `utils-plugin` | no permissions; priority 52 |
 | `browser` | `command` | `tabs`, `history`, `books`, `bmarks` | `Resources/Plugins/browser/plugin.toml` · `browser-plugin` | no manifest permissions; Safari/Chromium-family tabs use macOS Automation for running browsers (Safari, Chrome, Chromium, Brave, Edge, Arc, Helium), Firefox-family tabs come from sessionstore (Firefox, Zen, LibreWolf, Waterfox, Floorp), history/bookmarks read Chromium profiles, Safari and Gecko `places.sqlite` read-only (Safari and Gecko DBs need Full Disk Access if blocked); priority 50 |
+| `pdf` | `command` | `pdf` | `Resources/Plugins/pdf/plugin.toml` · `pdf-plugin` | permissions `notify`, `files.read`, `files.write`; priority 54 |
+| `image` | `command` | `image` | `Resources/Plugins/image/plugin.toml` · `image-plugin` | permissions `notify`, `files.read`, `files.write`; priority 54 |
+| `archive` | `command` | `zip` | `Resources/Plugins/archive/plugin.toml` · `archive-plugin` | permissions `notify`, `files.read`, `files.write`; priority 54 |
+| `checksum` | `command` | `checksum` | `Resources/Plugins/checksum/plugin.toml` · `checksum-plugin` | permissions `clipboard`, `notify`, `files.read`; priority 54 |
+| `dedupe` | `command` | `dupes` | `Resources/Plugins/dedupe/plugin.toml` · `dedupe-plugin` | permissions `notify`, `files.read`, `files.write`; priority 54 |
+| `batch-rename` | `command` | `rename` | `Resources/Plugins/batch-rename/plugin.toml` · `batch-rename-plugin` | permissions `notify`, `files.read`, `files.write`; priority 54 |
+
+### File-tool command plugins (3.3.0)
+
+Six domain-focused command plugins cover local file work without touching the
+`neo`/`neof` files plugins. Every workflow starts from the host's native
+picker (`pickFiles` / `pickDirectory`, bridged to `NSOpenPanel`; both need no
+permission because the user chooses the paths), asks for any parameters with
+host text prompts, writes beside the source through a temp file + rename with
+collision-safe names (`name 2.ext`, `folder 2`), then notifies with the output
+path and reveals it. Passwords use `secure_text` and never appear in
+notifications, logs or argv. Errors (locked or corrupt PDFs, wrong passwords,
+bad ranges, unreadable images, invalid archives, bad quality values) come back
+as a visible error notification and a failed invoke result.
+
+- **`pdf` (`/pdf`, `pdf-plugin`, PDFKit + CoreGraphics + ImageIO)** — rows:
+  *Split PDF* (all pages → `<name>-pages/page-N.pdf`, or ranges like `1-3,5` →
+  `<name>-pages-1-3.pdf`, `<name>-page-5.pdf`), *Extract Pages*
+  (`<name>-extracted.pdf`), *Merge PDFs* (multi-select, natural filename order,
+  `<first>-merged.pdf`), *Add Password* (`secure_text` twice, PDFKit encryption,
+  `<name>-protected.pdf`), *Remove Password* (`secure_text`, unlocked and
+  redrawn through CoreGraphics so the copy is truly unencrypted,
+  `<name>-unlocked.pdf`; page rotation and media boxes are restored, while
+  interactive annotations/forms are flattened by the redraw), *Images to PDF* (PNG/JPEG/HEIC/TIFF/BMP/WebP,
+  natural filename order, one page per image at its pixel size,
+  `<first>-images.pdf`), *Rotate Pages* (90/180/270, optional range,
+  `<name>-rotated.pdf`), *Delete Pages* (range, never all pages,
+  `<name>-trimmed.pdf`), *Extract Text* (`<name>.txt`) and *Compress PDF*.
+  Compress tries PDFKit image optimization and, when no page has annotations,
+  the system `Reduce File Size` Quartz filter; a candidate must open unlocked,
+  keep the page count and selectable text, and only a smaller copy is written
+  as `<name>-compressed.pdf`. Otherwise the original stays untouched and the
+  message reports the best attempt honestly.
+- **`image` (`/image`, `image-plugin`, ImageIO + CoreGraphics)** — rows:
+  *Convert Image* (PNG/JPEG/HEIC/TIFF, default JPEG, quality 1–100 default 85
+  for lossy formats), *Resize Image* (downscale longest side to a pixel limit,
+  aspect preserved; an image that already fits is rejected) and *Compress
+  Image* (re-encode as JPEG/HEIC with chosen quality; only writes
+  `<name>-compressed.ext` when smaller, otherwise reports honestly). EXIF
+  orientation is applied; lossless formats skip the quality prompt.
+- **`archive` (`/zip`, `archive-plugin`, `/usr/bin/ditto` + `/usr/bin/unzip`)**
+  — rows: *Zip File* (`<name>.zip`), *Zip Folder* (`<folder>.zip`, contents at
+  the archive root so unzip restores the layout) and *Unzip Archive*
+  (`<archive>.zip` → `<archive>/` folder). Extraction lists entries with
+  `unzip -Z1` and rejects absolute paths, `..` components and NUL bytes before
+  `ditto -x -k` runs, then rejects any extracted symlink that points outside
+  the destination; the extraction temp folder is removed on failure.
+- **`checksum` (`/checksum`, `checksum-plugin`, CryptoKit)** — row: *File
+  Checksums*. Streams the file once in 1 MiB chunks through SHA-256, SHA-1 and
+  MD5, copies SHA-256 to the clipboard, and notifies with all three digests
+  and the size. No files are written.
+- **`dedupe` (`/dupes`, `dedupe-plugin`)** — row: *Find Duplicate Files*.
+  Picks a folder, asks `recursive` (default) or `top-level`, skips hidden
+  entries and symlinks, pregroups by size, confirms with SHA-256, writes a
+  report to `$PALETTE_STATE_DIR/filetools/dedupe/duplicates-<UTC stamp>.txt`,
+  notifies groups/files/wasted bytes and reveals the report. Empty results
+  message without writing a report. Nothing is deleted.
+- **`batch-rename` (`/rename`, `batch-rename-plugin`)** — row: *Batch Rename
+  Files*. Picks a folder, asks the mode (`prefix`, `suffix`, `replace` or
+  `number`), shows a confirm dialog with the count and up to 12
+  `old → new` previews, then renames only the folder's visible regular files
+  in natural filename order (hidden entries, folders and symlinks are
+  skipped). Colliding names get ` 2`, ` 3`, … against every existing entry so
+  nothing is overwritten; numbering pads to at least two digits; failed
+  renames stop and roll back earlier renames in the batch.
 
 `browser` is the command-capability plugin for browser data. `/tabs` reads open
 tabs from running Safari and Chromium-family browsers through AppleScript, and

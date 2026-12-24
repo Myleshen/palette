@@ -114,6 +114,16 @@ final class HostBridgeProxy: HostBridge, @unchecked Sendable {
         return await target.revealPath(path)
     }
 
+    func pickFiles(title: String, multiple: Bool, extensions: [String]) async -> [String]? {
+        guard let target = current() else { return nil }
+        return await target.pickFiles(title: title, multiple: multiple, extensions: extensions)
+    }
+
+    func pickDirectory(title: String) async -> String? {
+        guard let target = current() else { return nil }
+        return await target.pickDirectory(title: title)
+    }
+
     func currentTheme() async -> String? {
         guard let target = current() else { return nil }
         return await target.currentTheme()

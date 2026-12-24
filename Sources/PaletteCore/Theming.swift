@@ -331,6 +331,8 @@ public enum ThemingTarget: String, CaseIterable, Sendable, Equatable, Identifiab
     case yazi
     case vscode
     case zed
+    case intellij
+    case librewolf
 
     public var id: String { rawValue }
 
@@ -339,6 +341,7 @@ public enum ThemingTarget: String, CaseIterable, Sendable, Equatable, Identifiab
     /// Manual targets: Palette writes and links a theme file, but the app's own
     /// config is never edited. The user points the app at the file once.
     public var isManual: Bool { self == .btop || self == .yazi }
+    public var isIntegration: Bool { installKind == .integration }
 
     public var title: String {
         switch self {
@@ -355,6 +358,8 @@ public enum ThemingTarget: String, CaseIterable, Sendable, Equatable, Identifiab
         case .yazi: return "yazi"
         case .vscode: return "VS Code"
         case .zed: return "Zed"
+        case .intellij: return "IntelliJ"
+        case .librewolf: return "LibreWolf"
         }
     }
 
@@ -373,26 +378,21 @@ public enum ThemingTarget: String, CaseIterable, Sendable, Equatable, Identifiab
         case .yazi: return "yazi.toml"
         case .vscode: return "vscode.json"
         case .zed: return "zed.json"
+        case .intellij: return "intellij.json"
+        case .librewolf: return "librewolf.json"
         }
     }
 
-    public var isImplemented: Bool {
-        switch self {
-        case .kitty, .ghostty, .zellij, .nvim, .fish, .zsh, .starship, .bat, .delta, .btop, .yazi:
-            return true
-        case .vscode, .zed:
-            return false
-        }
+    /// Files the renderer owns for this target. IntelliJ needs both a UI theme
+    /// JSON and an editor colour scheme XML, so one generated file is not enough.
+    public var generatedFileNames: [String] {
+        self == .intellij ? [fileName, "intellij.icls"] : [fileName]
     }
+
+    public var isImplemented: Bool { true }
 
     /// Why a target cannot be generated, or nil when it can.
-    public var unavailableReason: String? {
-        switch self {
-        case .vscode: return "Not yet — VS Code needs a settings merge."
-        case .zed: return "Not yet — Zed theme install is not wired."
-        default: return nil
-        }
-    }
+    public var unavailableReason: String? { nil }
 
     public var statusLabel: String {
         unavailableReason ?? "Ready"
@@ -428,8 +428,14 @@ public enum ThemingTarget: String, CaseIterable, Sendable, Equatable, Identifiab
             return "Palette links ~/.config/palette/theme/btop.theme into ~/.config/btop/themes/palette.theme; set color_theme = \"palette\" in ~/.config/btop/btop.conf once"
         case .yazi:
             return "Merge ~/.config/palette/theme/yazi.toml into ~/.config/yazi/theme.toml (copy it only if you have no theme.toml; never overwrite an existing one)"
-        case .vscode, .zed:
-            return unavailableReason ?? "Not configured yet."
+        case .vscode:
+            return "Palette installs its Palette Theme extension and selects Palette Dark or Light. Reload a window that was already open once."
+        case .zed:
+            return "Palette installs the Zed theme 'Palette' and selects it; Zed watches the theme file for changes."
+        case .intellij:
+            return "Palette installs the Palette Theme Sync plugin and watches its theme directory. Restart the IDE once after installing the plugin."
+        case .librewolf:
+            return "Palette installs the Palette Theme extension and native host; LibreWolf receives theme updates while it is running."
         }
     }
 
@@ -438,13 +444,15 @@ public enum ThemingTarget: String, CaseIterable, Sendable, Equatable, Identifiab
     public enum InstallKind: String, Sendable, Equatable {
         case markerBlock = "marker block"
         case generated = "generated copy"
+        case integration = "app integration"
         case manual = "manual"
     }
 
     public var installKind: InstallKind {
         switch self {
         case .starship: return .generated
-        case .btop, .yazi, .vscode, .zed: return .manual
+        case .btop, .yazi: return .manual
+        case .vscode, .zed, .intellij, .librewolf: return .integration
         default: return .markerBlock
         }
     }
@@ -2088,12 +2096,59 @@ public enum ThemingRenderer {
         templatesDirectory: URL?
     ) throws -> String? {
         guard target.isImplemented else { return nil }
+        if let contents = integrationContents(for: target, palette: palette, metadata: metadata) {
+            return contents
+        }
         return try ThemingTemplates.render(
             for: target,
             palette: palette,
             metadata: metadata,
             directory: templatesDirectory
         )
+    }
+
+    /// App-integration targets own their JSON shapes rather than a user-edited
+    /// template; the existing terminal targets keep the template path.
+    static func integrationContents(
+        for target: ThemingTarget,
+        palette: PalettePalette,
+        metadata: PaletteMetadata
+    ) -> String? {
+        switch target {
+        case .vscode: return vscodeTheme(palette)
+        case .zed: return zedTheme(palette)
+        case .intellij: return intellijTheme(palette)
+        case .librewolf: return firefoxTheme(palette)
+        default: return nil
+        }
+    }
+
+    /// Every generated file for a target. IntelliJ needs a UI theme JSON and a
+    /// separate editor colour scheme XML; the other targets write one file.
+    public static func generatedFiles(
+        for target: ThemingTarget,
+        palette: PalettePalette,
+        metadata: PaletteMetadata,
+        templatesDirectory: URL? = nil
+    ) throws -> [(name: String, contents: String)] {
+        guard target.isImplemented else { return [] }
+        if target == .intellij {
+            return [
+                (target.fileName, intellijTheme(palette)),
+                ("intellij.icls", intellijScheme(palette, metadata: metadata)),
+            ]
+        }
+        if let contents = integrationContents(for: target, palette: palette, metadata: metadata) {
+            return [(target.fileName, contents)]
+        }
+        guard target != .starship,
+              let contents = try contents(
+                for: target,
+                palette: palette,
+                metadata: metadata,
+                templatesDirectory: templatesDirectory
+              ) else { return [] }
+        return [(target.fileName, contents)]
     }
 
     /// Every placeholder a built-in template can use. Derived values are
@@ -2190,6 +2245,548 @@ public enum ThemingRenderer {
             (terminalSexyName, terminalSexy(palette)),
         ]
     }
+
+    private static func jsonString(_ object: Any) -> String {
+        let data = (try? JSONSerialization.data(
+            withJSONObject: object,
+            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        )) ?? Data("{}".utf8)
+        return String(decoding: data, as: UTF8.self) + "\n"
+    }
+
+    // MARK: - VS Code
+
+    private static func vscodeTheme(_ palette: PalettePalette) -> String {
+        let background = palette.background
+        let foreground = palette.foreground
+        var colors: [String: String] = [
+            "editor.background": background,
+            "editor.foreground": foreground,
+            "foreground": foreground,
+            "focusBorder": palette.border,
+            "selection.background": palette.selectionBackground,
+            "editor.selectionBackground": palette.selectionBackground,
+            "editor.selectionForeground": palette.selectionForeground,
+            "editor.inactiveSelectionBackground": palette.surface,
+            "editor.lineHighlightBackground": palette.elevated,
+            "editor.lineHighlightBorder": palette.elevated,
+            "editorLineNumber.foreground": palette.muted,
+            "editorLineNumber.activeForeground": palette.cursor,
+            "editorCursor.foreground": palette.cursor,
+            "editorWhitespace.foreground": palette.border,
+            "editorIndentGuide.background1": palette.border,
+            "editorIndentGuide.activeBackground1": palette.muted,
+            "editorBracketMatch.background": palette.surface,
+            "editorBracketMatch.border": palette.cursor,
+            "editor.findMatchBackground": palette.selectionBackground,
+            "editor.findMatchBorder": palette.cursor,
+            "editor.findMatchHighlightBackground": palette.elevated,
+            "editorGutter.background": background,
+            "editorWidget.background": palette.surface,
+            "editorWidget.foreground": foreground,
+            "editorWidget.border": palette.border,
+            "editorSuggestWidget.background": palette.surface,
+            "editorSuggestWidget.border": palette.border,
+            "editorSuggestWidget.selectedBackground": palette.elevated,
+            "editorSuggestWidget.highlightForeground": palette.cursor,
+            "editorError.foreground": palette.ansi[1],
+            "editorWarning.foreground": palette.ansi[3],
+            "editorInfo.foreground": palette.ansi[4],
+            "editorHint.foreground": palette.muted,
+            "editorGutter.addedBackground": palette.ansi[2],
+            "editorGutter.modifiedBackground": palette.ansi[3],
+            "editorGutter.deletedBackground": palette.ansi[1],
+            "editorGroupHeader.tabsBackground": palette.surface,
+            "editorGroupHeader.tabsBorder": palette.border,
+            "tab.activeBackground": background,
+            "tab.inactiveBackground": palette.surface,
+            "tab.activeForeground": foreground,
+            "tab.inactiveForeground": palette.muted,
+            "tab.border": palette.border,
+            "tab.activeBorderTop": palette.cursor,
+            "activityBar.background": palette.surface,
+            "activityBar.foreground": foreground,
+            "activityBar.inactiveForeground": palette.muted,
+            "activityBar.border": palette.border,
+            "activityBar.activeBorder": palette.cursor,
+            "activityBarBadge.background": palette.cursor,
+            "activityBarBadge.foreground": palette.cursorText,
+            "sideBar.background": palette.surface,
+            "sideBar.foreground": foreground,
+            "sideBar.border": palette.border,
+            "sideBarTitle.foreground": foreground,
+            "sideBarSectionHeader.background": palette.elevated,
+            "sideBarSectionHeader.foreground": foreground,
+            "titleBar.activeBackground": palette.surface,
+            "titleBar.activeForeground": foreground,
+            "titleBar.inactiveBackground": background,
+            "titleBar.inactiveForeground": palette.muted,
+            "titleBar.border": palette.border,
+            "statusBar.background": palette.surface,
+            "statusBar.foreground": foreground,
+            "statusBar.border": palette.border,
+            "statusBar.noFolderBackground": palette.surface,
+            "statusBarItem.hoverBackground": palette.elevated,
+            "statusBarItem.remoteBackground": palette.cursor,
+            "statusBarItem.remoteForeground": palette.cursorText,
+            "panel.background": palette.surface,
+            "panel.border": palette.border,
+            "panelTitle.activeForeground": foreground,
+            "panelTitle.inactiveForeground": palette.muted,
+            "panelTitle.activeBorder": palette.cursor,
+            "terminal.background": background,
+            "terminal.foreground": foreground,
+            "terminalCursor.foreground": palette.cursor,
+            "terminalCursor.background": palette.cursorText,
+            "terminal.selectionBackground": palette.selectionBackground,
+            "button.background": palette.cursor,
+            "button.foreground": palette.cursorText,
+            "button.hoverBackground": palette.ansi[4],
+            "button.secondaryBackground": palette.elevated,
+            "button.secondaryForeground": foreground,
+            "input.background": background,
+            "input.foreground": foreground,
+            "input.border": palette.border,
+            "input.placeholderForeground": palette.muted,
+            "inputOption.activeBackground": palette.surface,
+            "inputOption.activeBorder": palette.cursor,
+            "dropdown.background": palette.surface,
+            "dropdown.foreground": foreground,
+            "dropdown.border": palette.border,
+            "list.activeSelectionBackground": palette.elevated,
+            "list.activeSelectionForeground": foreground,
+            "list.hoverBackground": palette.surface,
+            "list.inactiveSelectionBackground": palette.surface,
+            "list.highlightForeground": palette.cursor,
+            "list.focusOutline": palette.border,
+            "menu.background": palette.surface,
+            "menu.foreground": foreground,
+            "menu.border": palette.border,
+            "menu.selectionBackground": palette.elevated,
+            "menu.selectionForeground": foreground,
+            "menu.separatorBackground": palette.border,
+            "notifications.background": palette.surface,
+            "notifications.foreground": foreground,
+            "notifications.border": palette.border,
+            "notificationCenterHeader.background": palette.elevated,
+            "notificationsErrorIcon.foreground": palette.ansi[1],
+            "notificationsWarningIcon.foreground": palette.ansi[3],
+            "notificationsInfoIcon.foreground": palette.ansi[4],
+            "gitDecoration.addedResourceForeground": palette.ansi[2],
+            "gitDecoration.modifiedResourceForeground": palette.ansi[3],
+            "gitDecoration.deletedResourceForeground": palette.ansi[1],
+            "gitDecoration.untrackedResourceForeground": palette.ansi[6],
+            "gitDecoration.ignoredResourceForeground": palette.muted,
+            "gitDecoration.conflictingResourceForeground": palette.ansi[1],
+            "scrollbarSlider.background": palette.border,
+            "scrollbarSlider.hoverBackground": palette.muted,
+            "scrollbarSlider.activeBackground": palette.muted,
+            "minimap.background": background,
+            "breadcrumb.background": background,
+            "breadcrumb.foreground": palette.muted,
+            "breadcrumb.focusForeground": foreground,
+            "badge.background": palette.cursor,
+            "badge.foreground": palette.cursorText,
+            "peekView.border": palette.cursor,
+            "peekView.background": palette.surface,
+            "peekViewEditor.background": background,
+            "peekViewTitle.background": palette.elevated,
+            "peekViewResult.background": palette.surface,
+            "peekViewResult.selectionBackground": palette.elevated,
+            "diffEditor.insertedTextBackground": palette.surface,
+            "diffEditor.removedTextBackground": palette.surface,
+        ]
+        let ansiKeys = [
+            "terminal.ansiBlack", "terminal.ansiRed", "terminal.ansiGreen", "terminal.ansiYellow",
+            "terminal.ansiBlue", "terminal.ansiMagenta", "terminal.ansiCyan", "terminal.ansiWhite",
+            "terminal.ansiBrightBlack", "terminal.ansiBrightRed", "terminal.ansiBrightGreen",
+            "terminal.ansiBrightYellow", "terminal.ansiBrightBlue", "terminal.ansiBrightMagenta",
+            "terminal.ansiBrightCyan", "terminal.ansiBrightWhite",
+        ]
+        for (index, key) in ansiKeys.enumerated() where index < palette.ansi.count {
+            colors[key] = palette.ansi[index]
+        }
+        let tokenColors: [[String: Any]] = [
+            vscodeToken("Comment", scopes: ["comment", "punctuation.definition.comment"], color: palette.muted, fontStyle: "italic"),
+            vscodeToken("String", scopes: ["string", "string.quoted"], color: palette.ansi[2]),
+            vscodeToken("String escape", scopes: ["constant.character.escape", "string.regexp"], color: palette.ansi[6]),
+            vscodeToken("Number", scopes: ["constant.numeric", "constant.language"], color: palette.ansi[3]),
+            vscodeToken("Keyword", scopes: ["keyword", "keyword.control", "storage.type", "storage.modifier"], color: palette.ansi[5]),
+            vscodeToken("Function", scopes: ["entity.name.function", "support.function", "meta.function-call"], color: palette.ansi[4]),
+            vscodeToken("Type", scopes: ["entity.name.type", "entity.name.class", "support.type", "support.class"], color: palette.ansi[6]),
+            vscodeToken("Variable", scopes: ["variable", "variable.other", "meta.definition.variable"], color: foreground),
+            vscodeToken("Operator", scopes: ["keyword.operator", "punctuation"], color: palette.muted),
+            vscodeToken("Tag", scopes: ["entity.name.tag", "punctuation.definition.tag"], color: palette.ansi[1]),
+            vscodeToken("Attribute", scopes: ["entity.other.attribute-name"], color: palette.ansi[3]),
+            vscodeToken("Invalid", scopes: ["invalid", "invalid.illegal"], color: palette.ansi[1]),
+        ]
+        let payload: [String: Any] = [
+            "$schema": "vscode://schemas/color-theme",
+            "name": "Palette",
+            "type": palette.appearance.lowercased() == "light" ? "light" : "dark",
+            "semanticHighlighting": true,
+            "colors": colors,
+            "tokenColors": tokenColors,
+        ]
+        return jsonString(payload)
+    }
+
+    private static func vscodeToken(
+        _ name: String,
+        scopes: [String],
+        color: String,
+        fontStyle: String? = nil
+    ) -> [String: Any] {
+        var settings: [String: Any] = ["foreground": color]
+        if let fontStyle { settings["fontStyle"] = fontStyle }
+        return ["name": name, "scope": scopes, "settings": settings]
+    }
+
+    // MARK: - Zed
+
+    private static func zedTheme(_ palette: PalettePalette) -> String {
+        var style: [String: Any] = [
+            "background": palette.background,
+            "border": palette.border,
+            "border.variant": palette.border,
+            "border.focused": palette.cursor,
+            "border.selected": palette.selectionBackground,
+            "elevated_surface.background": palette.elevated,
+            "surface.background": palette.surface,
+            "element.background": palette.surface,
+            "element.hover": palette.elevated,
+            "element.active": palette.elevated,
+            "element.selected": palette.elevated,
+            "element.disabled": palette.surface,
+            "ghost_element.background": palette.surface,
+            "ghost_element.hover": palette.elevated,
+            "ghost_element.active": palette.elevated,
+            "ghost_element.selected": palette.elevated,
+            "ghost_element.disabled": palette.surface,
+            "text": palette.foreground,
+            "text.muted": palette.muted,
+            "text.placeholder": palette.muted,
+            "text.disabled": palette.border,
+            "text.accent": palette.cursor,
+            "icon": palette.foreground,
+            "icon.muted": palette.muted,
+            "icon.placeholder": palette.muted,
+            "icon.disabled": palette.border,
+            "icon.accent": palette.cursor,
+            "tab_bar.background": palette.surface,
+            "tab.inactive_background": palette.surface,
+            "tab.active_background": palette.background,
+            "toolbar.background": palette.surface,
+            "status_bar.background": palette.surface,
+            "title_bar.background": palette.surface,
+            "title_bar.inactive_background": palette.background,
+            "panel.background": palette.surface,
+            "panel.focused_border": palette.cursor,
+            "pane.focused_border": palette.selectionBackground,
+            "editor.background": palette.background,
+            "editor.foreground": palette.foreground,
+            "editor.gutter.background": palette.background,
+            "editor.subheader.background": palette.elevated,
+            "editor.active_line.background": palette.elevated,
+            "editor.highlighted_line.background": palette.elevated,
+            "editor.line_number": palette.muted,
+            "editor.active_line_number": palette.cursor,
+            "editor.invisible": palette.border,
+            "editor.wrap_guide": palette.border,
+            "editor.wrap_guides": palette.border,
+            "editor.indent_guide": palette.border,
+            "editor.indent_guide_active": palette.muted,
+            "editor.document_highlight.read_background": palette.selectionBackground,
+            "editor.document_highlight.write_background": palette.cursor,
+            "terminal.background": palette.background,
+            "terminal.foreground": palette.foreground,
+            "terminal.bright_foreground": palette.foreground,
+            "terminal.dim_foreground": palette.muted,
+            "terminal.ansi.black": palette.ansi[0],
+            "terminal.ansi.red": palette.ansi[1],
+            "terminal.ansi.green": palette.ansi[2],
+            "terminal.ansi.yellow": palette.ansi[3],
+            "terminal.ansi.blue": palette.ansi[4],
+            "terminal.ansi.magenta": palette.ansi[5],
+            "terminal.ansi.cyan": palette.ansi[6],
+            "terminal.ansi.white": palette.ansi[7],
+            "terminal.ansi.bright_black": palette.ansi[8],
+            "terminal.ansi.bright_red": palette.ansi[9],
+            "terminal.ansi.bright_green": palette.ansi[10],
+            "terminal.ansi.bright_yellow": palette.ansi[11],
+            "terminal.ansi.bright_blue": palette.ansi[12],
+            "terminal.ansi.bright_magenta": palette.ansi[13],
+            "terminal.ansi.bright_cyan": palette.ansi[14],
+            "terminal.ansi.bright_white": palette.ansi[15],
+            "scrollbar.thumb.background": palette.border,
+            "scrollbar.thumb.hover_background": palette.muted,
+            "scrollbar.thumb.active_background": palette.muted,
+            "scrollbar.track.background": palette.background,
+            "scrollbar.track.border": palette.background,
+            "minimap.background": palette.background,
+        ]
+        style["players"] = [
+            ["cursor": palette.cursor, "background": palette.surface, "selection": palette.selectionBackground],
+            ["cursor": palette.ansi[4], "background": palette.surface, "selection": palette.elevated],
+            ["cursor": palette.muted, "background": palette.surface, "selection": palette.border],
+        ]
+        let syntax: [String: [String: Any]] = [
+            "comment": zedSyntax(palette.muted, fontStyle: "italic"),
+            "comment.doc": zedSyntax(palette.muted, fontStyle: "italic"),
+            "string": zedSyntax(palette.ansi[2]),
+            "string.escape": zedSyntax(palette.ansi[6]),
+            "string.regex": zedSyntax(palette.ansi[6]),
+            "string.special": zedSyntax(palette.ansi[6]),
+            "string.special.symbol": zedSyntax(palette.ansi[6]),
+            "text.literal": zedSyntax(palette.ansi[2]),
+            "number": zedSyntax(palette.ansi[3]),
+            "boolean": zedSyntax(palette.ansi[3]),
+            "constant": zedSyntax(palette.ansi[5]),
+            "variable": zedSyntax(palette.foreground),
+            "variable.special": zedSyntax(palette.ansi[6]),
+            "property": zedSyntax(palette.foreground),
+            "function": zedSyntax(palette.ansi[4]),
+            "function.method": zedSyntax(palette.ansi[4]),
+            "function.builtin": zedSyntax(palette.ansi[4]),
+            "constructor": zedSyntax(palette.ansi[6]),
+            "type": zedSyntax(palette.ansi[6]),
+            "type.builtin": zedSyntax(palette.ansi[6]),
+            "class": zedSyntax(palette.ansi[6]),
+            "enum": zedSyntax(palette.ansi[6]),
+            "variant": zedSyntax(palette.ansi[6]),
+            "keyword": zedSyntax(palette.ansi[5]),
+            "operator": zedSyntax(palette.muted),
+            "punctuation": zedSyntax(palette.muted),
+            "punctuation.bracket": zedSyntax(palette.muted),
+            "punctuation.delimiter": zedSyntax(palette.muted),
+            "punctuation.list_marker": zedSyntax(palette.cursor),
+            "punctuation.special": zedSyntax(palette.ansi[5]),
+            "attribute": zedSyntax(palette.ansi[3]),
+            "tag": zedSyntax(palette.ansi[1]),
+            "label": zedSyntax(palette.cursor),
+            "title": zedSyntax(palette.cursor),
+            "preproc": zedSyntax(palette.ansi[5]),
+            "embedded": zedSyntax(palette.foreground),
+            "emphasis": zedSyntax(palette.foreground, fontStyle: "italic"),
+            "emphasis.strong": zedSyntax(palette.foreground, weight: 700),
+            "link_text": zedSyntax(palette.cursor),
+            "link_uri": zedSyntax(palette.ansi[4]),
+            "hint": zedSyntax(palette.muted, fontStyle: "italic"),
+            "predictive": zedSyntax(palette.muted, fontStyle: "italic"),
+            "deleted": zedSyntax(palette.ansi[1]),
+            "modified": zedSyntax(palette.ansi[3]),
+            "conflict": zedSyntax(palette.ansi[1]),
+        ]
+        style["syntax"] = syntax
+        let payload: [String: Any] = [
+            "$schema": "https://zed.dev/schema/themes/v0.2.0.json",
+            "name": "Palette",
+            "author": "Palette",
+            "themes": [[
+                "name": "Palette",
+                "appearance": palette.appearance.lowercased() == "light" ? "light" : "dark",
+                "style": style,
+            ]],
+        ]
+        return jsonString(payload)
+    }
+
+    private static func zedSyntax(
+        _ color: String,
+        fontStyle: String? = nil,
+        weight: Int? = nil
+    ) -> [String: Any] {
+        [
+            "color": color,
+            "background_color": NSNull(),
+            "font_style": fontStyle ?? NSNull(),
+            "font_weight": weight ?? NSNull(),
+        ]
+    }
+
+    // MARK: - LibreWolf (Firefox theme object)
+
+    private static func firefoxTheme(_ palette: PalettePalette) -> String {
+        let scheme = palette.appearance.lowercased() == "light" ? "light" : "dark"
+        let colors: [String: String] = [
+            "frame": palette.surface,
+            "frame_inactive": palette.background,
+            "toolbar": palette.surface,
+            "toolbar_text": palette.foreground,
+            "bookmark_text": palette.foreground,
+            "toolbar_field": palette.background,
+            "toolbar_field_text": palette.foreground,
+            "toolbar_field_border": palette.border,
+            "toolbar_field_focus": palette.elevated,
+            "toolbar_field_text_focus": palette.foreground,
+            "toolbar_field_border_focus": palette.cursor,
+            "toolbar_field_highlight": palette.selectionBackground,
+            "toolbar_field_highlight_text": palette.selectionForeground,
+            "toolbar_field_separator": palette.border,
+            "tab_background_separator": palette.border,
+            "tab_background_text": palette.muted,
+            "tab_text": palette.foreground,
+            "tab_selected": palette.elevated,
+            "tab_line": palette.cursor,
+            "tab_loading": palette.cursor,
+            "icons": palette.foreground,
+            "icons_attention": palette.cursor,
+            "button_background_hover": palette.elevated,
+            "button_background_active": palette.surface,
+            "popup": palette.surface,
+            "popup_text": palette.foreground,
+            "popup_border": palette.border,
+            "popup_highlight": palette.selectionBackground,
+            "popup_highlight_text": palette.selectionForeground,
+            "sidebar": palette.surface,
+            "sidebar_text": palette.foreground,
+            "sidebar_border": palette.border,
+            "sidebar_highlight": palette.selectionBackground,
+            "sidebar_highlight_text": palette.selectionForeground,
+            "ntp_background": palette.background,
+            "ntp_card_background": palette.surface,
+            "ntp_text": palette.foreground,
+            "toolbar_top_separator": palette.border,
+            "toolbar_bottom_separator": palette.border,
+            "toolbar_vertical_separator": palette.border,
+        ]
+        let properties: [String: String] = [
+            "color_scheme": scheme,
+            "content_color_scheme": scheme,
+        ]
+        return jsonString(["colors": colors, "properties": properties])
+    }
+
+    // MARK: - IntelliJ
+
+    private static func intellijTheme(_ palette: PalettePalette) -> String {
+        let dark = palette.appearance.lowercased() != "light"
+        let colors: [String: String] = [
+            "bg": palette.background,
+            "surface": palette.surface,
+            "elevated": palette.elevated,
+            "fg": palette.foreground,
+            "muted": palette.muted,
+            "accent": palette.cursor,
+            "accentFg": palette.cursorText,
+            "border": palette.border,
+            "sel": palette.selectionBackground,
+            "selFg": palette.selectionForeground,
+            "red": palette.ansi[1],
+            "green": palette.ansi[2],
+            "yellow": palette.ansi[3],
+            "blue": palette.ansi[4],
+            "magenta": palette.ansi[5],
+            "cyan": palette.ansi[6],
+        ]
+        let ui: [String: Any] = [
+            "*": ["background": "bg", "foreground": "fg", "borderColor": "border"],
+            "Panel.background": "bg",
+            "Tree.background": "bg",
+            "List.background": "bg",
+            "TextField.background": "elevated",
+            "ComboBox.background": "elevated",
+            "Button.default.startBackground": "accent",
+            "Button.default.endBackground": "accent",
+            "Button.default.foreground": "accentFg",
+            "Tree.selectionBackground": "sel",
+            "Tree.selectionForeground": "selFg",
+            "List.selectionBackground": "sel",
+            "List.selectionForeground": "selFg",
+            "EditorTabs.background": "surface",
+            "StatusBar.background": "surface",
+            "ToolWindow.background": "surface",
+            "Tree.borderColor": "border",
+            "Panel.borderColor": "border",
+            "TextField.borderColor": "border",
+            "EditorPane.background": "bg",
+            "EditorPane.foreground": "fg",
+        ]
+        let payload: [String: Any] = [
+            "name": "Palette",
+            "author": "Palette",
+            "dark": dark,
+            "colors": colors,
+            "ui": ui,
+        ]
+        return jsonString(payload)
+    }
+
+    private static func intellijScheme(_ palette: PalettePalette, metadata: PaletteMetadata) -> String {
+        func color(_ hex: String) -> String {
+            hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
+        }
+        let xmlHeader = metadata.header(comment: "#")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { line -> String in
+                let text = line.hasPrefix("# ") ? String(line.dropFirst(2)) : String(line)
+                return "<!-- \(text) -->"
+            }
+            .joined(separator: "\n")
+        let parentScheme = palette.appearance.lowercased() == "light" ? "Default" : "Darcula"
+        var out = ["<?xml version=\"1.0\" encoding=\"UTF-8\"?>", xmlHeader]
+        out.append("<scheme name=\"Palette\" version=\"142\" parent_scheme=\"\(parentScheme)\">")
+        out.append("  <metaInfo>")
+        out.append("    <property name=\"originalScheme\">Palette</property>")
+        out.append("  </metaInfo>")
+        out.append("  <colors>")
+        let globalColors: [(String, String)] = [
+            ("CARET_COLOR", palette.cursor),
+            ("CARET_ROW_COLOR", palette.elevated),
+            ("SELECTION_BACKGROUND", palette.selectionBackground),
+            ("SELECTION_FOREGROUND", palette.selectionForeground),
+            ("GUTTER_BACKGROUND", palette.background),
+            ("LINE_NUMBERS_COLOR", palette.muted),
+            ("CONSOLE_BACKGROUND_KEY", palette.background),
+            ("INDENT_GUIDE", palette.border),
+            ("WHITESPACES", palette.border),
+            ("ADDED_LINES_COLOR", palette.ansi[2]),
+            ("DELETED_LINES_COLOR", palette.ansi[1]),
+            ("MODIFIED_LINES_COLOR", palette.ansi[3]),
+        ]
+        for (name, value) in globalColors {
+            out.append("    <option name=\"\(name)\" value=\"\(color(value))\" />")
+        }
+        out.append("  </colors>")
+        out.append("  <attributes>")
+        let attributes: [(String, [(String, String)])] = [
+            ("TEXT", [("FOREGROUND", palette.foreground), ("BACKGROUND", palette.background)]),
+            ("CONSOLE_NORMAL_OUTPUT", [("FOREGROUND", palette.foreground), ("BACKGROUND", palette.background)]),
+            ("DEFAULT_LINE_COMMENT", [("FOREGROUND", palette.muted), ("FONT_TYPE", "2")]),
+            ("DEFAULT_BLOCK_COMMENT", [("FOREGROUND", palette.muted), ("FONT_TYPE", "2")]),
+            ("DEFAULT_DOC_COMMENT", [("FOREGROUND", palette.muted), ("FONT_TYPE", "2")]),
+            ("DEFAULT_STRING", [("FOREGROUND", palette.ansi[2])]),
+            ("DEFAULT_NUMBER", [("FOREGROUND", palette.ansi[3])]),
+            ("DEFAULT_KEYWORD", [("FOREGROUND", palette.ansi[5])]),
+            ("DEFAULT_CONSTANT", [("FOREGROUND", palette.ansi[3])]),
+            ("DEFAULT_FUNCTION_DECLARATION", [("FOREGROUND", palette.ansi[4])]),
+            ("DEFAULT_CLASS_NAME", [("FOREGROUND", palette.ansi[6])]),
+            ("DEFAULT_CLASS_REFERENCE", [("FOREGROUND", palette.ansi[6])]),
+            ("DEFAULT_PARAMETER", [("FOREGROUND", palette.ansi[1])]),
+            ("DEFAULT_LOCAL_VARIABLE", [("FOREGROUND", palette.foreground)]),
+            ("DEFAULT_IDENTIFIER", [("FOREGROUND", palette.foreground)]),
+            ("DEFAULT_OPERATION_SIGN", [("FOREGROUND", palette.muted)]),
+            ("BAD_CHARACTER", [("FOREGROUND", palette.ansi[1]), ("BACKGROUND", palette.elevated)]),
+            ("ERRORS_ATTRIBUTES", [("EFFECT_COLOR", palette.ansi[1]), ("EFFECT_TYPE", "2")]),
+        ]
+        for (name, values) in attributes {
+            out.append("    <option name=\"\(name)\">")
+            out.append("      <value>")
+            for (key, value) in values {
+                if key == "FONT_TYPE" || key == "EFFECT_TYPE" {
+                    out.append("        <option name=\"\(key)\" value=\"\(value)\" />")
+                } else {
+                    out.append("        <option name=\"\(key)\" value=\"\(color(value))\" />")
+                }
+            }
+            out.append("      </value>")
+            out.append("    </option>")
+        }
+        out.append("  </attributes>")
+        out.append("</scheme>")
+        return out.joined(separator: "\n") + "\n"
+    }
+
 
     /// base16 slots. The palette has one muted and one foreground role, so
     /// base03/base04 both take muted and base05/base06/base07 both take

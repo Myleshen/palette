@@ -75,7 +75,7 @@ public enum PluginTesterError: Error, Equatable, LocalizedError, Sendable {
 }
 
 public enum PluginTester {
-    private static let hostVersion = "3.2.0-test"
+    private static let hostVersion = "3.3.0-test"
     private static let searchLimit = 20
     private static let listedRowLimit = 50
     private static let outputLineTitleLimit = 160
@@ -588,6 +588,12 @@ public enum PluginTester {
                 return invalidParams("prompt.title must be a string")
             }
             return result(.object(["value": .string(""), "cancelled": .bool(true)]))
+
+        case "pickFiles":
+            return result(.object(["paths": .array([]), "cancelled": .bool(true)]))
+
+        case "pickDirectory":
+            return result(.object(["cancelled": .bool(true)]))
 
         case "confirm":
             guard params["title"]?.stringValue != nil else {

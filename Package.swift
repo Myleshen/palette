@@ -18,6 +18,12 @@ let package = Package(
         .executable(name: "CapturePlugin", targets: ["CapturePlugin"]),
         .executable(name: "UtilsPlugin", targets: ["UtilsPlugin"]),
         .executable(name: "BrowserPlugin", targets: ["BrowserPlugin"]),
+        .executable(name: "PDFPlugin", targets: ["PDFPlugin"]),
+        .executable(name: "ImagePlugin", targets: ["ImagePlugin"]),
+        .executable(name: "ArchivePlugin", targets: ["ArchivePlugin"]),
+        .executable(name: "ChecksumPlugin", targets: ["ChecksumPlugin"]),
+        .executable(name: "DedupePlugin", targets: ["DedupePlugin"]),
+        .executable(name: "BatchRenamePlugin", targets: ["BatchRenamePlugin"]),
     ],
     dependencies: [
         .package(url: "https://github.com/LebJe/TOMLKit.git", from: "0.5.0"),
@@ -121,6 +127,58 @@ let package = Package(
             dependencies: ["PaletteCore", "PalettePluginSDK", "BrowserPluginCore"]
         ),
         .target(
+            name: "FileToolsCore",
+            dependencies: ["PaletteCore", "PalettePluginSDK"]
+        ),
+        .target(
+            name: "PDFPluginCore",
+            dependencies: ["PaletteCore", "PalettePluginSDK", "FileToolsCore"]
+        ),
+        .executableTarget(
+            name: "PDFPlugin",
+            dependencies: ["PaletteCore", "PalettePluginSDK", "FileToolsCore", "PDFPluginCore"]
+        ),
+        .target(
+            name: "ImagePluginCore",
+            dependencies: ["PaletteCore", "PalettePluginSDK", "FileToolsCore"]
+        ),
+        .executableTarget(
+            name: "ImagePlugin",
+            dependencies: ["PaletteCore", "PalettePluginSDK", "FileToolsCore", "ImagePluginCore"]
+        ),
+        .target(
+            name: "ArchivePluginCore",
+            dependencies: ["PaletteCore", "PalettePluginSDK", "FileToolsCore"]
+        ),
+        .executableTarget(
+            name: "ArchivePlugin",
+            dependencies: ["PaletteCore", "PalettePluginSDK", "FileToolsCore", "ArchivePluginCore"]
+        ),
+        .target(
+            name: "ChecksumPluginCore",
+            dependencies: ["PaletteCore", "PalettePluginSDK", "FileToolsCore"]
+        ),
+        .executableTarget(
+            name: "ChecksumPlugin",
+            dependencies: ["PaletteCore", "PalettePluginSDK", "FileToolsCore", "ChecksumPluginCore"]
+        ),
+        .target(
+            name: "DedupePluginCore",
+            dependencies: ["PaletteCore", "PalettePluginSDK", "FileToolsCore"]
+        ),
+        .executableTarget(
+            name: "DedupePlugin",
+            dependencies: ["PaletteCore", "PalettePluginSDK", "FileToolsCore", "DedupePluginCore"]
+        ),
+        .target(
+            name: "BatchRenamePluginCore",
+            dependencies: ["PaletteCore", "PalettePluginSDK", "FileToolsCore"]
+        ),
+        .executableTarget(
+            name: "BatchRenamePlugin",
+            dependencies: ["PaletteCore", "PalettePluginSDK", "FileToolsCore", "BatchRenamePluginCore"]
+        ),
+        .target(
             name: "PaletteProviders",
             dependencies: [
                 "PaletteCore", "PalettePlatform", "PalettePathEngine",
@@ -166,6 +224,8 @@ let package = Package(
                 "PalettePluginSDK", "BitwardenPluginCore",
                 "SnippetsPluginCore", "ThemePluginCore", "GitHubPluginCore",
                 "FilesPluginCore", "CapturePluginCore", "UtilsPluginCore", "BrowserPluginCore", "PalettePathEngine",
+                "FileToolsCore", "PDFPluginCore", "ImagePluginCore", "ArchivePluginCore",
+                "ChecksumPluginCore", "DedupePluginCore", "BatchRenamePluginCore",
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
             ]
         ),

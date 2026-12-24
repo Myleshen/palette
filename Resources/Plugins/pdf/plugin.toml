@@ -1,0 +1,16 @@
+id = "pdf"
+name = "PDF Toolkit"
+version = "3.3.0"
+protocol = 1
+entry = ["./pdf-plugin"]
+capabilities = ["command"]
+permissions = ["notify", "files.read", "files.write"]
+priority = 54
+group_order = 65
+
+[[triggers]]
+trigger = "pdf"
+capability = "command"
+label = "PDF Toolkit"
+short_name = "PDF"
+icon = "doc.richtext"

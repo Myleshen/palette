@@ -1516,10 +1516,10 @@ struct SettingsView: View {
             .init(title: "Rotation order", tab: .theming, anchor: "row-Rotation order", keywords: "auto wallpaper order sequential shuffled shuffle cycle rotation"),
             .init(title: "Appearance", tab: .theming, anchor: "row-Appearance", keywords: "appearance dark light auto wallpaper theme macOS system dark_mode"),
             .init(title: "Terminal transparency", tab: .theming, anchor: "row-Terminal transparency", keywords: "transparent transparency opacity neovide kitty ghostty nvim background blur"),
-            .init(title: "Targets", tab: .theming, anchor: "theming-targets", keywords: "targets kitty ghostty zellij neovim fish zsh starship bat delta btop yazi vscode zed apps"),
+            .init(title: "Targets", tab: .theming, anchor: "theming-targets", keywords: "targets kitty ghostty zellij neovim fish zsh starship bat delta btop yazi vscode zed intellij jetbrains librewolf firefox apps"),
             .init(title: "Recommendations", tab: .theming, anchor: "theming-recommendations", keywords: "recommendations conflicts config conflict nvim starship zellij kitty ghostty fish zsh neovide palette overridden"),
             .init(title: "Config conflicts", tab: .theming, anchor: "theming-recommendations", keywords: "conflicts recommendations config overridden palette old colours"),
-            .init(title: "Include lines", tab: .theming, anchor: "theming-targets", keywords: "include line config-file source copy kitty ghostty zellij neovim fish zsh starship bat delta btop yazi"),
+            .init(title: "Include lines", tab: .theming, anchor: "theming-targets", keywords: "include line config-file source copy kitty ghostty zellij neovim fish zsh starship bat delta btop yazi vscode zed intellij librewolf"),
             .init(title: "Templates", tab: .theming, anchor: "theming-templates", keywords: "templates customise customize placeholders edit folder reset"),
             .init(title: "Customise templates", tab: .theming, anchor: "theming-templates", keywords: "templates customise customize edit placeholders folder reset"),
             .init(title: "Reset templates", tab: .theming, anchor: "theming-templates", keywords: "templates reset restore built-in defaults"),
@@ -3096,7 +3096,7 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(muted)
                 } footer: {
-                    Text("Palette installs a marked block in each checked app's config and removes it when you uncheck one or turn this switch off. Starship is the exception: its config is never edited — Palette writes a remapped copy and fish exports STARSHIP_CONFIG. btop and yazi are manual: the generated theme file is left for you to point the app at. Revert restores the original files. Generated palette files stay in \(PalettePaths.resolve().themeDir.path). \(themingInstallSummary)")
+                    Text("Palette installs a marked block in each checked app's config and removes it when you uncheck one or turn this switch off. Starship is the exception: its config is never edited — Palette writes a remapped copy and fish exports STARSHIP_CONFIG. VS Code, Zed, IntelliJ and LibreWolf use app integrations (theme extension, native Zed theme, IDE plugin, browser extension plus native host) and are removed when unchecked. btop and yazi are manual: the generated theme file is left for you to point the app at. Revert restores the previous palette set. Generated palette files stay in \(PalettePaths.resolve().themeDir.path). \(themingInstallSummary)")
                 }
             }
 
@@ -3234,7 +3234,7 @@ struct SettingsView: View {
             .compactMap(ThemingTarget.init(rawValue:))
             .filter(\.isImplemented)
         guard !selected.isEmpty else { return "Nothing selected: no app is changed." }
-        let order: [ThemingTarget.InstallKind] = [.markerBlock, .generated, .manual]
+        let order: [ThemingTarget.InstallKind] = [.markerBlock, .generated, .integration, .manual]
         let parts = order.compactMap { kind -> String? in
             let names = selected.filter { $0.installKind == kind }.map(\.title)
             guard !names.isEmpty else { return nil }

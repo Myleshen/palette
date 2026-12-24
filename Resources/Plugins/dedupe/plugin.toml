@@ -1,0 +1,16 @@
+id = "dedupe"
+name = "Duplicate Finder"
+version = "3.3.0"
+protocol = 1
+entry = ["./dedupe-plugin"]
+capabilities = ["command"]
+permissions = ["notify", "files.read", "files.write"]
+priority = 54
+group_order = 69
+
+[[triggers]]
+trigger = "dupes"
+capability = "command"
+label = "Duplicate Finder"
+short_name = "Dupes"
+icon = "square.on.square"

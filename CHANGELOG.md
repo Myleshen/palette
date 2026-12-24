@@ -1,5 +1,81 @@
 # Changelog
 
+## 3.3.0 — 2026-12-24
+
+Stable promotion of 3.3.0-beta.1. It includes every feature in 3.3.0-beta.1
+below (the six file-tool command plugins and native file/folder pickers), plus:
+
+### Added
+
+- **App theming integrations.** Palette now generates themes for VS Code, Zed,
+  IntelliJ (including GoLand and RustRover), and LibreWolf:
+  - **VS Code** installs a Palette theme-only extension and rewrites the active
+    theme JSON in place; `workbench.colorTheme` switches between Palette Dark
+    and Palette Light.
+  - **Zed** writes a Palette theme family to `~/.config/zed/themes/palette.json`
+    and selects it through its settings. Zed's built-in theme directory watcher
+    applies changes live.
+  - **IntelliJ** bundles the `dev.palette.theme-sync` plugin, installs it into
+    each detected JetBrains IDE, and publishes UI theme + editor scheme updates
+    to the running IDE.
+  - **LibreWolf** installs a theme WebExtension into existing profiles and runs
+    Palette as a native-messaging host feeding `browser.theme.update()` updates
+    live; cold-start prefs are written to `user.js`.
+- **Bundled integration resources.** `make app` copies the IntelliJ plugin JAR
+  and LibreWolf extension XPI into the app bundle; tests cover settings merges,
+  integration installation/removal, and the native-messaging protocol.
+
+### Version bump
+
+- `CFBundleShortVersionString` is `3.3.0` with `CFBundleVersion` 111; CLI, MCP
+  and plugin-host fallback versions match.
+
+## 3.3.0-beta.1 — 2026-12-23
+
+### Added
+
+- **Six separate domain-focused file-tool plugins.** Each is its own bundled
+  command plugin with a manifest, binary, core library and tests:
+  - **PDF (`/pdf`)** — Split PDF, Extract Pages, Merge PDFs, Add Password,
+    Remove Password, Images to PDF, Rotate Pages, Delete Pages, Extract Text
+    and Compress PDF. Passwords use the secure prompt and are never logged or
+    stored; outputs are written atomically beside the source with
+    collision-safe names. Merge and Images to PDF use natural filename order.
+    Remove Password redraws pages to strip encryption (flattens annotations
+    and forms); Compress PDF writes only when smaller and reports when the
+    original is kept.
+  - **Image (`/image`)** — Convert Image (PNG/JPEG/HEIC/TIFF), Resize Image
+    (downscale only) and Compress Image (smaller copy only, quality prompt for
+    lossy formats).
+  - **Archive (`/zip`)** — Zip File, Zip Folder and Unzip Archive using
+    system `ditto`, with path-traversal and escaping-symlink validation and
+    cleanup on failure.
+  - **Checksum (`/checksum`)** — streaming SHA-256, SHA-1 and MD5 for files,
+    with copyable SHA-256 and digest notification.
+  - **Dedupe (`/dupes`)** — Find Duplicate Files by size prefilter and
+    SHA-256, writes a report under the state directory and never deletes.
+  - **Batch Rename (`/rename`)** — prefix, suffix, replace and numbering with
+    confirmation preview, natural-order regular files, collision-safe names
+    and rollback of earlier renames on failure.
+- **Native file and folder pickers.** The plugin host and SDK add
+  `pickFiles` (multiple files, optional extension filters) and
+  `pickDirectory`, backed by `NSOpenPanel` in the app and safely returning
+  cancelled in the test harness. Plugins remain sandboxed behind existing
+  permissions, and all new tools support multi-select where relevant.
+
+### Changed
+
+- **Bundled plugin set and build.** `make app` now bundles and signs 16
+  plugin executables including the six new file-tool plugins.
+- **Documentation.** README, PROVIDERS, ARCHITECTURE-PLUGINS, TESTING and the
+  plugin authoring guide document the new triggers, actions, picker host
+  methods and manual verification steps.
+
+### Version bump
+
+- `CFBundleShortVersionString` is `3.3.0-beta.1` with `CFBundleVersion` 110;
+  CLI, MCP and plugin-host fallback versions match.
+
 ## 3.2.0 — 2026-12-23
 
 Stable promotion of 3.2.0-beta.2. It includes every feature in 3.2.0-beta.1

@@ -74,8 +74,23 @@ public enum ThemingReload {
                 state: .action,
                 message: "Merge the theme into ~/.config/yazi/theme.toml (copy only if absent), then restart yazi"
             )
-        case .vscode, .zed:
-            return Status(state: .action, message: target.unavailableReason ?? "Not configured yet.")
+        case .vscode:
+            return Status(
+                state: .reloaded,
+                message: "Live — VS Code watches the active Palette theme; reload an already-open window once after first install"
+            )
+        case .zed:
+            return Status(state: .reloaded, message: "Live — Zed watches ~/.config/zed/themes")
+        case .intellij:
+            return Status(
+                state: .reloaded,
+                message: "Live — Palette Theme Sync applies updates; restart the IDE once after first plugin install"
+            )
+        case .librewolf:
+            return Status(
+                state: .reloaded,
+                message: "Live — Palette Theme receives updates over native messaging; restart LibreWolf once after first install"
+            )
         }
     }
 

@@ -1,0 +1,29 @@
+<idea-plugin url="https://github.com/Myleshen/palette">
+  <id>dev.palette.theme-sync</id>
+  <name>Palette Theme Sync</name>
+  <vendor url="https://github.com/Myleshen/palette">Palette</vendor>
+  <description><![CDATA[
+    Hot-reloads the active <b>Palette</b> theme into the IDE.
+    <p>Palette writes <code>palette.theme.json</code>, <code>palette.icls</code>, and then
+    <code>refresh.token</code> to <code>~/.config/palette/theme/intellij/</code>. This plugin watches the
+    token, applies the UI theme and editor color scheme without restarting, and reapplies the current
+    files when the IDE starts.</p>
+  ]]></description>
+  <change-notes><![CDATA[
+    <ul>
+      <li>Initial release: hot-reload and startup apply for Palette themes.</li>
+    </ul>
+  ]]></change-notes>
+
+  <depends>com.intellij.modules.platform</depends>
+
+  <extensions defaultExtensionNs="com.intellij">
+    <notificationGroup id="Palette Theme Sync Notifications" displayType="BALLOON"/>
+  </extensions>
+
+  <applicationListeners>
+    <listener
+        topic="com.intellij.ide.AppLifecycleListener"
+        class="dev.palette.themesync.PaletteAppLifecycleListener"/>
+  </applicationListeners>
+</idea-plugin>

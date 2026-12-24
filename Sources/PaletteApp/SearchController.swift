@@ -5,6 +5,7 @@ import PaletteCore
 import PalettePlatform
 import PaletteProviders
 import PaletteRuntime
+import UniformTypeIdentifiers
 
 public struct PromptState: Identifiable, Equatable {
     public var id = UUID()
@@ -1921,6 +1922,32 @@ public final class SearchController: ObservableObject, HostBridge {
             alert.alertStyle = .warning
         }
         return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    public func pickFiles(title: String, multiple: Bool, extensions: [String]) async -> [String]? {
+        let panel = NSOpenPanel()
+        panel.title = title
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = multiple
+        panel.canCreateDirectories = false
+        let types = extensions.compactMap { UTType(filenameExtension: $0) }
+        if !types.isEmpty { panel.allowedContentTypes = types }
+        guard panel.runModal() == .OK else { return nil }
+        let paths = panel.urls.map(\.path)
+        return paths.isEmpty ? nil : paths
+    }
+
+    public func pickDirectory(title: String) async -> String? {
+        let panel = NSOpenPanel()
+        panel.title = title
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK else { return nil }
+        guard let path = panel.url?.path, !path.isEmpty else { return nil }
+        return path
     }
 
     public func readClipboard(kind: ClipboardKind, concealedOk: Bool) async -> ClipboardReadResult? {

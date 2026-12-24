@@ -281,13 +281,16 @@ visible notice.
 
 Generated files go under `~/.config/palette/theme/`: `kitty.conf`,
 `ghostty.conf`, `zellij.kdl`, `nvim.lua`, `fish.fish`, `zsh.zsh`, `bat.tmTheme`,
-`gitconfig-delta`, `btop.theme`, `yazi.toml`, plus `palette.json` (the machine-
-readable palette: source, theme id, appearance, background, foreground, accent,
-ANSI 0–15) for your own scripts. Starship adds `starship-theme.toml` and
-`starship-palette.fish`. Every generated config opens with a header naming the
-source, theme, appearance and timestamp, written with that format's real comment
-syntax (`#`, `//` for KDL, `--` for Lua, `"` for Vim; bat's follows its XML
-declaration). `palette.json` carries the same fields as JSON.
+`gitconfig-delta`, `btop.theme`, `yazi.toml`, the integration files
+`vscode.json`, `zed.json`, `intellij.json` and `intellij.icls`, `librewolf.json`,
+plus `palette.json` (the machine-readable palette: source, theme id, appearance,
+background, foreground, accent, ANSI 0–15) for your own scripts. Starship adds
+`starship-theme.toml` and `starship-palette.fish`. Comment-capable generated
+configs open with a header naming the source, theme, appearance and timestamp,
+written with that format's real comment syntax (`#`, `//` for KDL, `--` for Lua,
+`"` for Vim; bat's follows its XML declaration; `intellij.icls` uses an XML
+comment). The integration JSON files are strict JSON with no comment header;
+`palette.json` carries the same fields as JSON.
 
 ### Targets
 
@@ -302,14 +305,96 @@ declaration). `palette.json` carries the same fields as JSON.
 | Starship | never edits `starship.toml`: writes a remapped copy plus a fish snippet that exports `STARSHIP_CONFIG` | new shell |
 | bat | `--theme=palette` in `~/.config/bat/config` and a symlink at `~/.config/bat/themes/palette.tmTheme` | next `bat` run |
 | delta | `[include] path` in `~/.gitconfig` (or `~/.config/git/config`) | next git/delta command |
-| btop | `color_theme = "palette"` in `~/.config/btop/btop.conf` and a symlink at `~/.config/btop/themes/palette.theme` | restart btop |
+| btop | a symlink at `~/.config/btop/themes/palette.theme`; `color_theme = "palette"` must be set in `~/.config/btop/btop.conf` once (Palette never edits `btop.conf`) | after setting it once, restart btop |
 | yazi | nothing automatic; `yazi.toml` is generated for a manual merge | after you merge it into `~/.config/yazi/theme.toml` and restart yazi |
+| VS Code | theme extension at `~/.vscode/extensions/palette.palette-theme-1.0.0/` with `Palette Dark`/`Palette Light`, both theme files rewritten in place, and `workbench.colorTheme` set in `~/Library/Application Support/Code/User/settings.json` | reload or restart an already-open window once after first install; afterwards live while `_watch` reloads the active theme file |
+| Zed | `~/.config/zed/themes/palette.json` (family `Palette`) and top-level `theme = "Palette"` in `~/.config/zed/settings.json` | live — Zed's native themes-dir watcher reloads palette changes |
+| IntelliJ | Palette Theme Sync plugin JAR in each supported JetBrains config dir plus watched `~/.config/palette/theme/intellij/palette.theme.json`, `palette.icls` and `refresh.token` | restart each IDE once after first plugin install; afterwards the plugin applies updates live |
+| LibreWolf | `palette-theme@palette.dev.xpi` in each profile, executable launcher `~/.config/palette/librewolf-native-host.sh`, native messaging manifest at `~/Library/Application Support/librewolf/NativeMessagingHosts/dev.palette.theme.json` pointing at that launcher, and a marked prefs block in each profile's `user.js` | restart LibreWolf once after first install; afterwards the extension repaints browser chrome live |
 
 yazi is manual on purpose: its `theme.toml` is a table-per-section file, so
 appending a second `[mgr]` block would be invalid TOML. Copy the generated file
-over your theme, or merge the values you want, then restart yazi. VS Code and
-Zed are listed but disabled, with the reason shown; Neovide is covered by the
-Neovim palette.
+over your theme, or merge the values you want, then restart yazi. btop is also
+manual: it deletes marker blocks when it saves its config, so Palette only links
+the theme file and you set `color_theme = "palette"` in `btop.conf` once.
+Neovide is covered by the Neovim palette.
+
+### App integrations
+
+VS Code, Zed, IntelliJ and LibreWolf install through app-owned integration
+points rather than marker blocks. Unchecking one removes what Palette installed
+and leaves the app's own settings file alone. Their rows report **Live** because
+the app picks up later palette changes itself once the one-time first-install
+step is done; Palette rewrites enabled targets on every palette change, so there
+is no manual reload button for them (only kitty exposes a socket Palette can
+call).
+
+- **Zed.** Palette writes `~/.config/zed/themes/palette.json` as a theme family
+  whose theme is `Palette` (name `Palette`, appearance follows the palette) and
+  sets top-level `"theme": "Palette"` in `~/.config/zed/settings.json`. The
+  settings edit is surgical JSONC: comments and other keys stay intact, and a
+  missing settings file is created. Invalid JSON or a settings symlink pointing
+  at a missing file fails Apply with an error and leaves `palette.json`
+  unwritten. Zed's native themes-dir watcher live-reloads later palette changes.
+  Removing the target deletes `~/.config/zed/themes/palette.json` and leaves
+  `settings.json` alone.
+- **VS Code.** Palette installs a theme-only extension it owns at
+  `~/.vscode/extensions/palette.palette-theme-1.0.0/`. Its `package.json`
+  contributes `Palette Dark` (`vs-dark`) and `Palette Light` (`vs`), both marked
+  with the undocumented `"_watch": true`. Apply rewrites both theme JSONs in
+  place (same inode, which VS Code's file watcher requires) and sets
+  `workbench.colorTheme` to `Palette Dark` or `Palette Light` in
+  `~/Library/Application Support/Code/User/settings.json` with a surgical JSONC
+  edit. Reload or restart an already-open window once after first install so VS
+  Code registers the extension; afterwards changes to the active theme file
+  live-reload. `_watch` is undocumented and can change across VS Code releases:
+  if live updates stop, reload the window or reselect the theme. Invalid
+  settings fail Apply before any extension file is written. Removing deletes the
+  extension directory and leaves `settings.json` alone.
+- **IntelliJ.** Palette ships
+  `Resources/Integrations/intellij/palette-theme-sync.jar` (plugin id
+  `dev.palette.theme-sync`, built from `integrations/intellij/`, supporting
+  2024.3+). Apply scans `~/Library/Application Support/JetBrains` for supported
+  product directories matching a known JetBrains product name and version
+  2024.3 or newer that contain `options/` or `plugins/` (IntelliJ IDEA, WebStorm,
+  PyCharm, PhpStorm, GoLand, CLion, RubyMine, Rider, DataGrip, RustRover and
+  Aqua; `Toolbox` is skipped),
+  copies the JAR to
+  `<config>/plugins/dev.palette.theme-sync/lib/palette-theme-sync.jar`, and
+  writes `~/.config/palette/theme/intellij/palette.theme.json` and
+  `palette.icls`, then a deterministic `refresh.token` last. Restart each IDE
+  once after the first plugin install; afterwards the plugin polls the token
+  every 100 ms, debounces a change for 350 ms, and applies on the EDT — updating
+  the UI theme and editor color scheme without a restart. Balloon notifications
+  show success, failure and missing files. The plugin uses
+  internal/experimental IntelliJ APIs, so re-run `./gradlew verifyPlugin` on IDE
+  upgrades. Removing deletes the watched directory and the installed plugin
+  directory.
+- **LibreWolf.** Palette ships
+  `Resources/Integrations/librewolf/palette-theme@palette.dev.xpi` (MV2
+  WebExtension id `palette-theme@palette.dev`, permissions `theme` and
+  `nativeMessaging`) and installs it into every existing profile under
+  `~/Library/Application Support/librewolf/Profiles/*/extensions/`. It writes an
+  executable launcher at `~/.config/palette/librewolf-native-host.sh` that execs
+  Palette's binary with `--librewolf-native-host "$@"` (LibreWolf launches the
+  manifest path with no arguments), and the native messaging manifest
+  `~/Library/Application Support/librewolf/NativeMessagingHosts/dev.palette.theme.json`
+  whose `path` is that launcher, with allowed extension
+  `palette-theme@palette.dev`. The native host mode is implemented in
+  `Sources/PalettePlatform/LibreWolfNativeHost.swift`. Each profile's `user.js`
+  gets a marked block setting `xpinstall.signatures.required=false` and
+  `extensions.autoDisableScopes=0` (needed for the unsigned sideloaded XPI);
+  removal strips only Palette's block and deletes `user.js` if that leaves it
+  empty. Palette writes `~/.config/palette/theme/librewolf.json`; the extension
+  connects over native messaging and calls `browser.theme.update()` so existing
+  windows repaint live when the palette changes (the native host polls the file
+  about every 300 ms and responds to `getTheme`). Restart LibreWolf once after
+  first install; profile prefs are only applied to profiles that existed when
+  Apply ran. Caveats: browser chrome is styled, not page content; RFP and the
+  content colour-scheme preference can override content colours; supported theme
+  keys depend on the Firefox/LibreWolf version. The generated `librewolf.json`
+  also remains as a standard export. Removing deletes the launcher script and
+  manifest along with the XPI and Palette's `user.js` block.
 
 zsh gets colours only: the marked block in `~/.zshrc` is a single `source` line,
 and `zsh.zsh` sets `CLICOLOR`, `LSCOLORS` (BSD `ls`) and `LS_COLORS` (GNU
@@ -331,11 +416,17 @@ every block. If Palette had to create a config that did not exist, removing the
 block deletes the file instead of leaving an empty one. Nothing outside the
 block is rewritten.
 
-Before the first change, Palette copies the app's config to
-`~/.config/palette/theme/previous/<target>-<file>.orig` (or drops a `.created`
-marker when it made the file). **Revert to previous** restores those configs and
-swaps the generated palette set back one step, so Revert is one click and cannot
-stack. The next Apply snapshots the current set again.
+For marker-block targets, before the first change Palette copies the app's config
+to `~/.config/palette/theme/previous/<target>-<file>.orig` (or drops a
+`.created` marker when it made the file). **Revert to previous** restores those
+configs and swaps the generated palette set back one step, so Revert is one
+click and cannot stack. The next Apply snapshots the current set again. App
+integrations are not copied into `previous/`: Revert pushes the restored
+generated files back into enabled integrations and removes an integration that
+was not in the previous palette set (the Zed, VS Code and IntelliJ theme files
+are rewritten; LibreWolf's native host reads `librewolf.json` directly);
+integration settings files are not snapshotted or overwritten beyond the
+managed key.
 
 ### Templates
 
@@ -511,12 +602,18 @@ sourced from fish's marked block; other shells must export it themselves.
   before the declaration, which made those files invalid; a fresh Apply rewrites
   them. Older files also miss the current theme's id in the header.
 - **Apply says written but the app looks unchanged.** Check the app's reload
-  row: only kitty can be reloaded by Palette; everything else needs the restart
-  or source step in the table above.
+  row: only kitty can be reloaded by Palette, while VS Code, Zed, IntelliJ and
+  LibreWolf report **Live** once their one-time step is done (reload an open VS
+  Code window after first install; restart IntelliJ and LibreWolf after first
+  install; Zed watches its themes directory). The other targets need the
+  restart or source step in the table above. If VS Code live updates stop after
+  a release, `_watch` may have changed — reload the window.
 - **A target stays "Not installed" though Apply succeeded.** Its config may be
   at a nonstandard path (Neovim `init.vim` vs `init.lua`, git's XDG file vs
   `~/.gitconfig`), or the app's config is unreadable. The row shows the path
-  Palette uses.
+  Palette uses. IntelliJ and LibreWolf report an Apply error instead of
+  installing until a supported IDE config directory or LibreWolf profile exists
+  (open the app once first).
 - **bat/btop say the palette is missing.** Their theme files are symlinks into
   the Palette theme directory; removing or moving that directory breaks them.
   Apply again to recreate the links.
@@ -527,6 +624,39 @@ sourced from fish's marked block; other shells must export it themselves.
   Theming if a hand-edited value still looks wrong. An id pruned from the
   bundled catalogue is replaced by its kept variant, or by the built-in default
   when the family went away; the status line says which.
+
+### Building the bundled integrations
+
+The app integrations ship as bundled resources: `Makefile`'s `assemble_bundle`
+target copies `Resources/Integrations/` into the app's
+`Contents/Resources/Integrations` (used by `make`, `make install`, `make run` and
+`make debug-app`). `IntegrationInstallTests`, `LibreWolfTests`,
+`JSONCSettingTests` and `ThemingReloadTests` cover installation, removal,
+surgical settings edits and reload status.
+
+- **IntelliJ plugin.** Source lives in `integrations/intellij/` — see
+  [`integrations/intellij/README.md`](integrations/intellij/README.md). Use the
+  mise-managed JDK (the Gradle build needs a current JDK and emits Java 21
+  bytecode targeting IntelliJ 2024.3+) and run:
+
+  ```sh
+  cd integrations/intellij
+  ./gradlew clean test copyPluginJar verifyPlugin
+  ```
+
+  `copyPluginJar` writes `Resources/Integrations/intellij/palette-theme-sync.jar`.
+  Re-run `verifyPlugin` on IDE upgrades because the plugin uses
+  internal/experimental IntelliJ APIs.
+- **LibreWolf extension.** Source is
+  `Resources/Integrations/librewolf/extension/` (`manifest.json` and
+  `background.js`); the packaged unsigned MV2 XPI is
+  `Resources/Integrations/librewolf/palette-theme@palette.dev.xpi`. If you change
+  the source, re-zip the two files at the archive root:
+
+  ```sh
+  cd Resources/Integrations/librewolf/extension
+  zip -r ../palette-theme@palette.dev.xpi manifest.json background.js
+  ```
 
 ## 7. Sources
 

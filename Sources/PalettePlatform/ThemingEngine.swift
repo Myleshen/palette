@@ -120,7 +120,12 @@ public final class ThemingEngine: ObservableObject {
         self.reloadsEnabled = reloadsEnabled
         self.wallpaperOverride = wallpaperOverride
         self.setSystemAppearance = setSystemAppearance
-        self.includes = ThemingIncludes(home: paths.home, themeDir: paths.themeDir)
+        self.includes = ThemingIncludes(
+            home: paths.home,
+            themeDir: paths.themeDir,
+            resources: paths.bundledResources(),
+            executablePath: Bundle.main.executableURL?.path ?? CommandLine.arguments.first
+        )
     }
 
     public var hasPrevious: Bool {
@@ -196,7 +201,7 @@ public final class ThemingEngine: ObservableObject {
         let selected = Set(targets)
         var names = ThemingTarget.allCases
             .filter { selected.contains($0.rawValue) && $0 != .starship }
-            .map(\.fileName)
+            .flatMap(\.generatedFileNames)
         if selected.contains(ThemingTarget.starship.rawValue) {
             names += [StarshipTheme.fileName, StarshipTheme.snippetFileName]
         }
@@ -680,7 +685,9 @@ public final class ThemingEngine: ObservableObject {
                 // A target turned off must stop affecting the app, so its
                 // generated file and its managed include both go away.
                 if target.isImplemented {
-                    try? fileManager.removeItem(at: themeDir.appendingPathComponent(target.fileName))
+                    for name in target.generatedFileNames {
+                        try? fileManager.removeItem(at: themeDir.appendingPathComponent(name))
+                    }
                 }
                 _ = includes.remove(target)
                 continue
@@ -747,7 +754,10 @@ public final class ThemingEngine: ObservableObject {
                 notices.append("\(target.title): \(failure)")
                 continue
             }
-            guard let contents = rendered.files[target.fileName] else {
+            let generatedFiles = target.generatedFileNames.compactMap { name in
+                rendered.files[name].map { (name: name, contents: $0) }
+            }
+            guard generatedFiles.count == target.generatedFileNames.count else {
                 skipped.append(target.fileName)
                 reports.append(TargetReport(
                     id: target.rawValue,
@@ -760,11 +770,13 @@ public final class ThemingEngine: ObservableObject {
                 continue
             }
             do {
-                try Data(contents.utf8).write(
-                    to: themeDir.appendingPathComponent(target.fileName),
-                    options: .atomic
-                )
-                written.append(target.fileName)
+                for file in generatedFiles {
+                    try Data(file.contents.utf8).write(
+                        to: themeDir.appendingPathComponent(file.name),
+                        options: .atomic
+                    )
+                    written.append(file.name)
+                }
                 let include = includes.install(target, palette: palette, metadata: metadata)
                 if let error = include.error {
                     failed.append(target.fileName)
@@ -914,13 +926,13 @@ public final class ThemingEngine: ObservableObject {
             }
             guard target.isImplemented else { continue }
             do {
-                if let contents = try ThemingRenderer.contents(
+                for file in try ThemingRenderer.generatedFiles(
                     for: target,
                     palette: palette,
                     metadata: metadata,
                     templatesDirectory: templatesDirectory
                 ) {
-                    files[target.fileName] = contents
+                    files[file.name] = file.contents
                 }
             } catch {
                 errors[target.fileName] = error.localizedDescription
