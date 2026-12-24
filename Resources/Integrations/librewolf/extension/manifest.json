@@ -1,0 +1,15 @@
+{
+  "manifest_version": 2,
+  "name": "Palette Theme",
+  "version": "1.0.0",
+  "description": "Applies Palette themes to LibreWolf through its native messaging host.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "palette-theme@palette.dev"
+    }
+  },
+  "permissions": ["theme", "nativeMessaging"],
+  "background": {
+    "scripts": ["background.js"]
+  }
+}

@@ -43,7 +43,7 @@ public enum ThemingTemplates {
         case .delta: return "delta.gitconfig"
         case .btop: return "btop.theme"
         case .yazi: return "yazi.toml"
-        case .starship, .vscode, .zed: return nil
+        case .starship, .vscode, .zed, .intellij, .librewolf: return nil
         }
     }
 

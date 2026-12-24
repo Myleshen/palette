@@ -475,16 +475,25 @@ final class ThemingIncludesTests: XCTestCase {
         XCTAssertEqual(includes.plan(for: .delta)?.path, home + "/.config/git/config")
         XCTAssertNil(includes.plan(for: .yazi))
         XCTAssertNil(includes.plan(for: .vscode))
+        XCTAssertNil(includes.plan(for: .zed))
+        XCTAssertNil(includes.plan(for: .intellij))
+        XCTAssertNil(includes.plan(for: .librewolf))
     }
 
-    func testStatusReportsInstalledNotInstalledAndUnavailable() throws {
+    func testStatusReportsInstalledNotInstalledAndInstallableIntegrations() throws {
         let home = makeHome()
         let includes = includes(home)
 
         XCTAssertEqual(includes.status(for: .kitty).note, "Not installed")
         XCTAssertNil(install(includes, .kitty).error)
         XCTAssertEqual(includes.status(for: .kitty).note, "Installed in ~/.config/kitty/kitty.conf")
-        XCTAssertFalse(includes.status(for: .vscode).available)
+        for target in [ThemingTarget.vscode, .zed, .intellij] {
+            let status = includes.status(for: target)
+            XCTAssertTrue(status.available, "\(target)")
+            XCTAssertFalse(status.installed, "\(target)")
+            XCTAssertTrue(status.note.contains("Not installed"), "\(target): \(status.note)")
+            XCTAssertNotNil(status.path, "\(target)")
+        }
     }
 
     // MARK: - Multiple blocks

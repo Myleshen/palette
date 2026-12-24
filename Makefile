@@ -101,6 +101,7 @@ define assemble_bundle
 		"batch-rename/batch-rename-plugin"; do \
 		codesign --force --sign "$(5)" $(if $(filter -,$(5)),,--options runtime --timestamp) "$(1)/Contents/Resources/Plugins/$$plugin" || exit 1; \
 	done
+	if [ -d Resources/Integrations ]; then cp -R Resources/Integrations "$(1)/Contents/Resources/Integrations"; fi
 endef
 
 app: build

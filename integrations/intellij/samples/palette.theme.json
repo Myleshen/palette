@@ -1,0 +1,68 @@
+{
+  "name": "Palette",
+  "author": "Palette",
+  "dark": true,
+  "colors": {
+    "bg": "#1e1e2e",
+    "surface": "#181825",
+    "elevated": "#313244",
+    "fg": "#cdd6f4",
+    "muted": "#a6adc8",
+    "accent": "#cba6f7",
+    "accentFg": "#1e1e2e",
+    "border": "#45475a",
+    "sel": "#585b70",
+    "selFg": "#cdd6f4"
+  },
+  "ui": {
+    "*": {
+      "background": "bg",
+      "foreground": "fg",
+      "borderColor": "border"
+    },
+    "Panel": {
+      "background": "bg"
+    },
+    "Tree": {
+      "background": "bg",
+      "selectionBackground": "sel",
+      "selectionForeground": "selFg",
+      "borderColor": "border"
+    },
+    "List": {
+      "background": "bg",
+      "selectionBackground": "sel",
+      "selectionForeground": "selFg"
+    },
+    "TextField": {
+      "background": "elevated",
+      "foreground": "fg",
+      "borderColor": "border"
+    },
+    "ComboBox": {
+      "background": "elevated",
+      "foreground": "fg",
+      "borderColor": "border"
+    },
+    "Button": {
+      "default": {
+        "startBackground": "accent",
+        "endBackground": "accent",
+        "foreground": "accentFg"
+      }
+    },
+    "EditorTabs": {
+      "background": "surface"
+    },
+    "StatusBar": {
+      "background": "surface"
+    },
+    "ToolWindow": {
+      "background": "surface"
+    },
+    "EditorPane": {
+      "background": "bg",
+      "foreground": "fg"
+    }
+  }
+}

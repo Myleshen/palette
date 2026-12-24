@@ -1299,11 +1299,17 @@ palette source is Wallpaper, re-samples the new picture and applies that palette
 otherwise only the picture changes.
 
 **Cross-app theming** (Settings → Theming, off by default) writes the palette into
-kitty, Ghostty, zellij, Neovim, fish, Starship, bat, delta and btop through a
-marked block in each app's own config, with one-step Revert; yazi and the
-Chromium browser policy are the manual/approval cases. The generated files, the
-exact reload each app needs, marker blocks, backup/Revert, wallpaper rules and
-Starship's remapped copy are documented in [THEMING.md](THEMING.md#6-cross-app-theming).
+kitty, Ghostty, zellij, Neovim, fish, Starship, bat, delta, btop and yazi, plus
+VS Code, Zed, IntelliJ and LibreWolf, with one-step Revert. Terminal/editor
+targets use a marked block in the app's config (Starship gets a remapped copy);
+btop and yazi stay manual; VS Code, Zed, IntelliJ and LibreWolf install app
+integrations (a theme extension, a native Zed theme and settings key, an
+IntelliJ plugin, and a LibreWolf extension plus native host). VS Code needs one
+window reload after first install; IntelliJ and LibreWolf need one restart; then
+they update live (Zed's themes-dir watcher reloads changes itself). The
+generated files, the exact reload each app needs, marker blocks, backup/Revert,
+wallpaper rules and Starship's remapped copy are documented in
+[THEMING.md](THEMING.md#6-cross-app-theming).
 
 **Auto wallpaper** rotates `wallpaper_directory` on a configurable interval
 (10 minutes–24 hours) in `sequential`, `shuffled` or `shuffle_each_cycle` order,
