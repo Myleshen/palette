@@ -12,7 +12,7 @@ Dock icon, no script layer holding the core together.
 
 ## Status
 
-v3.2.0 on the stable channel; v3.3.0-beta.1 is on the beta channel.
+v3.3.0 on the stable channel; no beta is currently published.
 `main` carries 3.x: stable tags publish to the `palette` Homebrew cask and
 prerelease tags to `palette@beta`. Prerelease tags may be pushed from any
 branch that exists on `origin`, so an unmerged beta PR branch can be released
@@ -58,7 +58,7 @@ Where each headline feature landed. Every fix, and everything before 1.8, is in
 
 | Feature | Version |
 |---|---|
-| Bundled PDF toolkit (`/pdf`), image tools (`/image`), archive (`/zip`), checksums (`/checksum`), duplicate finder (`/dupes`) and batch rename (`/rename`) command plugins; native file/folder picker host service | 3.3.0-beta.1 |
+| Bundled PDF toolkit (`/pdf`), image tools (`/image`), archive (`/zip`), checksums (`/checksum`), duplicate finder (`/dupes`) and batch rename (`/rename`) command plugins; native file/folder picker host service; VS Code, Zed, IntelliJ, and LibreWolf theming integrations | 3.3.0 |
 | Plugin command capability + `/utils`, native file search/ranking/ops, Calculator 2.0, clipboard history upgrades, snippet auto-expansion, selection actions, quicklinks/`palette://`, system/process/dictionary/contacts/calendar/reminders/menus/now-playing, browser tabs/history/bookmarks plugin, TCC/updates/signing/CI polish | 3.2.0 |
 | Agent operations policy/approval/audit, app-surface CLI/MCP tools (snippets, bookmarks, web apps, cron, agent), plugin scaffolding/test harness, prerelease tags from pushed branches | 3.1.0 |
 | Provider/plugin platform — JSON-RPC 2.0 plugins, capabilities, bundled Swift plugins, Settings → Plugins, `palette` CLI/socket/MCP | 3.0.0 |

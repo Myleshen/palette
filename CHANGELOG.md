@@ -1,5 +1,35 @@
 # Changelog
 
+## 3.3.0 — 2026-12-24
+
+Stable promotion of 3.3.0-beta.1. It includes every feature in 3.3.0-beta.1
+below (the six file-tool command plugins and native file/folder pickers), plus:
+
+### Added
+
+- **App theming integrations.** Palette now generates themes for VS Code, Zed,
+  IntelliJ (including GoLand and RustRover), and LibreWolf:
+  - **VS Code** installs a Palette theme-only extension and rewrites the active
+    theme JSON in place; `workbench.colorTheme` switches between Palette Dark
+    and Palette Light.
+  - **Zed** writes a Palette theme family to `~/.config/zed/themes/palette.json`
+    and selects it through its settings. Zed's built-in theme directory watcher
+    applies changes live.
+  - **IntelliJ** bundles the `dev.palette.theme-sync` plugin, installs it into
+    each detected JetBrains IDE, and publishes UI theme + editor scheme updates
+    to the running IDE.
+  - **LibreWolf** installs a theme WebExtension into existing profiles and runs
+    Palette as a native-messaging host feeding `browser.theme.update()` updates
+    live; cold-start prefs are written to `user.js`.
+- **Bundled integration resources.** `make app` copies the IntelliJ plugin JAR
+  and LibreWolf extension XPI into the app bundle; tests cover settings merges,
+  integration installation/removal, and the native-messaging protocol.
+
+### Version bump
+
+- `CFBundleShortVersionString` is `3.3.0` with `CFBundleVersion` 111; CLI, MCP
+  and plugin-host fallback versions match.
+
 ## 3.3.0-beta.1 — 2026-12-23
 
 ### Added
