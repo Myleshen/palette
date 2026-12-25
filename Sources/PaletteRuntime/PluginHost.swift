@@ -342,7 +342,7 @@ public final class PluginHost: @unchecked Sendable {
     public static let statusChangedNotification = Notification.Name("palette.pluginStatusChanged")
 
     public static let defaultHostVersion: String = {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "3.3.0"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "3.4.0"
     }()
 
     public init(

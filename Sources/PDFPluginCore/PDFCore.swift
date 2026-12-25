@@ -90,6 +90,14 @@ public enum PDFCore {
 
     public static let tools: [FileToolDescriptor] = [
         FileToolDescriptor(
+            id: "pageCount",
+            title: "PDF Page Count",
+            subtitle: "Show how many pages a PDF has.",
+            icon: "number",
+            actionTitle: "Choose PDF…",
+            keywords: ["pages", "page count", "count", "length", "info"]
+        ),
+        FileToolDescriptor(
             id: "split",
             title: "Split PDF",
             subtitle: "One PDF per page, or separate PDFs for ranges like 1-3,5; saved beside the source.",
@@ -217,6 +225,7 @@ public enum PDFCore {
         environment: FileToolsEnvironment = FileToolsEnvironment()
     ) async throws -> FileToolResult {
         switch toolID {
+        case "pageCount": return try await pageCount(host: host)
         case "split": return try await split(host: host)
         case "extract": return try await extract(host: host)
         case "merge": return try await merge(host: host)
@@ -467,6 +476,31 @@ public enum PDFCore {
             for: sibling("\(baseName(source))-unlocked.pdf", of: source)
         )
         try FileToolsFiles.withAtomicOutput(at: destination) { temp in
+            // Rewriting an unlocked encrypted document with document.write() keeps it
+            // encrypted. Copy its pages into a fresh document for a real unencrypted
+            // copy that keeps annotations and metadata, then fall back to redraw only
+            // when that copy cannot be verified.
+            let fresh = PDFDocument()
+            var copiedAll = false
+            if document.pageCount == pageCount {
+                for index in 0..<pageCount {
+                    guard let page = document.page(at: index),
+                          let copied = page.copy() as? PDFPage else { break }
+                    fresh.insert(copied, at: fresh.pageCount)
+                }
+                copiedAll = fresh.pageCount == pageCount
+            }
+            if copiedAll {
+                fresh.documentAttributes = document.documentAttributes
+                fresh.outlineRoot = document.outlineRoot
+                if fresh.write(to: temp),
+                   let direct = PDFDocument(url: temp),
+                   !direct.isEncrypted,
+                   !direct.isLocked,
+                   direct.pageCount == pageCount {
+                    return
+                }
+            }
             let fm = FileManager.default
             let intermediate = temp.deletingLastPathComponent()
                 .appendingPathComponent(".\(UUID().uuidString).cg.pdf")
@@ -513,6 +547,18 @@ public enum PDFCore {
     }
 
     // MARK: - Images to PDF
+
+    private static func pageCount(host: any FileToolsHost) async throws -> FileToolResult {
+        let source = try await pickOnePDF(host: host, title: "Choose a PDF to inspect")
+        var count = PDFDocument(url: source)?.pageCount ?? 0
+        if count == 0 {
+            count = CGPDFDocument(source as CFURL)?.numberOfPages ?? 0
+        }
+        guard count > 0 else {
+            throw FileToolError("“\(source.lastPathComponent)” is not a valid PDF (it may be corrupt).")
+        }
+        return .success("“\(source.lastPathComponent)” has \(count) page\(count == 1 ? "" : "s").")
+    }
 
     private static func imagesToPDF(host: any FileToolsHost) async throws -> FileToolResult {
         guard let selected = try await FileToolsPick.files(
@@ -686,12 +732,13 @@ public enum PDFCore {
         }
 
         // Candidate 2: re-render through CoreGraphics with the system Reduce
-        // File Size Quartz filter. Skipped when any page has annotations so
-        // links/forms are never flattened by the compression path.
+        // File Size Quartz filter. Skipped when any page has annotations or
+        // the document has outlines so links, forms and bookmarks are not flattened.
         let hasAnnotations = (0..<document.pageCount).contains { index in
             !(document.page(at: index)?.annotations.isEmpty ?? true)
         }
-        if !hasAnnotations, FileManager.default.isReadableFile(atPath: quartzFilterPath),
+        let hasOutline = document.outlineRoot != nil
+        if !hasAnnotations, !hasOutline, FileManager.default.isReadableFile(atPath: quartzFilterPath),
            let cgDocument = CGPDFDocument(source as CFURL), cgDocument.isUnlocked,
            rewriteWithQuartzFilter(cgDocument, to: quartzCandidate, filterPath: quartzFilterPath) {
             consider(quartzCandidate, label: "Reduce File Size")
@@ -732,6 +779,18 @@ public enum PDFCore {
 
     /// Returns the candidate's size when it opens, stays unlocked, keeps the
     /// page count and preserves the original selectable text.
+    /// Counts outline items recursively so compression cannot silently drop bookmarks.
+    private static func outlineItemCount(_ outline: PDFOutline?) -> Int {
+        guard let outline else { return 0 }
+        var count = 0
+        for index in 0..<outline.numberOfChildren {
+            if let child = outline.child(at: index) {
+                count += 1 + outlineItemCount(child)
+            }
+        }
+        return count
+    }
+
     private static func validCandidateSize(_ url: URL, original: PDFDocument) -> Int64? {
         let size = FileToolsFiles.fileSize(url)
         guard size > 0, let check = PDFDocument(url: url), !check.isLocked,
@@ -739,6 +798,12 @@ public enum PDFCore {
         let originalText = normalizedText(original.string ?? "")
         let candidateText = normalizedText(check.string ?? "")
         guard originalText.isEmpty || originalText == candidateText else { return nil }
+        guard outlineItemCount(check.outlineRoot) == outlineItemCount(original.outlineRoot) else { return nil }
+        for index in 0..<original.pageCount {
+            guard let originalPage = original.page(at: index),
+                  let candidatePage = check.page(at: index),
+                  originalPage.annotations.count == candidatePage.annotations.count else { return nil }
+        }
         return size
     }
 

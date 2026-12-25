@@ -1,5 +1,31 @@
 # Changelog
 
+## 3.4.0 — 2026-12-25
+
+Stable promotion of the 3.4.0-beta.1 PDF toolkit update after full verification.
+
+### Added
+
+- **PDF Page Count.** The bundled `pdf` plugin now includes a **PDF Page Count**
+  tool (first row under `/pdf`) that reports how many pages the chosen PDF has
+  without creating or changing any file.
+
+### Changed
+
+- **Structure-preserving Remove Password.** Decrypting now copies the unlocked
+  pages into a fresh unencrypted PDF instead of redrawing through CoreGraphics,
+  keeping selectable text, page sizes/rotation, annotations, forms, links and
+  document metadata. The copy is verified to be unencrypted, unlocked and the
+  same page count; the CoreGraphics redraw remains only as a fallback when that
+  verification fails.
+- **Safer Compress PDF.** The Quartz `Reduce File Size` path is skipped for PDFs
+  with annotations or outlines, and every candidate must preserve page text,
+  per-page annotation counts and outline items. If no verified smaller copy
+  survives, Palette keeps the original and reports why instead of writing a
+  structurally lossy file.
+- **Version bump.** `CFBundleShortVersionString` is `3.4.0` with
+  `CFBundleVersion` 113; CLI, MCP and plugin-host fallback versions match.
+
 ## 3.3.0 — 2026-12-24
 
 Stable promotion of 3.3.0-beta.1. It includes every feature in 3.3.0-beta.1
