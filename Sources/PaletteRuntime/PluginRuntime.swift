@@ -242,7 +242,7 @@ actor PluginRuntime {
                 id: requestID,
                 method: "invoke",
                 params: params,
-                timeout: options.requestTimeout
+                timeout: options.invokeTimeout
             )
             let result = response.result?.objectValue ?? [:]
             let ok = result["ok"]?.boolValue ?? true

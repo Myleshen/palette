@@ -51,7 +51,7 @@ final class PDFPluginTests: XCTestCase {
             "pageCount", "split", "extract", "merge", "encrypt", "decrypt",
             "imagesToPDF", "rotate", "deletePages", "extractText", "compress",
         ])
-        XCTAssertTrue(all.allSatisfy { $0.actions.count == 1 && $0.actions[0].kind == "custom" && $0.actions[0].id == "run" })
+        XCTAssertTrue(all.allSatisfy { $0.actions.count == 1 && $0.actions[0].kind == "custom" && $0.actions[0].id == "run-tool" })
         XCTAssertEqual(all[0].id, "pdf:pageCount")
         XCTAssertEqual(all[1].id, "pdf:split")
         XCTAssertEqual(all[0].payload?.objectValue?["trigger"]?.stringValue, "pdf")

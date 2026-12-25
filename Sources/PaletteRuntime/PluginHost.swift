@@ -115,8 +115,10 @@ public enum PluginPermissionDescriptions {
 }
 
 public struct PluginHostOptions: Sendable {
-    /// Timeout for a host → plugin request (search, invoke, reload).
+    /// Timeout for a host → plugin request (search, reload).
     public var requestTimeout: Duration
+    /// Timeout for an invoke request; long enough for user interaction such as file pickers.
+    public var invokeTimeout: Duration
     /// Timeout for the initialize handshake.
     public var handshakeTimeout: Duration
     /// Stop an idle plugin process after this long.
@@ -130,9 +132,11 @@ public struct PluginHostOptions: Sendable {
         handshakeTimeout: Duration = .seconds(5),
         idleTimeout: Duration = .seconds(300),
         initialRestartDelay: TimeInterval = 1,
-        maxRestartDelay: TimeInterval = 30
+        maxRestartDelay: TimeInterval = 30,
+        invokeTimeout: Duration = .seconds(120)
     ) {
         self.requestTimeout = requestTimeout
+        self.invokeTimeout = invokeTimeout
         self.handshakeTimeout = handshakeTimeout
         self.idleTimeout = idleTimeout
         self.initialRestartDelay = initialRestartDelay
@@ -342,7 +346,7 @@ public final class PluginHost: @unchecked Sendable {
     public static let statusChangedNotification = Notification.Name("palette.pluginStatusChanged")
 
     public static let defaultHostVersion: String = {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "3.4.0"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "3.4.1"
     }()
 
     public init(

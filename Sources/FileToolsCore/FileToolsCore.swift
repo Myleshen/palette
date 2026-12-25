@@ -141,7 +141,7 @@ public enum FileToolsRun {
     public static func resolveToolID(actionID: String, actionValue: JSONValue?, itemPayload: JSONValue?) -> String? {
         if let value = actionValue?.stringValue, !value.isEmpty { return value }
         if let tool = itemPayload?.objectValue?["tool"]?.stringValue, !tool.isEmpty { return tool }
-        if actionID != "run", actionID != "invoke", !actionID.isEmpty { return actionID }
+        if !["run", "invoke", "run-tool"].contains(actionID), !actionID.isEmpty { return actionID }
         return nil
     }
 
@@ -514,7 +514,7 @@ public enum FileToolsRows {
                     "tool": .string(tool.id),
                 ]),
                 actions: [
-                    PluginAction(id: "run", title: tool.actionTitle, kind: "custom", value: .string(tool.id)),
+                    PluginAction(id: "run-tool", title: tool.actionTitle, kind: "custom", value: .string(tool.id)),
                 ]
             )
         }
