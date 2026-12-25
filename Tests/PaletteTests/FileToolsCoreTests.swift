@@ -92,7 +92,7 @@ final class FileToolsCoreTests: XCTestCase {
         ]
         let all = FileToolsRows.search(pluginID: "demo", trigger: "pdf", badge: "PDF", tools: tools, query: "", limit: 20)
         XCTAssertEqual(all.map(\.id), ["demo:one", "demo:two"])
-        XCTAssertEqual(all[0].actions.map(\.id), ["run"])
+        XCTAssertEqual(all[0].actions.map(\.id), ["run-tool"])
         XCTAssertEqual(all[0].actions[0].kind, "custom")
         XCTAssertEqual(all[0].actions[0].value?.stringValue, "one")
         XCTAssertEqual(all[0].payload?.objectValue?["trigger"]?.stringValue, "pdf")

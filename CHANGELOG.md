@@ -1,5 +1,21 @@
 # Changelog
 
+## 3.4.1 — 2026-12-25
+
+### Fixed
+
+- **File-tool plugin actions run.** The `pdf`, `image`, `archive`, `checksum`,
+  `dedupe` and `batch-rename` plugins used the custom action id `run`, which
+  the plugin runtime reserves for terminal-permitted shell actions. Their row
+  actions were filtered out and the panel showed "Nothing to run on this row".
+  They now use `run-tool`, so rows expose their action title and open the
+  native picker.
+- **File pickers stay open while choosing.** Plugin invokes now use a dedicated
+  120-second `invokeTimeout`, separate from the 10-second search and reload
+  timeout, so a native open panel does not time out while files are selected.
+- **Version bump.** `CFBundleShortVersionString` is `3.4.1` with
+  `CFBundleVersion` 114; CLI, MCP and plugin-host fallback versions match.
+
 ## 3.4.0 — 2026-12-25
 
 Stable promotion of the 3.4.0-beta.1 PDF toolkit update after full verification.

@@ -2031,4 +2031,13 @@ final class PluginStreamingControllerTests: XCTestCase {
         XCTAssertEqual(controller.selectionIndex, 2, "selection should follow the same stable id")
         XCTAssertEqual(controller.selectedItem?.stableID, "stream:two")
     }
+    func testPluginHostOptionsInvokeTimeoutDefaultsAndOverrides() {
+        let defaults = PluginHostOptions()
+        XCTAssertEqual(defaults.requestTimeout, .seconds(10))
+        XCTAssertEqual(defaults.invokeTimeout, .seconds(120))
+        let custom = PluginHostOptions(invokeTimeout: .seconds(7))
+        XCTAssertEqual(custom.invokeTimeout, .seconds(7))
+        XCTAssertEqual(custom.requestTimeout, .seconds(10))
+    }
+
 }
