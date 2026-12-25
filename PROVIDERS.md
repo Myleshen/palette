@@ -536,23 +536,23 @@ bad ranges, unreadable images, invalid archives, bad quality values) come back
 as a visible error notification and a failed invoke result.
 
 - **`pdf` (`/pdf`, `pdf-plugin`, PDFKit + CoreGraphics + ImageIO)** — rows:
-  *Split PDF* (all pages → `<name>-pages/page-N.pdf`, or ranges like `1-3,5` →
+  *PDF Page Count* (`<name>` page count shown in the result, no files written), *Split PDF* (all pages → `<name>-pages/page-N.pdf`, or ranges like `1-3,5` →
   `<name>-pages-1-3.pdf`, `<name>-page-5.pdf`), *Extract Pages*
   (`<name>-extracted.pdf`), *Merge PDFs* (multi-select, natural filename order,
   `<first>-merged.pdf`), *Add Password* (`secure_text` twice, PDFKit encryption,
-  `<name>-protected.pdf`), *Remove Password* (`secure_text`, unlocked and
-  redrawn through CoreGraphics so the copy is truly unencrypted,
-  `<name>-unlocked.pdf`; page rotation and media boxes are restored, while
-  interactive annotations/forms are flattened by the redraw), *Images to PDF* (PNG/JPEG/HEIC/TIFF/BMP/WebP,
+  `<name>-protected.pdf`), *Remove Password* (`secure_text`, unlocked and written as a fresh unencrypted PDF so
+  `<name>-unlocked.pdf` keeps annotations, forms, links and metadata; falls back to
+  a CoreGraphics redraw only when the fresh copy cannot be verified), *Images to PDF* (PNG/JPEG/HEIC/TIFF/BMP/WebP,
   natural filename order, one page per image at its pixel size,
   `<first>-images.pdf`), *Rotate Pages* (90/180/270, optional range,
   `<name>-rotated.pdf`), *Delete Pages* (range, never all pages,
   `<name>-trimmed.pdf`), *Extract Text* (`<name>.txt`) and *Compress PDF*.
   Compress tries PDFKit image optimization and, when no page has annotations,
-  the system `Reduce File Size` Quartz filter; a candidate must open unlocked,
-  keep the page count and selectable text, and only a smaller copy is written
-  as `<name>-compressed.pdf`. Otherwise the original stays untouched and the
-  message reports the best attempt honestly.
+  the system `Reduce File Size` Quartz filter unless any page has annotations or
+  the document has outlines; a candidate must open unlocked, keep the page count,
+  selectable text, per-page annotation counts and outline items, and only a smaller
+  copy is written as `<name>-compressed.pdf`. Otherwise the original stays
+  untouched and the message reports the best attempt honestly.
 - **`image` (`/image`, `image-plugin`, ImageIO + CoreGraphics)** — rows:
   *Convert Image* (PNG/JPEG/HEIC/TIFF, default JPEG, quality 1–100 default 85
   for lossy formats), *Resize Image* (downscale longest side to a pixel limit,

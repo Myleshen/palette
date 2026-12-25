@@ -12,7 +12,7 @@ Dock icon, no script layer holding the core together.
 
 ## Status
 
-v3.3.0 on the stable channel; no beta is currently published.
+v3.4.0 on the stable channel; no beta is currently published.
 `main` carries 3.x: stable tags publish to the `palette` Homebrew cask and
 prerelease tags to `palette@beta`. Prerelease tags may be pushed from any
 branch that exists on `origin`, so an unmerged beta PR branch can be released
@@ -58,6 +58,7 @@ Where each headline feature landed. Every fix, and everything before 1.8, is in
 
 | Feature | Version |
 |---|---|
+| PDF Page Count tool; structure-preserving Remove Password and safer Compress PDF | 3.4.0 |
 | Bundled PDF toolkit (`/pdf`), image tools (`/image`), archive (`/zip`), checksums (`/checksum`), duplicate finder (`/dupes`) and batch rename (`/rename`) command plugins; native file/folder picker host service; VS Code, Zed, IntelliJ, and LibreWolf theming integrations | 3.3.0 |
 | Plugin command capability + `/utils`, native file search/ranking/ops, Calculator 2.0, clipboard history upgrades, snippet auto-expansion, selection actions, quicklinks/`palette://`, system/process/dictionary/contacts/calendar/reminders/menus/now-playing, browser tabs/history/bookmarks plugin, TCC/updates/signing/CI polish | 3.2.0 |
 | Agent operations policy/approval/audit, app-surface CLI/MCP tools (snippets, bookmarks, web apps, cron, agent), plugin scaffolding/test harness, prerelease tags from pushed branches | 3.1.0 |
@@ -1681,7 +1682,7 @@ overrides the bundled one.
 | `rec` | `capture` | `rec` | `capture-plugin`; capture UI stays in kernel |
 | `utils` | `command` | `uuid`, `hash`, `epoch`, `base64`, `jwt`, `url` | `utils-plugin`; offline utilities; no permissions, copy/paste via declarative actions |
 | `browser` | `command` | `tabs`, `history`, `books`, `bmarks` | `browser-plugin`; Safari/Chromium tabs via AppleScript/Automation, Firefox-family tabs via sessionstore (Firefox, Zen, LibreWolf, Waterfox, Floorp), history and bookmarks read-only from Chromium, Safari and Firefox-family profiles (Safari and Gecko `places.sqlite` need Full Disk Access if blocked); no plugin permissions, open/copy via declarative actions |
-| `pdf` | `command` | `pdf` | `pdf-plugin`; PDF toolkit: split, extract pages, merge, add/remove password, images to PDF, rotate, delete pages, extract text, compress; permissions `notify`, `files.read`, `files.write` |
+| `pdf` | `command` | `pdf` | `pdf-plugin`; PDF toolkit: page count, split, extract pages, merge, add/remove password, images to PDF, rotate, delete pages, extract text, compress; permissions `notify`, `files.read`, `files.write` |
 | `image` | `command` | `image` | `image-plugin`; convert PNG/JPEG/HEIC/TIFF, downscale, recompress with quality; permissions `notify`, `files.read`, `files.write` |
 | `archive` | `command` | `zip` | `archive-plugin`; zip file/folder with `/usr/bin/ditto`, validate and extract `.zip` safely; permissions `notify`, `files.read`, `files.write` |
 | `checksum` | `command` | `checksum` | `checksum-plugin`; streaming SHA-256/SHA-1/MD5, copies SHA-256 to clipboard; permissions `clipboard`, `notify`, `files.read` |
@@ -1693,10 +1694,13 @@ bridged to `NSOpenPanel`) so no path typing is needed. Outputs land beside the
 source with collision-safe names (`report 2.pdf`, `folder 2`), writes go
 through a temp file and rename, and every success or error is surfaced through
 a notification plus an invoke result. Passwords use `secure_text` and are never
-logged or stored. `/pdf`: `/pdf` lists Split PDF, Extract Pages, Merge PDFs, Add
-Password, Remove Password, Images to PDF, Rotate Pages, Delete Pages, Extract
-Text and Compress PDF (writes `<name>-compressed.pdf` only when a verified
-copy is smaller; otherwise keeps the original and reports why).
+logged or stored. `/pdf`: `/pdf` lists PDF Page Count, Split PDF, Extract Pages,
+Merge PDFs, Add Password, Remove Password, Images to PDF, Rotate Pages, Delete
+Pages, Extract Text and Compress PDF. Remove Password copies pages into a fresh
+unencrypted document so annotations, forms, links and metadata survive where
+PDFKit can verify the copy (it only falls back to a redraw if not). Compress
+writes `<name>-compressed.pdf` only when a verified copy is smaller and keeps
+page text, annotations and outlines; otherwise it keeps the original and says why.
 `/image`: Convert Image, Resize Image, Compress Image.
 `/zip`: Zip File, Zip Folder, Unzip Archive. `/checksum`: File Checksums (the
 notification lists all three hashes and SHA-256 is copied to the clipboard).

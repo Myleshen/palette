@@ -46,13 +46,14 @@ final class PDFPluginTests: XCTestCase {
         XCTAssertEqual(PDFCore.declaration.triggers.map(\.trigger), manifest.triggers.map(\.trigger))
 
         let all = PDFCore.search(trigger: "pdf", query: "")
-        XCTAssertEqual(all.count, 10)
+        XCTAssertEqual(all.count, 11)
         XCTAssertEqual(all.map(\.payload?.objectValue?["tool"]?.stringValue), [
-            "split", "extract", "merge", "encrypt", "decrypt",
+            "pageCount", "split", "extract", "merge", "encrypt", "decrypt",
             "imagesToPDF", "rotate", "deletePages", "extractText", "compress",
         ])
         XCTAssertTrue(all.allSatisfy { $0.actions.count == 1 && $0.actions[0].kind == "custom" && $0.actions[0].id == "run" })
-        XCTAssertEqual(all[0].id, "pdf:split")
+        XCTAssertEqual(all[0].id, "pdf:pageCount")
+        XCTAssertEqual(all[1].id, "pdf:split")
         XCTAssertEqual(all[0].payload?.objectValue?["trigger"]?.stringValue, "pdf")
 
         let filtered = PDFCore.search(trigger: "pdf", query: "password")
@@ -521,6 +522,70 @@ final class PDFPluginTests: XCTestCase {
         XCTAssertTrue(leftovers.isEmpty, "\(leftovers)")
     }
 
+    // MARK: - Page count and structure preservation
+
+    func testPageCountReportsPageCount() async throws {
+        let root = makeFileToolsTempRoot("pdf-count")
+        let source = root.appendingPathComponent("count.pdf")
+        try writeFileToolsTestPDF(url: source, pageCount: 3)
+        let host = FakeFileToolsHost()
+        host.pickFilesResults = [[source.path]]
+        let result = await invoke("pageCount", host: host, root: root)
+        XCTAssertTrue(result.ok, result.message ?? "")
+        XCTAssertTrue(result.message?.contains("count.pdf") == true, result.message ?? "")
+        XCTAssertTrue(result.message?.contains("3 pages") == true, result.message ?? "")
+        XCTAssertTrue(host.revealed.isEmpty)
+        XCTAssertTrue(host.clipboard.isEmpty)
+    }
+
+    func testRemovePasswordPreservesAnnotations() async throws {
+        let root = makeFileToolsTempRoot("pdf-preserve")
+        let source = root.appendingPathComponent("structured.pdf")
+        try writeStructuredTestPDF(url: source)
+        let sourceCheck = try XCTUnwrap(PDFDocument(url: source))
+        XCTAssertEqual(sourceCheck.page(at: 0)?.annotations.count, 1, "source annotations")
+        let password = "structured-pass-1"
+
+        let encryptHost = FakeFileToolsHost()
+        encryptHost.pickFilesResults = [[source.path]]
+        encryptHost.promptResults = [password, password]
+        let encrypted = await invoke("encrypt", host: encryptHost, root: root)
+        XCTAssertTrue(encrypted.ok, encrypted.message ?? "")
+        let protected = root.appendingPathComponent("structured-protected.pdf")
+        let protectedCheck = try XCTUnwrap(PDFDocument(url: protected))
+        XCTAssertTrue(protectedCheck.unlock(withPassword: password))
+        XCTAssertEqual(protectedCheck.page(at: 0)?.annotations.count, 1, "encrypted annotations")
+
+        let decryptHost = FakeFileToolsHost()
+        decryptHost.pickFilesResults = [[protected.path]]
+        decryptHost.promptResults = [password]
+        let decrypted = await invoke("decrypt", host: decryptHost, root: root)
+        XCTAssertTrue(decrypted.ok, decrypted.message ?? "")
+        let unlocked = root.appendingPathComponent("structured-protected-unlocked.pdf")
+        let doc = try XCTUnwrap(PDFDocument(url: unlocked))
+        XCTAssertFalse(doc.isEncrypted)
+        XCTAssertEqual(doc.page(at: 0)?.annotations.count, 1)
+        XCTAssertEqual(pageTexts(doc), ["Page 1", "Page 2"])
+    }
+
+    func testCompressPreservesAnnotations() async throws {
+        let root = makeFileToolsTempRoot("pdf-compress-structure")
+        let source = root.appendingPathComponent("structured.pdf")
+        try writeStructuredTestPDF(url: source)
+        let host = FakeFileToolsHost()
+        host.pickFilesResults = [[source.path]]
+        let result = await invoke("compress", host: host, root: root)
+        XCTAssertTrue(result.ok, result.message ?? "")
+        let compressed = root.appendingPathComponent("structured-compressed.pdf")
+        if FileManager.default.fileExists(atPath: compressed.path) {
+            let doc = try XCTUnwrap(PDFDocument(url: compressed))
+            XCTAssertEqual(doc.page(at: 0)?.annotations.count, 1)
+            XCTAssertEqual(pageTexts(doc), ["Page 1", "Page 2"])
+        } else {
+            XCTAssertTrue(result.message?.contains("Kept original") == true, result.message ?? "")
+        }
+    }
+
     func testLockedAndCorruptInputsFailVisibly() async throws {
         let root = makeFileToolsTempRoot("pdf-errors")
         let corrupt = root.appendingPathComponent("bad.pdf")
@@ -549,4 +614,21 @@ final class PDFPluginTests: XCTestCase {
         XCTAssertTrue(lockedResult.message?.contains("password-protected") == true, lockedResult.message ?? "")
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("locked-protected-pages").path))
     }
+    private func writeStructuredTestPDF(url: URL) throws {
+        try writeFileToolsTestPDF(url: url, pages: [
+            ("Page 1", 300, 400),
+            ("Page 2", 300, 400),
+        ])
+        let document = try XCTUnwrap(PDFDocument(url: url))
+        let page = try XCTUnwrap(document.page(at: 0))
+        let annotation = PDFAnnotation(
+            bounds: CGRect(x: 20, y: 20, width: 80, height: 20),
+            forType: .square,
+            withProperties: nil
+        )
+        annotation.color = .red
+        page.addAnnotation(annotation)
+        XCTAssertTrue(document.write(to: url))
+    }
+
 }
