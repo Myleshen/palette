@@ -1306,9 +1306,11 @@ VS Code, Zed, IntelliJ and LibreWolf, with one-step Revert. Terminal/editor
 targets use a marked block in the app's config (Starship gets a remapped copy);
 btop and yazi stay manual; VS Code, Zed, IntelliJ and LibreWolf install app
 integrations (a theme extension, a native Zed theme and settings key, an
-IntelliJ plugin, and a LibreWolf extension plus native host). VS Code needs one
-window reload after first install; IntelliJ and LibreWolf need one restart; then
-they update live (Zed's themes-dir watcher reloads changes itself). The
+IntelliJ plugin, and a LibreWolf native host plus a prompt to install the
+Palette Theme extension manually in about:addons). VS Code needs one window
+reload after first install; IntelliJ needs one restart after the plugin install,
+and LibreWolf one restart after installing the extension; then they update live
+(Zed's themes-dir watcher reloads changes itself). The
 generated files, the exact reload each app needs, marker blocks, backup/Revert,
 wallpaper rules and Starship's remapped copy are documented in
 [THEMING.md](THEMING.md#6-cross-app-theming).

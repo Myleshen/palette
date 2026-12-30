@@ -310,7 +310,7 @@ comment). The integration JSON files are strict JSON with no comment header;
 | VS Code | theme extension at `~/.vscode/extensions/palette.palette-theme-1.0.0/` with `Palette Dark`/`Palette Light`, both theme files rewritten in place, and `workbench.colorTheme` set in `~/Library/Application Support/Code/User/settings.json` | reload or restart an already-open window once after first install; afterwards live while `_watch` reloads the active theme file |
 | Zed | `~/.config/zed/themes/palette.json` (family `Palette`) and top-level `theme = "Palette"` in `~/.config/zed/settings.json` | live — Zed's native themes-dir watcher reloads palette changes |
 | IntelliJ | Palette Theme Sync plugin JAR in each supported JetBrains config dir plus watched `~/.config/palette/theme/intellij/palette.theme.json`, `palette.icls` and `refresh.token` | restart each IDE once after first plugin install; afterwards the plugin applies updates live |
-| LibreWolf | `palette-theme@palette.dev.xpi` in each profile, executable launcher `~/.config/palette/librewolf-native-host.sh`, native messaging manifest at `~/Library/Application Support/librewolf/NativeMessagingHosts/dev.palette.theme.json` pointing at that launcher, and a marked prefs block in each profile's `user.js` | restart LibreWolf once after first install; afterwards the extension repaints browser chrome live |
+| LibreWolf | extension copy at `~/.config/palette/palette-theme@palette.dev.xpi` (install it manually via `about:addons` → gear → Install Add-on From File…), executable launcher `~/.config/palette/librewolf-native-host.sh`, native messaging manifest at `~/Library/Application Support/librewolf/NativeMessagingHosts/dev.palette.theme.json` pointing at that launcher, and a marked prefs block in each profile's `user.js` | restart LibreWolf once after installing the extension; afterwards the extension repaints browser chrome live |
 
 yazi is manual on purpose: its `theme.toml` is a table-per-section file, so
 appending a second `[mgr]` block would be invalid TOML. Copy the generated file
@@ -373,8 +373,11 @@ call).
 - **LibreWolf.** Palette ships
   `Resources/Integrations/librewolf/palette-theme@palette.dev.xpi` (MV2
   WebExtension id `palette-theme@palette.dev`, permissions `theme` and
-  `nativeMessaging`) and installs it into every existing profile under
-  `~/Library/Application Support/librewolf/Profiles/*/extensions/`. It writes an
+  `nativeMessaging`) and copies it to `~/.config/palette/palette-theme@palette.dev.xpi`
+  for manual installation: the Settings row prompts you to open `about:addons` →
+  gear icon → Install Add-on From File…, pick that XPI, then restart LibreWolf.
+  Palette never sideloads the extension into profiles; the extension lives in
+  the profile only after LibreWolf installs it. It writes an
   executable launcher at `~/.config/palette/librewolf-native-host.sh` that execs
   Palette's binary with `--librewolf-native-host "$@"` (LibreWolf launches the
   manifest path with no arguments), and the native messaging manifest
@@ -383,18 +386,19 @@ call).
   `palette-theme@palette.dev`. The native host mode is implemented in
   `Sources/PalettePlatform/LibreWolfNativeHost.swift`. Each profile's `user.js`
   gets a marked block setting `xpinstall.signatures.required=false` and
-  `extensions.autoDisableScopes=0` (needed for the unsigned sideloaded XPI);
-  removal strips only Palette's block and deletes `user.js` if that leaves it
-  empty. Palette writes `~/.config/palette/theme/librewolf.json`; the extension
-  connects over native messaging and calls `browser.theme.update()` so existing
-  windows repaint live when the palette changes (the native host polls the file
-  about every 300 ms and responds to `getTheme`). Restart LibreWolf once after
-  first install; profile prefs are only applied to profiles that existed when
-  Apply ran. Caveats: browser chrome is styled, not page content; RFP and the
-  content colour-scheme preference can override content colours; supported theme
-  keys depend on the Firefox/LibreWolf version. The generated `librewolf.json`
-  also remains as a standard export. Removing deletes the launcher script and
-  manifest along with the XPI and Palette's `user.js` block.
+  `extensions.autoDisableScopes=0` (needed for the unsigned XPI); removal strips
+  only Palette's block and deletes `user.js` if that leaves it empty. Palette
+  writes `~/.config/palette/theme/librewolf.json`; the extension connects over
+  native messaging and calls `browser.theme.update()` so existing windows
+  repaint live when the palette changes (the native host polls the file about
+  every 300 ms and responds to `getTheme`). Restart LibreWolf once after
+  installing the extension; profile prefs are only applied to profiles that
+  existed when Apply ran. Caveats: browser chrome is styled, not page content;
+  RFP and the content colour-scheme preference can override content colours;
+  supported theme keys depend on the Firefox/LibreWolf version. The generated
+  `librewolf.json` also remains as a standard export. Removing deletes the
+  launcher script, manifest, XPI copy and Palette's `user.js` block; uninstall
+  the extension itself from `about:addons`.
 
 zsh gets colours only: the marked block in `~/.zshrc` is a single `source` line,
 and `zsh.zsh` sets `CLICOLOR`, `LSCOLORS` (BSD `ls`) and `LS_COLORS` (GNU
@@ -604,8 +608,9 @@ sourced from fish's marked block; other shells must export it themselves.
 - **Apply says written but the app looks unchanged.** Check the app's reload
   row: only kitty can be reloaded by Palette, while VS Code, Zed, IntelliJ and
   LibreWolf report **Live** once their one-time step is done (reload an open VS
-  Code window after first install; restart IntelliJ and LibreWolf after first
-  install; Zed watches its themes directory). The other targets need the
+  Code window after first install; restart IntelliJ after first plugin install
+  and LibreWolf after installing the extension; Zed watches its themes
+  directory). The other targets need the
   restart or source step in the table above. If VS Code live updates stop after
   a release, `_watch` may have changed — reload the window.
 - **A target stays "Not installed" though Apply succeeded.** Its config may be

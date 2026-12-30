@@ -3042,6 +3042,15 @@ struct SettingsView: View {
                                                 .help("Open a new kitty window on a fresh Palette zellij session. zellij reads the palette only at session start, so a running session keeps its old colours.")
                                             }
                                         }
+                                    } else if target == .librewolf, let path = status.path {
+                                        HStack(spacing: 8) {
+                                            Button(copiedInclude == path ? "Copied" : "Copy path") {
+                                                copyInclude(path)
+                                            }
+                                            .controlSize(.small)
+                                            Button("Reveal in Finder") { reveal(path) }
+                                                .controlSize(.small)
+                                        }
                                     }
                                 } else {
                                     Text("Checking included apps…")
@@ -3096,7 +3105,7 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(muted)
                 } footer: {
-                    Text("Palette installs a marked block in each checked app's config and removes it when you uncheck one or turn this switch off. Starship is the exception: its config is never edited — Palette writes a remapped copy and fish exports STARSHIP_CONFIG. VS Code, Zed, IntelliJ and LibreWolf use app integrations (theme extension, native Zed theme, IDE plugin, browser extension plus native host) and are removed when unchecked. btop and yazi are manual: the generated theme file is left for you to point the app at. Revert restores the previous palette set. Generated palette files stay in \(PalettePaths.resolve().themeDir.path). \(themingInstallSummary)")
+                    Text("Palette installs a marked block in each checked app's config and removes it when you uncheck one or turn this switch off. Starship is the exception: its config is never edited — Palette writes a remapped copy and fish exports STARSHIP_CONFIG. VS Code, Zed and IntelliJ use app integrations (theme extension, native Zed theme, IDE plugin); LibreWolf gets the Palette native host and a prompt to install the Palette Theme extension manually in about:addons. Unchecking removes what Palette installed. btop and yazi are manual: the generated theme file is left for you to point the app at. Revert restores the previous palette set. Generated palette files stay in \(PalettePaths.resolve().themeDir.path). \(themingInstallSummary)")
                 }
             }
 

@@ -435,7 +435,7 @@ public enum ThemingTarget: String, CaseIterable, Sendable, Equatable, Identifiab
         case .intellij:
             return "Palette installs the Palette Theme Sync plugin and watches its theme directory. Restart the IDE once after installing the plugin."
         case .librewolf:
-            return "Palette installs the Palette Theme extension and native host; LibreWolf receives theme updates while it is running."
+            return "Install Palette Theme manually in LibreWolf: open about:addons → gear icon → Install Add-on From File… → ~/.config/palette/palette-theme@palette.dev.xpi, then restart LibreWolf. Apply installs the native host and signature prefs."
         }
     }
 
