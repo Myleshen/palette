@@ -97,6 +97,13 @@ public struct ThemingIncludes: Sendable {
             .appendingPathComponent("librewolf-native-host.sh")
             .standardizedFileURL.path
     }
+    /// User-facing copy of the bundled LibreWolf extension, so the Settings
+    /// prompt can point at a stable path to pick in about:addons.
+    public var librewolfExtensionPath: String {
+        themeDir.deletingLastPathComponent()
+            .appendingPathComponent("palette-theme@palette.dev.xpi")
+            .standardizedFileURL.path
+    }
     public var intellijWatchDir: URL { themeDir.appendingPathComponent("intellij", isDirectory: true) }
 
     public var previousDir: URL {
@@ -787,23 +794,26 @@ public struct ThemingIncludes: Sendable {
             )
         case .librewolf:
             let manifest = fileManager.fileExists(atPath: librewolfNativeHostPath)
-            let profiles = librewolfProfiles()
-            let hasXPI = profiles.contains { profile in
+            let hasXPI = librewolfProfiles().contains { profile in
                 fileManager.fileExists(atPath: profile + "/extensions/palette-theme@palette.dev.xpi")
             }
             let installed = manifest && hasXPI
+            let extensionPath = shortPath(librewolfExtensionPath)
             let note: String
             if installed {
                 note = "Installed — Palette Theme extension and native host"
-            } else if profiles.isEmpty {
-                note = "Open LibreWolf once, then Apply again to install the Palette Theme extension"
+            } else if hasXPI {
+                note = "Extension installed — Apply installs the Palette native host"
+            } else if fileManager.fileExists(atPath: librewolfExtensionPath) {
+                note = "Install the Palette Theme extension in LibreWolf: about:addons → gear icon → Install Add-on From File… → \(extensionPath), then restart LibreWolf"
             } else {
-                note = "Not installed — Apply installs the Palette Theme extension and native host"
+                note = "Not installed — Apply prepares the Palette Theme extension at \(extensionPath) and the native host"
             }
+            let staged = !installed && !hasXPI && fileManager.fileExists(atPath: librewolfExtensionPath)
             return Status(
                 available: true,
                 installed: installed,
-                path: librewolfNativeHostPath,
+                path: staged ? librewolfExtensionPath : nil,
                 note: note
             )
         default:
@@ -865,12 +875,11 @@ public struct ThemingIncludes: Sendable {
                 try? fileManager.removeItem(atPath: resolvePossiblyMissing(librewolfNativeHostScriptPath))
                 had = true
             }
+            if fileManager.fileExists(atPath: librewolfExtensionPath) {
+                try? fileManager.removeItem(atPath: librewolfExtensionPath)
+                had = true
+            }
             for profile in librewolfProfiles() {
-                let xpi = profile + "/extensions/palette-theme@palette.dev.xpi"
-                if fileManager.fileExists(atPath: xpi) {
-                    try? fileManager.removeItem(atPath: xpi)
-                    had = true
-                }
                 let userJS = profile + "/user.js"
                 let resolvedUserJS = resolvePossiblyMissing(userJS)
                 guard let existing = try? String(contentsOfFile: resolvedUserJS, encoding: .utf8) else { continue }
@@ -1114,13 +1123,12 @@ public struct ThemingIncludes: Sendable {
         try writeIntegrationFile(manifestText, to: librewolfNativeHostPath)
         if manifestBefore != manifestText { changed = true }
         let xpiData = try Data(contentsOf: xpi)
+        let currentXPI = try? Data(contentsOf: URL(fileURLWithPath: librewolfExtensionPath))
+        if currentXPI != xpiData {
+            try writeDataAtPath(xpiData, to: librewolfExtensionPath)
+            changed = true
+        }
         for profile in profiles {
-            let target = profile + "/extensions/palette-theme@palette.dev.xpi"
-            let current = try? Data(contentsOf: URL(fileURLWithPath: target))
-            if current != xpiData {
-                try writeDataAtPath(xpiData, to: target)
-                changed = true
-            }
             let userJS = profile + "/user.js"
             let existingUserJS: String?
             if fileManager.fileExists(atPath: userJS) {
@@ -1165,8 +1173,9 @@ public struct ThemingIncludes: Sendable {
 
     private static let librewolfPrefsStart = "// >>> palette librewolf prefs >>>"
     private static let librewolfPrefsEnd = "// <<< palette librewolf prefs <<<"
-    /// The sideloaded XPI is unsigned, and `extensions.autoDisableScopes=0`
-    /// keeps sideloaded extensions from being auto-disabled on startup.
+    /// The manually installed XPI is unsigned, so LibreWolf must allow unsigned
+    /// add-ons; `extensions.autoDisableScopes=0` keeps older sideloaded copies
+    /// from being auto-disabled on startup.
     private static let librewolfPrefs: [(key: String, value: String)] = [
         ("xpinstall.signatures.required", "false"),
         ("extensions.autoDisableScopes", "0"),

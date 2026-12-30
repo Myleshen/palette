@@ -89,7 +89,9 @@ final class LibreWolfTests: XCTestCase {
         XCTAssertTrue(text.contains(endMarker))
         // Existing CRLF line endings are kept and new lines use the same style.
         XCTAssertFalse(text.replacingOccurrences(of: "\r\n", with: "").contains("\n"))
-        XCTAssertTrue(FileManager.default.fileExists(
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.includes.librewolfExtensionPath))
+        XCTAssertEqual(try read(fixture.includes.librewolfExtensionPath), "xpi")
+        XCTAssertFalse(FileManager.default.fileExists(
             atPath: fixture.profilesDir + "/abcd.default/extensions/palette-theme@palette.dev.xpi"
         ))
         XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.includes.librewolfNativeHostPath))
@@ -130,13 +132,15 @@ final class LibreWolfTests: XCTestCase {
         XCTAssertNil(install(fixture.includes).error)
         let late = "user_pref(\"browser.tabs.warnOnClose\", false);\n"
         try write(try read(userJS) + late, to: userJS)
+        // A manually installed extension lives in the profile; Palette leaves it alone.
+        let profileXPI = fixture.profilesDir + "/abcd.default/extensions/palette-theme@palette.dev.xpi"
+        try write("manual", to: profileXPI)
 
         let outcome = fixture.includes.remove(.librewolf)
         XCTAssertEqual(outcome.action, .removed)
         XCTAssertEqual(try read(userJS), original + late)
-        XCTAssertFalse(FileManager.default.fileExists(
-            atPath: fixture.profilesDir + "/abcd.default/extensions/palette-theme@palette.dev.xpi"
-        ))
+        XCTAssertEqual(try read(profileXPI), "manual")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.includes.librewolfExtensionPath))
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.includes.librewolfNativeHostPath))
     }
 
@@ -267,6 +271,24 @@ final class LibreWolfTests: XCTestCase {
         let fixture = try makeFixture(profiles: [])
         XCTAssertEqual(fixture.includes.remove(.librewolf).action, .unchanged)
         XCTAssertEqual(install(fixture.includes).action, .failed)
+    }
+
+    func testStatusPromptsManualExtensionInstallWithPath() throws {
+        let fixture = try makeFixture()
+        let before = fixture.includes.status(for: .librewolf)
+        XCTAssertFalse(before.installed)
+        XCTAssertTrue(before.note.contains("Apply prepares"), before.note)
+        XCTAssertNil(install(fixture.includes).error)
+        let after = fixture.includes.status(for: .librewolf)
+        XCTAssertFalse(after.installed)
+        XCTAssertTrue(after.note.contains("about:addons"), after.note)
+        XCTAssertTrue(after.note.contains("palette-theme@palette.dev.xpi"), after.note)
+        XCTAssertEqual(after.path, fixture.includes.librewolfExtensionPath)
+        try write(
+            "manual",
+            to: fixture.profilesDir + "/abcd.default/extensions/palette-theme@palette.dev.xpi"
+        )
+        XCTAssertTrue(fixture.includes.status(for: .librewolf).installed)
     }
 
     // MARK: - Native host protocol

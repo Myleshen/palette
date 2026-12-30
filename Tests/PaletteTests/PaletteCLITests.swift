@@ -693,7 +693,7 @@ final class PaletteCLITests: XCTestCase {
         XCTAssertTrue(invalidLimit.stderr.joined(separator: "\n").contains("Invalid limit"))
 
         let helpText = help.stdout.joined(separator: "\n")
-        XCTAssertTrue(helpText.contains("3.4.1"))
+        XCTAssertTrue(helpText.contains("3.4.2"))
         for expected in [
             "palette agent list",
             "palette agent allow",

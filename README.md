@@ -12,7 +12,7 @@ Dock icon, no script layer holding the core together.
 
 ## Status
 
-v3.4.1 on the stable channel; no beta is currently published.
+v3.4.2 on the stable channel; no beta is currently published.
 `main` carries 3.x: stable tags publish to the `palette` Homebrew cask and
 prerelease tags to `palette@beta`. Prerelease tags may be pushed from any
 branch that exists on `origin`, so an unmerged beta PR branch can be released
@@ -58,6 +58,7 @@ Where each headline feature landed. Every fix, and everything before 1.8, is in
 
 | Feature | Version |
 |---|---|
+| LibreWolf theme extension staged for manual install via `about:addons`, with Settings → Theming prompt | 3.4.2 |
 | File-tool plugin row actions restored; plugin invokes get a 120-second timeout for native file pickers | 3.4.1 |
 | PDF Page Count tool; structure-preserving Remove Password and safer Compress PDF | 3.4.0 |
 | Bundled PDF toolkit (`/pdf`), image tools (`/image`), archive (`/zip`), checksums (`/checksum`), duplicate finder (`/dupes`) and batch rename (`/rename`) command plugins; native file/folder picker host service; VS Code, Zed, IntelliJ, and LibreWolf theming integrations | 3.3.0 |
@@ -1306,9 +1307,11 @@ VS Code, Zed, IntelliJ and LibreWolf, with one-step Revert. Terminal/editor
 targets use a marked block in the app's config (Starship gets a remapped copy);
 btop and yazi stay manual; VS Code, Zed, IntelliJ and LibreWolf install app
 integrations (a theme extension, a native Zed theme and settings key, an
-IntelliJ plugin, and a LibreWolf extension plus native host). VS Code needs one
-window reload after first install; IntelliJ and LibreWolf need one restart; then
-they update live (Zed's themes-dir watcher reloads changes itself). The
+IntelliJ plugin, and a LibreWolf native host plus a prompt to install the
+Palette Theme extension manually in about:addons). VS Code needs one window
+reload after first install; IntelliJ needs one restart after the plugin install,
+and LibreWolf one restart after installing the extension; then they update live
+(Zed's themes-dir watcher reloads changes itself). The
 generated files, the exact reload each app needs, marker blocks, backup/Revert,
 wallpaper rules and Starship's remapped copy are documented in
 [THEMING.md](THEMING.md#6-cross-app-theming).

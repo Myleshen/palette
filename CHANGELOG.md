@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.4.2 — 2026-12-30
+
+### Fixed
+
+- **LibreWolf installs the theme extension by hand.** Theming no longer tries to
+  sideload the Palette Theme extension into LibreWolf profiles. Apply now
+  stages `~/.config/palette/palette-theme@palette.dev.xpi`, and Settings →
+  Theming prompts the user to install it via LibreWolf's `about:addons` → gear
+  icon → Install Add-On From File. Unchecking LibreWolf removes Palette's
+  staged extension, native host and prefs while leaving a manually installed
+  extension intact.
+- **Version bump.** `CFBundleShortVersionString` is `3.4.2` with
+  `CFBundleVersion` 115; CLI, MCP and plugin-host fallback versions match.
+
 ## 3.4.1 — 2026-12-25
 
 ### Fixed

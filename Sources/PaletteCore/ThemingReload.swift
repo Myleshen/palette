@@ -89,7 +89,7 @@ public enum ThemingReload {
         case .librewolf:
             return Status(
                 state: .reloaded,
-                message: "Live — Palette Theme receives updates over native messaging; restart LibreWolf once after first install"
+                message: "Live — Palette Theme receives updates over native messaging; restart LibreWolf once after installing the extension"
             )
         }
     }
